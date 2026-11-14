@@ -47,13 +47,135 @@ def read_json(path, default=None):
         return default
 
 
-def write_json(path, data):
-    """原子写：先写 .tmp 再 replace，免得页面读到半截 JSON。"""
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+_TMP_LOCK = threading.Lock()
+_TMP_SEQ = [0]
+
+
+def write_json(path, data, retries=5):
+    """原子写：先写临时文件再替换，免得页面读到半截 JSON。
+
+    三个 Windows 上真踩过的坑，都在这里兜住：
+
+    1. 页面每 0.6 秒读同一个状态文件，替换偶尔正好撞上还在打开的句柄 → WinError 5。
+    2. 临时文件以前固定叫 ``<path>.tmp``。同一个项目并行跑两个引擎进程时，
+       一个正往这个 tmp 里写、另一个去 replace 它 —— rename 需要 DELETE 权限，
+       而普通写句柄不带这个权限，必然 PermissionError。2026-11-14 那次
+       「模型分析失败 → 回退规则模式」就是这么来的（用户点了两次）。
+       现在临时名带 pid + 序号，一个进程一个文件，互不相干。
+    3. 杀软/索引器短暂占用目标文件。所以带退避重试，最后退化为原地覆盖。
+    """
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with _TMP_LOCK:
+        _TMP_SEQ[0] += 1
+        seq = _TMP_SEQ[0]
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), seq)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            try:
+                f.flush()
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        for i in range(max(1, retries)):
+            try:
+                os.replace(tmp, path)
+                return True
+            except OSError:
+                if i == max(1, retries) - 1:
+                    break
+                time.sleep(0.02 * (2 ** i))
+        # 退到最后一步：原地覆盖。页面若正好读到半截，它自己会跳过这一拍
+        # （轮询处 JSON.parse 失败就 next()，不会当成任务失败）。
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return True
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
+class StepLock:
+    """同一项目、同一步骤只跑一个引擎进程。
+
+    用 Windows 的字节区间锁（msvcrt.locking），而不是「pid 文件 + 查存活」：
+    进程不管怎么退出（正常结束、被任务管理器杀掉、崩溃），内核都会在句柄关闭时
+    自动释放锁，不会留下需要用户手动删除的僵尸锁。锁文件里同时写 pid 与开始时间，
+    纯粹为了在弹提示时说人话。非 Windows（开发机跑单测）退回 pid 判断。
+    """
+
+    MAX_AGE = 3600.0
+
+    def __init__(self, status_path, step):
+        self.path = os.path.join(os.path.dirname(status_path), "_运行锁_%s.json" % step)
+        self.step = step
+        self.holder = None
+        self._fh = None
+
+    def _holder_info(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                raw = f.read().strip()
+            d = json.loads(raw) if raw else None
+            return d if isinstance(d, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _close(self):
+        if self._fh:
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+            self._fh = None
+
+    def acquire(self):
+        try:
+            self._fh = open(self.path, "a+", encoding="utf-8")
+        except OSError:
+            return True  # 连锁文件都建不出来就别拦着用户干活
+        try:
+            import msvcrt
+
+            self._fh.seek(0)
+            msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except ImportError:
+            self._close()
+            return True  # 非 Windows：没有 msvcrt，不做互斥
+        except OSError:
+            prev = self._holder_info()
+            t0 = float((prev or {}).get("started_at") or 0)
+            if prev and (time.time() - t0) < self.MAX_AGE:
+                self.holder = prev
+            self._close()
+            return False
+        try:
+            self._fh.seek(0)
+            self._fh.truncate()
+            self._fh.write(json.dumps({"pid": os.getpid(), "step": self.step,
+                                       "started_at": round(time.time(), 3)},
+                                      ensure_ascii=False))
+            self._fh.flush()
+        except OSError:
+            pass
+        return True
+
+    def release(self):
+        if self._fh:
+            try:
+                import msvcrt
+
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except (ImportError, OSError):
+                pass
+        self._close()
 
 
 _GRADE_KEYS = ("simple", "basic", "advanced", "full")
@@ -109,6 +231,7 @@ class Status:
         self.exit = None
         self._last = 0.0
         self._lock = threading.Lock()
+        self._wfail = 0
 
     def push(self, line):
         line = (line or "").rstrip()
@@ -145,7 +268,22 @@ class Status:
             "python": sys.version.split()[0],
         }
         with self._lock:
-            write_json(self.path, snap)
+            try:
+                write_json(self.path, snap)
+                self._wfail = 0
+            except OSError as e:
+                # 状态文件只是给人看的旁路记录，写不进去绝不代表分析失败。
+                # 2026-11-14：这里抛过一次 WinError 5，把正在跑的模型分析
+                # 直接判成失败、降级成规则模式重跑（用户白等 8 分钟）。
+                # 现在少报一拍就少报一拍，活的照旧干完。
+                self._wfail += 1
+                if self._wfail <= 3:
+                    try:
+                        sys.stderr.write("[warn] 状态文件写不进去（第 %d 次，不影响分析）：%s\n"
+                                         % (self._wfail, e))
+                        sys.stderr.flush()
+                    except Exception:
+                        pass
 
     def done(self, **result):
         self.pct = 100
@@ -842,27 +980,46 @@ def main():
         status_path = a.status or os.path.join(pdir, "评审", "_运行状态_%s.json" % a.step)
     os.makedirs(os.path.dirname(status_path), exist_ok=True)
     st = Status(status_path, a.step, a.token)
-    st.flush(force=True, pct=1)
+
+    # 同一项目、同一步骤只跑一个引擎进程。用户「点了没反应又点一次」会起第二个，
+    # 两个进程抢同一份状态文件 —— 2026-11-14 的 WinError 5 就是这么来的。
+    # settings 极快且幂等（页面会连调几次），不锁。
+    lock = None if a.step == "settings" else StepLock(status_path, a.step)
+    if lock is not None and not lock.acquire():
+        wait = time.time() - float((lock.holder or {}).get("started_at") or 0)
+        label = {"analyze": "基础识别", "review": "生成样章评审",
+                 "deliver": "生成成品"}.get(a.step, a.step)
+        st.fail("上一次「%s」还没跑完（%d 秒前开始），等它结束再点。"
+                "重复点会让两个进程抢同一个进度文件；窗口已关掉的话一分钟内会自动释放。"
+                % (label, max(0, int(wait))))
+        print("BUSY: 上一次还在跑")
+        return 4
 
     try:
-        if a.step == "settings":
-            step_settings(pdir, st)
-        else:
-            proj, src, src_path = load_project(pdir)
-            ctx = (proj, src, src_path, pdir)
-            {"analyze": step_analyze, "review": step_review, "deliver": step_deliver}[a.step](ctx, st)
-    except EngineError as e:
-        st.fail(e)
-        print("ERROR:", e)
-        return 2
-    except Exception as e:  # 兜底：把栈写进状态与日志，别让页面只看到「失败」
-        st.fail(e)
-        st.push(traceback.format_exc(limit=6))
-        print("ERROR:", e)
-        print(traceback.format_exc())
-        return 3
-    print("OK", json.dumps(st.result, ensure_ascii=False))
-    return 0
+        st.flush(force=True, pct=1)
+
+        try:
+            if a.step == "settings":
+                step_settings(pdir, st)
+            else:
+                proj, src, src_path = load_project(pdir)
+                ctx = (proj, src, src_path, pdir)
+                {"analyze": step_analyze, "review": step_review, "deliver": step_deliver}[a.step](ctx, st)
+        except EngineError as e:
+            st.fail(e)
+            print("ERROR:", e)
+            return 2
+        except Exception as e:  # 兜底：把栈写进状态与日志，别让页面只看到「失败」
+            st.fail(e)
+            st.push(traceback.format_exc(limit=6))
+            print("ERROR:", e)
+            print(traceback.format_exc())
+            return 3
+        print("OK", json.dumps(st.result, ensure_ascii=False))
+        return 0
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == "__main__":
