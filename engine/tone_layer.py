@@ -1227,7 +1227,7 @@ def _instrument_pool(ds):
 
 
 def draft_from_choice(book, channel="", category="", moods=None, styles=None, avoids=(),
-                      note="", setting="", sfx_override=""):
+                      note="", setting="", sfx_override="", grade=""):
     """把「类型 + 基调（可两个）+ 音乐风格」组合成一张可执行的基调卡（草稿）。
 
     channel:  CHANNELS 的 key（male / female / any）；空串 = 没选
@@ -1235,7 +1235,11 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
     moods:    主基调 + 可选第二基调（MOODS 的 key），str 或 list；空 = 跟随分类/频道默认
     styles:   音乐风格偏好（DIRECTIONS 的 key，有序，第一个为主）；空 = 用分类默认
     avoids:   AVOID_OPTIONS 的 key（保留给命令行/老流程；页面上不再问）
-    sfx_override: 音效用量手动覆盖（more / less / cartoon）；空 = 跟随类型
+    sfx_override: 旧版的「音效用量」覆盖（more / less / cartoon）；界面已改用 grade，
+                  这里只为老卡/命令行兼容保留
+    grade:    制作精度（simple / basic / advanced / full）。只记进 _from_choice 供界面回填，
+              真正影响条数的是出稿时传给 precision 的 --grade；
+              「精度管多少条、画像管什么味」，两者不互相覆盖
 
     三题全空 → 返回 None，表示**没有内容可起草**，调用方不写卡文件。
     注意：这里只描述命令行 `--from-choice` 的起草卡路径。页面 `style_picker.py` 的「跳过」
@@ -1365,6 +1369,7 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
             "alt_ratio": ALT_RATIO,
             "avoids": list(avoids or []), "note": note,
             "sfx_override": sfx_override or "auto",
+            "grade": grade or "",
             "rule": "要改方向就回到「音乐风格」页重选（会自动备份旧卡）；"
                     "样章评审只做微调。",
         },

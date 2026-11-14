@@ -8,6 +8,7 @@
 """
 import io, os, re, time, hashlib, json, base64
 import tone_layer
+import precision
 import migao_project
 from app_version import STAMP_RE as _STAMP_RE
 
@@ -28,6 +29,9 @@ TONE_OPTS_JSON = json.dumps({
     "moods": _opts(tone_layer.MOODS),
     "styles": _opts(tone_layer.DIRECTIONS),
     "sfx": _opts(tone_layer.SFX_OVERRIDES),
+    # 制作精度四档：唯一真源在 precision.GRADES，界面不另抄一份
+    "grades": precision.grade_options(),
+    "grade_note": precision.GRADE_NOTE,
 }, ensure_ascii=False)
 
 # 流程步骤的本机命令只从 migao_project.py 取，页面不另写一份，避免两边分叉。
@@ -555,6 +559,10 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
   border:1px solid var(--oat);border-radius:var(--r-btn);background:var(--paper);
   color:var(--ink);font-family:inherit}
 .tone-grid textarea{font-family:inherit}
+/* 精度说明：跟着下拉走，解释「这一档会做成什么样」。字号 13 是辅助信息下限。 */
+.tone-grade-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
+.tone-grade-hint b{color:var(--ink-80);font-weight:600}
+.tone-grade-hint .g-note{display:block;margin-top:3px;color:var(--ink-30)}
 .tone-btns{max-width:712px;margin:26px auto 0;padding:0;display:flex;gap:10px;flex-wrap:wrap}
 .tone-btns button{flex:0 0 auto;padding:9px 16px;border-radius:var(--r-btn);
   border:1px solid var(--oat);background:var(--paper);color:var(--ink);font-size:14px}
@@ -580,6 +588,15 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .manual .step{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
   padding:18px 20px;margin-bottom:12px;font-size:14px;color:var(--ink-80);line-height:1.95}
 .manual .step b{color:var(--ink)}
+/* 精度四档对照表：表格比连排文字好扫，但不要投影和斑马纹（与整体零投影一致） */
+.manual .grade-tbl{width:100%;border-collapse:collapse;margin:12px 0 4px;font-size:13.5px;
+  background:var(--paper);border:1px solid var(--oat)}
+.manual .grade-tbl th,.manual .grade-tbl td{padding:9px 11px;text-align:left;
+  border-bottom:1px solid var(--hair-2);color:var(--ink-80);line-height:1.7;vertical-align:top}
+.manual .grade-tbl th{background:var(--cream);color:var(--ink);font-weight:600;font-size:13px;
+  white-space:nowrap}
+.manual .grade-tbl tr:last-child td{border-bottom:0}
+.manual .grade-tbl td:first-child{color:var(--ink);font-weight:600;white-space:nowrap}
 .flow-card{background:var(--paper);border:1px solid var(--oat);border-left:3px solid var(--sand);
   border-radius:var(--r-card);padding:15px 17px;margin-bottom:10px}
 .flow-card.done{border-left-color:var(--green)}
@@ -734,10 +751,11 @@ MIDPANES = """  </div>
     <label>主风格<select id="tnSt1"></select></label>
     <label>搭配风格 1（可不选）<select id="tnSt2"></select></label>
     <label>搭配风格 2（可不选）<select id="tnSt3"></select></label>
-    <label>音效用量<select id="tnSfx"></select></label>
+    <label>制作精度<select id="tnGrade" title="决定场景搭建、音乐首数、音效条数与音效组合的规模；不影响「什么味」"></select></label>
     <label>样章数量<select id="tnSample">
       <option value="1">第一章</option><option value="3">头三章</option>
     </select></label>
+    <div class="full tone-grade-hint" id="tnGradeHint"></div>
     <label class="full">补充说明<textarea id="tnNote" rows="2" placeholder="例如：少用凯旋式铜管、偏冷、参考曲目…"
       style="width:100%;margin-top:6px;padding:8px 10px;font-size:14px;border:1px solid #dedbd6;
              border-radius:4px;font-family:inherit;line-height:1.8;resize:vertical"></textarea></label>
@@ -1043,7 +1061,7 @@ JS = """
   var FLOW_STEPS=[
     {k:'source',n:'选择原稿',d:'选 txt / md / docx / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
     {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
-    {k:'toned',n:'选种类 / 基调 / 倾向音乐风格',d:'不选就是通用基调；随时可以回来改。样章数量也在这页定（第一章 / 头三章）。',file:'风格基调.json',cmd:'tone'},
+    {k:'toned',n:'选种类 / 基调 / 倾向音乐风格 / 制作精度',d:'不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
     {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
     {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
     {k:'delivered',n:'生成全书音效与音乐推荐（成品）',d:'成品放原稿同级文件夹；逐行推荐表只留项目内部，随时准备给后续 Reaper / VST3 调用。',file:'成品',cmd:'deliver'},
@@ -1059,6 +1077,8 @@ JS = """
     if(!ps)return '（还没选主文稿）';
     var t=ENGINE_STEPS[key]||'';
     t=t.replace('<原稿>',ps.path).replace('<书名>',PROJ.name);
+    // 命令模板里写的是「精配」：换成项目实际选的档位，免得用户改了精度、命令却还是精配
+    t=t.replace('--grade 精配','--grade '+gradeShort((PROJ&&PROJ.grade)||gradeDefault()));
     if(key==='reviewed'){
       // 评审数据必须落进本项目：桌面打开项目时只认 评审/评审数据.json
       // 建议文档也指到项目目录，命令里不留 <占位符>——复制就能跑
@@ -1156,6 +1176,7 @@ JS = """
       if(o.category)p.push(toneLabel('categories',o.category));
       if(ms.length)p.push(ms.map(function(k){return toneLabel('moods',k);}).join(' / '));
       if(ss.length)p.push(ss.map(function(k){return toneLabel('styles',k);}).join(' / '));
+      if(o.grade)p.push('精度 '+gradeShort(o.grade));
       if(o.skip)p.push('按书名自动匹配');
       p.push('样章 '+(o.sample_chapters||1)+' 章');
       return p.join(' · ');
@@ -1803,6 +1824,44 @@ JS = """
     for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
     return false;
   }
+  // ===== 制作精度（四档）=====
+  // 精度管「多少」：场景搭建组数、音乐首数与覆盖度、音效条数、音效组合套数。
+  // 书味管「什么味」：类型/基调/风格仍走 tone_layer 的音效画像，两者正交、互不覆盖。
+  var GRADE_LIST=(typeof TONEOPTS!=='undefined'&&TONEOPTS&&TONEOPTS.grades)||[];
+  function gradeDefault(){return 'advanced';}   // 与引擎缺省一致：没选过就是精配
+  function paintGradeHint(){
+    var el=document.getElementById('tnGradeHint');
+    if(!el)return;
+    var k=val('tnGrade')||gradeDefault(),hit=null;
+    for(var i=0;i<GRADE_LIST.length;i++){if(GRADE_LIST[i].k===k){hit=GRADE_LIST[i];break;}}
+    el.textContent='';
+    var b=document.createElement('b');b.textContent='这一档会这样做：';el.appendChild(b);
+    el.appendChild(document.createTextNode((hit&&hit.hint)||'—'));
+    if(TONEOPTS&&TONEOPTS.grade_note){
+      var s=document.createElement('span');s.className='g-note';
+      s.textContent=TONEOPTS.grade_note;el.appendChild(s);
+    }
+  }
+  function gradeShort(k){
+    for(var i=0;i<GRADE_LIST.length;i++){
+      if(GRADE_LIST[i].k===k)return GRADE_LIST[i].short||GRADE_LIST[i].label;
+    }
+    return '—';
+  }
+  // 书名：项目名是「原文件名」，用户看的是「书名」。
+  // 新建项目时 项目.json 里 book_name 是空的，只认它就会出现空白框（用户 2026-11-14 报的问题），
+  // 所以再往下退两级：主稿文件名 → 项目名，同样去掉扩展名与「_完整改稿_对白标注」这类工程后缀。
+  function cleanBook(s){
+    // 这段是塞进 JS 的 Python 字符串：反斜杠要写四层，落到页面上才是 /[\\/]/
+    s=String(s||'').split(/[\\\\/]/).pop().replace(/\\.[A-Za-z0-9]+$/,'');
+    return (s.split('_')[0]||s).trim();
+  }
+  function deriveBook(){
+    if(PROJ&&PROJ.book_name)return PROJ.book_name;
+    var ps=(typeof primarySource==='function')?primarySource():null;
+    var c=cleanBook((ps&&ps.path)||(PROJ&&PROJ.name)||'');
+    return c||bookName||'';
+  }
   function applyTone(o){
     if(!o||typeof o!=='object')return 0;
     var n=0;
@@ -1814,9 +1873,11 @@ JS = """
     if(ms.length){setSel('tnMood',ms[0]);if(ms[1])setSel('tnMood2',ms[1]);n++;}
     var ss=(o.styles||[]).filter(Boolean);
     if(ss.length){setSel('tnSt1',ss[0]);if(ss[1])setSel('tnSt2',ss[1]);if(ss[2])setSel('tnSt3',ss[2]);n++;}
-    if(setSel('tnSfx',o.sfx_override))n++;
+    // 读回来的档位同时记到 PROJ：流程卡上的命令文案要跟项目实际档位一致
+    if(o.grade){if(PROJ)PROJ.grade=o.grade;if(setSel('tnGrade',o.grade))n++;}
     var nt=document.getElementById('tnNote');if(nt&&o.note){nt.value=o.note;n++;}
     if(setSel('tnSample',String(o.sample_chapters||'')))n++;
+    paintGradeHint();
     return n;
   }
   function toneFilePath(){return PROJ?projFile('风格基调.json'):'我的基调选择.json';}
@@ -1845,9 +1906,13 @@ JS = """
     fillSel('tnSt1',TONEOPTS.styles,'按类型默认');
     fillSel('tnSt2',TONEOPTS.styles,'不填');
     fillSel('tnSt3',TONEOPTS.styles,'不填');
-    fillSel('tnSfx',TONEOPTS.sfx,'跟随类型（推荐）');
+    // 精度是「四选一」，不给空白项：留空项会和列表第一项同名，下拉里出现两个「跟随类型」（旧版 bug）
+    fillSel('tnGrade',GRADE_LIST);
+    var gs=document.getElementById('tnGrade');
+    if(gs){gs.onchange=paintGradeHint;setSel('tnGrade',(PROJ&&PROJ.grade)||gradeDefault());}
+    paintGradeHint();
     var b=document.getElementById('tnBook');
-    if(b)b.value=(PROJ&&PROJ.book_name)||bookName||'';
+    if(b)b.value=deriveBook();
     var nt=document.getElementById('tnNote');if(nt)nt.value='';
     loadTone();
   }
@@ -1870,11 +1935,12 @@ JS = """
         PROJ.settings.sample_chapters=payload.sample_chapters;
         // 书名与项目名分开存：这里改的是书名，左上角《…》跟着变（项目名仍在「项目设置」里改）
         if(payload.book)PROJ.book_name=payload.book;
+        if(payload.grade)PROJ.grade=payload.grade;
         PROJ.stage='toned';PROJ.files=PROJ.files||{};PROJ.files['风格基调.json']=p;
         return writeProjectFile();
       }).then(function(){
         paintProject();
-        finish('已保存基调选择 → '+p+'（样章 '+payload.sample_chapters+' 章）',true);
+        finish('已保存基调选择 → '+p+'（样章 '+payload.sample_chapters+' 章 · 精度 '+gradeShort(payload.grade)+'）',true);
         renderFlow();
         openNextStep('sample');   // 流程不能停在「已保存」：接着出样章、读回评审
       }).catch(function(){finish('未保存：项目目录不可写，请重试',false);});
@@ -1893,15 +1959,17 @@ JS = """
     a.download='我的基调选择.json';a.click();
     finish('已下载 我的基调选择.json；请放到程序所在目录，下次出稿生效',true);
   }
-  function skipTone(){saveTone({book:val('tnBook')||bookName,skip:true,tone_mode:'auto'});}
+  function skipTone(){saveTone({book:val('tnBook')||deriveBook(),skip:true,tone_mode:'auto',
+    grade:val('tnGrade')||gradeDefault()});}
   var tnSave=document.getElementById('tnSave');
   if(tnSave)tnSave.addEventListener('click',function(){
     var cat=val('tnCat');
     if(!cat){setToneStat('还没选「作品类型」。不想选就点「跳过，按书名自动匹配」。','err');return;}
-    saveTone({book:val('tnBook')||bookName,channel:val('tnCh'),category:cat,
+    saveTone({book:val('tnBook')||deriveBook(),channel:val('tnCh'),category:cat,
       moods:[val('tnMood'),val('tnMood2')].filter(Boolean),
       styles:[val('tnSt1'),val('tnSt2'),val('tnSt3')].filter(Boolean),
-      sfx_override:val('tnSfx'),note:(document.getElementById('tnNote')||{}).value||'',
+      grade:val('tnGrade')||gradeDefault(),
+      note:(document.getElementById('tnNote')||{}).value||'',
       skip:false,tone_mode:'choice'});
   });
   var tnSkip=document.getElementById('tnSkip');
@@ -2896,16 +2964,28 @@ JS = """
       +'3. 拿不准的留着不动，把「问题类型」改一下留给后面判断。<br>'
       +'4. 想让全书都不出现某种声音，就在备注里写「全文都不需要X」；只删这一条直接选「删除」。<br>'
       +'5. 全部看完，点右上角「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
-      +'<h3>三、多份文稿 / 拆书</h3>'
+      +'<h3>三、制作精度怎么选（四档）</h3>'
+      +'<div class="step">风格基调编辑页的<b>「制作精度」决定给多少</b>：场景搭建几组、音乐几首、音效几条、音效组合几套。'
+      +'它和「作品类型 / 基调」是两件事——后者决定<b>什么味</b>，两个一起用、互不覆盖。'
+      +'<table class="grade-tbl"><thead><tr><th>档位</th><th>场景搭建</th><th>音乐</th><th>音效</th><th>音效组合</th></tr></thead><tbody>'
+      +'<tr><td>简配</td><td>不做</td><td>2–3 首（覆盖 40–60%）</td><td>2–4 条</td><td>不做</td></tr>'
+      +'<tr><td>中配</td><td>1–2 组</td><td>3–4 首（覆盖 60–80%）</td><td>6–10 条</td><td>不做</td></tr>'
+      +'<tr><td>精配</td><td>2–3 组</td><td>5 首左右（覆盖 80% 以上）</td><td>10 条以上</td><td>1–3 套，每套至少 3 个叠加音效</td></tr>'
+      +'<tr><td>完整版</td><td>按需</td><td>放在真正合适的位置</td><td>按需：每个互动动作都有动效</td><td>按需，特殊效果主动构思</td></tr>'
+      +'</tbody></table>'
+      +'<div style="margin-top:10px">数量按<b>成品 8–10 分钟</b>估算，是参考值不是硬限制：单场戏可以铺满，全书均值回到档位区间即可。'
+      +'<b>完整版不设上限</b>，条数会远多于常规量级，偏影视后期，需要你自己做取舍。<br>'
+      +'改了档位要<b>重新生成样章</b>才看得到差别——样章和成品都按这个档位算。没选过的一律按精配。</div></div>'
+      +'<h3>四、多份文稿 / 拆书</h3>'
       +'<div class="step">原文特别大、被拆成多份（如《某书-画本【第1章-第100章】》等）时：<b>直接打开项目 → 文件 → 打开新文件</b>把每份加进来。'
       +'风格基调 / 样章评审按统一设置沿用，<b>不用重复选</b>；切到「主文稿」后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动。</div>'
-      +'<h3>四、生成样章与成品</h3><div id="genBox"></div>'
-      +'<h3>五、遇到问题 / 错误反馈</h3>'
+      +'<h3>五、生成样章与成品</h3><div id="genBox"></div>'
+      +'<h3>六、遇到问题 / 错误反馈</h3>'
       +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
-      +'<h3>六、设置：换模型 / 接云端大模型</h3>'
+      +'<h3>七、设置：换模型 / 接云端大模型</h3>'
       +'<div class="step">平时不用管：软件会自己找本地模型，找不到就用规则方式出稿（快，但判断粗一些）。'
       +'想换模型或接云端服务，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「工具 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
