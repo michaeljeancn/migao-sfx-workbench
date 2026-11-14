@@ -193,7 +193,48 @@ def salience(sound):
 # ---------------------------------------------------------------------------
 # 3. 全量候选
 # ---------------------------------------------------------------------------
-def inventory(chapter, bgms, cfg, g, sfx_families=None):
+# 同章同一个声音最多标几处。0.6B 在长任务的后段会「塌」成同一个词
+# （实测第 254 章 22 条线索全是「龙」），不限量就等于把塌缩原样抄进成品。
+MD_SFX_REPEAT = 3
+
+
+def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT):
+    """把 md 的音效线索并进规则结果：md 覆盖的行以 md 为准，规则只在空行补位。
+
+    为什么不是相加：md 的动作词本来就是 detect_events 词表的产物（那次跑的时候
+    校验过），两边都留会在同一行写成「碎裂，碎裂」。所以 md 优先、规则补位。
+    md_sfx = {行号: [声音…]}（render_docx.parse_md_sfx 的产物）。
+    返回 (events, from_md_lines, dropped_repeat)。
+    """
+    if not md_sfx:
+        return events, 0, 0
+    out, seen, dropped = {}, {}, 0
+    for ln in sorted(md_sfx):
+        if not (start <= ln <= end):
+            continue
+        ss = []
+        for s in md_sfx[ln]:
+            if not s:
+                continue
+            n = seen.get(s, 0)
+            if n >= repeat:
+                dropped += 1
+                continue
+            seen[s] = n + 1
+            if s not in ss:
+                ss.append(s)
+        if ss:
+            out[ln] = {"sounds": ss, "evidence": [{"from": "md"}],
+                       "classes": [sfx_events.sound_class(s) for s in ss],
+                       "from_md": True}
+    n_md = len(out)
+    for ln, ev in (events or {}).items():
+        if ln not in out:
+            out[ln] = ev
+    return out, n_md, dropped
+
+
+def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
     paras = chapter["paragraphs"]
     scenes = sfx_events.detect_scenes(paras, cfg)
     if g.get("unlimited"):
@@ -206,11 +247,14 @@ def inventory(chapter, bgms, cfg, g, sfx_families=None):
                                           sfx_families=sfx_families)
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
+    events, from_md, dropped = merge_md_events(events, md_sfx, start, end)
     return {
         "paras": paras, "scenes": scenes, "events": events,
         "start": start, "end": end, "span": max(1, end - start + 1),
         "bgms": [dict(b, source="md") for b in bgms if start <= b["start"] <= end],
+        "sfx_from_md": from_md, "sfx_md_repeat_dropped": dropped,
     }
+
 
 
 # ---------------------------------------------------------------------------
@@ -563,11 +607,12 @@ def choose_music(chapter, inv, g):
 # 8. 编排成插入计划（与 render_docx.build_plan 同构）
 # ---------------------------------------------------------------------------
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
-                      sfx_profile=None, fam_seen=None):
+                      sfx_profile=None, fam_seen=None, md_sfx=None):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
-    inv = inventory(chapter, bgms, cfg, g, sfx_families=fams)
+    inv = inventory(chapter, bgms, cfg, g, sfx_families=fams, md_sfx=md_sfx)
+
     events, scenes = inv["events"], inv["scenes"]
     start, end, span = inv["start"], inv["end"], inv["span"]
 
@@ -710,6 +755,9 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         "rule_bgm": sum(1 for m in music if m.get("source") == "rule"),
         "chapter_lines": span,
         "chapter_start": start, "chapter_end": end,
+        # 音效线索来源：md = 建议文档里模型校验过的线索，其余是出稿时规则补位
+        "sfx_from_md": inv.get("sfx_from_md", 0),
+        "sfx_md_repeat_dropped": inv.get("sfx_md_repeat_dropped", 0),
     }
     # 音效画像的实际效果。注意区分两种口径，不能混：
     #   候选池 = 正文里所有被测出的声（事实，正文有什么就是什么）
