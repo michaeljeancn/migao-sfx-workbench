@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""应用设置：读写 `%APPDATA%\\米糕声音坊\\音效工作台\\设置.json`。
+
+设置放**用户目录**而不是项目目录，因为模型路径、API 端点、密钥都是「这台机器」的属性：
+同一份书稿换台机器，模型在哪、用什么服务，本来就该重新确认。书味/处置这类
+**跟作品走**的东西才放项目目录（见 `基调卡.json`）。
+
+页面不直接改写密钥：它把明文塞进 `remote.key` 一次性提交，这里用 `keyvault`
+封成 `key_enc` 再落盘，磁盘上永远没有明文 Key。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+
+import keyvault
+
+SCHEMA = "migao.settings/1"
+MODES = ("auto", "local", "remote", "off")
+
+DEFAULTS = {
+    "_schema": SCHEMA,
+    "llm": {
+        "mode": "auto",                     # auto=自动找本地；local=只用本地；remote=用云端；off=纯规则
+        "local": {"runtime": "", "model": ""},   # 空 = 自动扫描（runtime 指 llama-server.exe）
+        "remote": {"endpoint": "", "model": "", "key_enc": "", "timeout": 60},
+        "narrow": True,
+        "temperature": 0.2,
+    },
+}
+
+
+def app_dir():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "米糕声音坊", "音效工作台")
+
+
+def path():
+    return os.path.join(app_dir(), "设置.json")
+
+
+def _merge(base, over):
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def normalize(d):
+    """把任意来源（界面 / 手改 / 老版本）的设置收成合法形态，不静默改用户的路径。"""
+    d = _merge(DEFAULTS, d if isinstance(d, dict) else {})
+    d["_schema"] = SCHEMA
+    llm = d.setdefault("llm", {})
+    if llm.get("mode") not in MODES:
+        llm["mode"] = "auto"
+    for k in ("local", "remote"):
+        if not isinstance(llm.get(k), dict):
+            llm[k] = copy.deepcopy(DEFAULTS["llm"][k])
+    for k in ("runtime", "model"):
+        llm["local"][k] = str(llm["local"].get(k) or "").strip()
+    for k in ("endpoint", "model", "key_enc"):
+        llm["remote"][k] = str(llm["remote"].get(k) or "").strip()
+    try:
+        llm["remote"]["timeout"] = max(10, min(600, int(llm["remote"].get("timeout") or 60)))
+    except (TypeError, ValueError):
+        llm["remote"]["timeout"] = 60
+    try:
+        llm["temperature"] = max(0.0, min(1.5, float(llm.get("temperature", 0.2))))
+    except (TypeError, ValueError):
+        llm["temperature"] = 0.2
+    llm["narrow"] = bool(llm.get("narrow", True))
+    return d
+
+
+def load():
+    """读设置。文件不在/坏了都返回默认值——设置不该拦住用户干活。"""
+    p = path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {}
+    return normalize(raw)
+
+
+def api_key(cfg=None):
+    """取远程模型的明文 Key（仅内存）。没设置或不是本机加密的返回空串。"""
+    cfg = cfg or load()
+    return keyvault.unseal((cfg.get("llm", {}).get("remote") or {}).get("key_enc"))
+
+
+def _write(cfg):
+    p = path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".设置", suffix=".json", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return p
+
+
+def save(payload):
+    """界面提交 → 落盘。返回 (public_cfg, note)。
+
+    payload.remote.key 非空 = 换新 Key；clear_key=True = 删掉已存的 Key；
+    两者都没有 = 保留原 Key（界面不回传明文，所以不能用「空 = 清空」判断）。
+    """
+    cur = load()
+    inc = payload if isinstance(payload, dict) else {}
+    llm = inc.get("llm") if isinstance(inc.get("llm"), dict) else inc
+    note = []
+
+    if isinstance(llm, dict) and llm:
+        if "mode" in llm:
+            cur["llm"]["mode"] = llm["mode"]
+        for k in ("local", "remote"):
+            if isinstance(llm.get(k), dict):
+                for kk, vv in llm[k].items():
+                    if kk in ("key_enc", "key"):     # 密钥单独处理
+                        continue
+                    cur["llm"][k][kk] = vv
+        for kk in ("narrow", "temperature"):
+            if kk in llm:
+                cur["llm"][kk] = llm[kk]
+
+    remote_inc = (llm.get("remote") if isinstance(llm, dict) else {}) or {}
+    new_key = remote_inc.get("key")
+    if remote_inc.get("clear_key"):
+        cur["llm"]["remote"]["key_enc"] = ""
+        note.append("已删除保存的 API Key")
+    elif isinstance(new_key, str) and new_key.strip():
+        try:
+            cur["llm"]["remote"]["key_enc"] = keyvault.seal(new_key.strip())
+            note.append("API Key 已本机加密保存")
+        except keyvault.Unavailable as e:
+            cur["llm"]["remote"]["key_enc"] = ""
+            note.append("这台机器无法加密存储（%s），Key 未保存" % e)
+
+    cfg = normalize(cur)
+    _write(cfg)
+    return public(cfg), "；".join(note)
+
+
+def public(cfg=None):
+    """给界面看的一份：永远不含明文，只告诉「有没有存过」。"""
+    cfg = copy.deepcopy(normalize(cfg or load()))
+    r = cfg["llm"]["remote"]
+    r["key_saved"] = bool(r.get("key_enc"))
+    r["key_enc"] = ""
+    return cfg
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="音效工作台 · 设置（读写 %%APPDATA%% 下的 设置.json）")
+    ap.add_argument("--show", action="store_true", help="打印当前设置（不含密钥）")
+    ap.add_argument("--path", action="store_true", help="打印设置文件路径")
+    ap.add_argument("--set", default="", help="用一段 JSON 覆盖保存，如 '{\"llm\":{\"mode\":\"remote\"}}'")
+    a = ap.parse_args()
+    if a.path:
+        print(path())
+        return 0
+    if a.set:
+        cfg, note = save(json.loads(a.set))
+        print(json.dumps({"saved": path(), "note": note, "cfg": cfg}, ensure_ascii=False, indent=2))
+        return 0
+    print(json.dumps(public(), ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

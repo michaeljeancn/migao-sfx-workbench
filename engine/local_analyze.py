@@ -343,12 +343,22 @@ class LocalServerBackend:
     """连接本地 llama-server.exe（OpenAI 兼容 HTTP）。无需 Python 轮子，最稳的实测路径。
     用法：先 `llama-server.exe -m 模型.gguf -p 8080`，本后端 POST 到 /v1/chat/completions。"""
     def __init__(self, base_url="http://127.0.0.1:8080/v1", model="local",
-                 temperature=0.0, max_tokens=1500, timeout=180):
+                 temperature=0.0, max_tokens=1500, timeout=180, api_key=""):
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
+        self.api_key = api_key or ""
+        # llama.cpp 的 grammar 字段是本地扩展，云服务会因未知字段直接 400。
+        # 只在连本机时用它，其他情况靠提示词要求 JSON。
+        self.grammar_ok = ("127.0.0.1" in self.url) or ("localhost" in self.url)
+
+    def _headers(self):
+        h = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.api_key:
+            h["Authorization"] = "Bearer " + self.api_key
+        return h
 
     def complete(self, system_text, user_text, grammar=None):
         payload = {
@@ -362,12 +372,10 @@ class LocalServerBackend:
         }
         # llama.cpp 的 /v1/chat/completions 接受 GBNF grammar：
         # 用受约束解码把小模型锁在词表内，零训练即可消除造词/格式跑偏。
-        if grammar:
+        if grammar and self.grammar_ok:
             payload["grammar"] = grammar
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            self.url, data=data,
-            headers={"Content-Type": "application/json", "Accept": "application/json"})
+        req = urllib.request.Request(self.url, data=data, headers=self._headers())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 resp = json.loads(r.read().decode("utf-8"))
@@ -382,8 +390,8 @@ class LocalServerBackend:
             except Exception:
                 pass
             raise RuntimeError(
-                "本地服务返回 HTTP %s：%s\n"
-                "请确认 `python serve.py 0.6b` 仍在运行（显存不足/端口被占会直接 502）。"
+                "模型服务返回 HTTP %s：%s\n"
+                "请检查「设置」里的接口地址、模型名与 Key，或确认本地模型服务还在运行。"
                 % (ex.code, body or ex.reason)) from ex
         except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
             # 网络抖动类：重试两次，仍失败则报错——不做"静默返回空"。
@@ -399,15 +407,17 @@ class LocalServerBackend:
                                        % (ex2.code, ex2.reason)) from ex2
                 except (urllib.error.URLError, TimeoutError, ConnectionError) as ex2:
                     last = ex2
-            raise RuntimeError("连不上本地服务（%s）：%s\n"
-                               "先 `python serve.py 0.6b`，再用 `python serve.py --list` 核对路径。"
+            raise RuntimeError("连不上模型服务（%s）：%s\n"
+                               "请在「设置」里核对接口地址与模型，或改用本地模型。"
                                % (self.url, last)) from last
 
 
-def build_backend(model_path=None, server_url=None):
-    """server_url 给定 -> 本地 HTTP 后端；model_path 为 .gguf -> ctransformers；否则 Mock。"""
+def build_backend(model_path=None, server_url=None, api_key="", model="", timeout=180):
+    """server_url 给定 -> HTTP 后端（本地 llama-server 或任何 OpenAI 兼容云服务）；
+    model_path 为 .gguf -> ctransformers；否则 Mock。"""
     if server_url:
-        return LocalServerBackend(base_url=server_url)
+        return LocalServerBackend(base_url=server_url, api_key=api_key,
+                                  model=model or "local", timeout=timeout)
     if model_path and os.path.exists(model_path):
         return CtransformersBackend(model_path)
     return MockBackend()
