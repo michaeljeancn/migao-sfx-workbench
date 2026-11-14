@@ -1824,6 +1824,26 @@ JS = """
     for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
     return false;
   }
+  // 同一组下拉不能选同一个：主基调 ↔ 第二基调、主风格 ↔ 搭配风格 1/2。
+  // 以前这里没有联动，用户把两个下拉选成同一个，选择文件就原样存着 ["hot","hot"]，
+  // 出稿时引擎报「主基调和第二基调不能是同一个」——而且要等基础识别跑完十分钟
+  // 才看到这句（2026-11-14 用户实测）。现在重复项直接置灰，选重了立刻清空第二项。
+  function uniqList(a){var o=[];a.forEach(function(x){if(x&&o.indexOf(x)<0)o.push(x);});return o;}
+  function syncToneSel(){
+    var m1=val('tnMood'),m2=document.getElementById('tnMood2');
+    if(m2){
+      [].forEach.call(m2.options,function(o){o.disabled=!!m1&&o.value===m1;});
+      if(m1&&m2.value===m1)m2.value='';
+    }
+    var ids=['tnSt1','tnSt2','tnSt3'];
+    ids.forEach(function(id,i){
+      var s=document.getElementById(id);if(!s)return;
+      var used=ids.filter(function(x,j){return j!==i&&val(x);}).map(function(x){return val(x);});
+      [].forEach.call(s.options,function(o){
+        o.disabled=!!o.value&&used.indexOf(o.value)>=0&&o.value!==s.value;
+      });
+    });
+  }
   // ===== 制作精度（四档）=====
   // 精度管「多少」：场景搭建组数、音乐首数与覆盖度、音效条数、音效组合套数。
   // 书味管「什么味」：类型/基调/风格仍走 tone_layer 的音效画像，两者正交、互不覆盖。
@@ -1877,6 +1897,7 @@ JS = """
     if(o.grade){if(PROJ)PROJ.grade=o.grade;if(setSel('tnGrade',o.grade))n++;}
     var nt=document.getElementById('tnNote');if(nt&&o.note){nt.value=o.note;n++;}
     if(setSel('tnSample',String(o.sample_chapters||'')))n++;
+    syncToneSel();   // 老文件里存过 ["hot","hot"] 这类重复项：带出来时顺手清掉第二项
     paintGradeHint();
     return n;
   }
@@ -1906,6 +1927,9 @@ JS = """
     fillSel('tnSt1',TONEOPTS.styles,'按类型默认');
     fillSel('tnSt2',TONEOPTS.styles,'不填');
     fillSel('tnSt3',TONEOPTS.styles,'不填');
+    ['tnMood','tnMood2','tnSt1','tnSt2','tnSt3'].forEach(function(id){
+      var s=document.getElementById(id);if(s)s.onchange=syncToneSel;
+    });
     // 精度是「四选一」，不给空白项：留空项会和列表第一项同名，下拉里出现两个「跟随类型」（旧版 bug）
     fillSel('tnGrade',GRADE_LIST);
     var gs=document.getElementById('tnGrade');
@@ -1966,8 +1990,8 @@ JS = """
     var cat=val('tnCat');
     if(!cat){setToneStat('还没选「作品类型」。不想选就点「跳过，按书名自动匹配」。','err');return;}
     saveTone({book:val('tnBook')||deriveBook(),channel:val('tnCh'),category:cat,
-      moods:[val('tnMood'),val('tnMood2')].filter(Boolean),
-      styles:[val('tnSt1'),val('tnSt2'),val('tnSt3')].filter(Boolean),
+      moods:uniqList([val('tnMood'),val('tnMood2')]),
+      styles:uniqList([val('tnSt1'),val('tnSt2'),val('tnSt3')]),
       grade:val('tnGrade')||gradeDefault(),
       note:(document.getElementById('tnNote')||{}).value||'',
       skip:false,tone_mode:'choice'});

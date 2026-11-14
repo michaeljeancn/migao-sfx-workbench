@@ -1019,10 +1019,21 @@ _FAMILY_SPEC = [
 
 
 def _mood_keys(moods):
-    """把主/次基调规整成列表：接受 "dark" / ["dark","hot"] / "dark,hot"。"""
+    """把主/次基调规整成列表：接受 "dark" / ["dark","hot"] / "dark,hot"。
+
+    重复值按「先出现的留下」去重：界面上「主基调」「第二基调」是两个独立下拉，
+    用户同一个选了两遍（或老版本的选择文件里存了 ["hot","hot"]）时，第二项没有任何
+    信息量，直接当没选即可。以前这里放行、到 draft_from_choice 才报
+    「主基调和第二基调不能是同一个」，用户要等基础识别跑完十分钟才看到这句报错
+    （2026-11-14 实测），所以改成规整而不是报错。
+    """
     if isinstance(moods, str):
         moods = [x.strip() for x in moods.replace("，", ",").split(",")]
-    return [m for m in (moods or []) if m]
+    out = []
+    for m in (moods or []):
+        if m and m not in out:
+            out.append(m)
+    return out
 
 
 def sfx_profile_for(category="", moods=None, channel="", override="", force_key=""):
@@ -1268,8 +1279,7 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
     bad_m = [m for m in mk if m not in MOODS]
     if bad_m:
         raise ValueError("不认识的基调：%s（可选：%s）" % ("、".join(bad_m), "、".join(MOODS)))
-    if len(set(mk)) != len(mk):
-        raise ValueError("主基调和第二基调不能是同一个")
+    # 主/次重复不在这里报错：_mood_keys 已经按「先出现的留下」去重（见其说明）。
     bad_s = [d for d in sk if d not in DIRECTIONS]
     if bad_s:
         raise ValueError("不认识的音乐风格：%s（可选：%s）" % ("、".join(bad_s), "、".join(DIRECTIONS)))
