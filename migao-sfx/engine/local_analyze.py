@@ -22,6 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
+import sound_source
+
 # ----------------------------------------------------------------------------
 # 窄标签词表（约束小模型输出，提升稳定性；与生产版一致）
 # ----------------------------------------------------------------------------
@@ -58,14 +60,24 @@ VOCAB = {"action": ACTION_VOCAB, "env": ENV_VOCAB,
 
 # 规则预筛用的关键词（Mock/真实都先跑一遍，减负）
 _RULE_ACTION = {
-    "剑": "刀剑", "刀": "刀剑", "刀剑": "刀剑", "马蹄": "马蹄", "骑马": "马", "战马": "马", "骏马": "马",
-    "马车": "马", "马匹": "马", "马背": "马", "马厩": "马", "马群": "马", "马嘶": "马", "马儿": "马", "脚步": "脚步",
-    "钟声": "钟声", "钟楼": "钟声", "钟塔": "钟声", "大钟": "钟声", "铜钟": "钟声",
-    "敲钟": "钟声", "钟响": "钟声", "钟鸣": "钟声", "敲门": "门", "船": "船", "车": "车", "箭": "箭",
-    "枪": "枪", "拳": "拳", "爆炸": "爆炸", "鼓": "鼓", "琴": "琴", "狼": "狼", "龙": "龙",
-    "厮杀": "厮杀", "战斗": "厮杀", "坠落": "坠落", "碎": "碎裂", "碎裂": "碎裂", "铃": "铃声",
-    "雷声": "雷声", "风声": "风声", "水声": "水声", "火声": "火声", "金属": "金属", "玻璃": "玻璃",
-    "哭": "哭", "喊": "呼喊", "鸟": "鸟鸣", "翅膀": "翅膀",
+    # --- 动作 / 事件：本身就是发声行为或声音，命中即成立 ---
+    "脚步": "脚步", "马蹄": "马蹄", "爆炸": "爆炸", "厮杀": "厮杀", "战斗": "厮杀",
+    "坠落": "坠落", "哭": "哭", "喊": "呼喊",
+    # 声音名词（雷声/风声/钟声…）：出现即代表「听到了这个声」；
+    # 引申义由 sound_source.TAG_BLOCK 处理（风声=消息、细碎=形容词）。
+    "雷声": "雷声", "风声": "风声", "水声": "水声", "火声": "火声", "钟声": "钟声",
+    # 碎裂只收「动词+碎」，不收单字「碎」（细碎的光 / 零碎的记忆 / 黑色碎发）
+    "碎裂": "碎裂", "碎成": "碎裂", "碎开": "碎裂", "打碎": "碎裂", "砸碎": "碎裂",
+    "摔碎": "碎裂", "爆碎": "碎裂", "捏碎": "碎裂", "踩碎": "碎裂", "震碎": "碎裂",
+    # 铃声 / 鸟鸣同理：只收带发声的复合表述，不收裸「铃」「鸟」
+    "铃声": "铃声", "铃响": "铃声", "摇铃": "铃声", "摇响": "铃声", "叮当": "铃声",
+    "鸟鸣": "鸟鸣", "鸟叫": "鸟鸣", "鸟啼": "鸟鸣", "鸟声": "鸟鸣", "啾啾": "鸟鸣",
+    # --- 声源（名词）：必须与本行的发声行为共现才成立，判据在 sound_source.py ---
+    #     用户判据：龙/马/玻璃只是名词，出现在句子里不等于有声音。
+    "剑": "刀剑", "刀": "刀剑", "刀剑": "刀剑", "匕首": "刀剑", "骑马": "马", "马嘶": "马",
+    "敲门": "门", "船": "船", "车": "车", "箭": "箭",
+    "枪": "枪", "拳": "拳", "鼓": "鼓", "琴": "琴", "狼": "狼", "龙": "龙",
+    "金属": "金属", "玻璃": "玻璃", "翅膀": "翅膀",
     # 【复合词优先】"笑/门" 作为单字会命中表情词（笑意/微笑/可笑/玩笑）与专名（门派/名门），
     # 改为只在确为"笑声/开门"等可发声动作时命中。
     "笑声": "笑", "大笑": "笑", "笑出": "笑", "轻笑": "笑", "窃笑": "笑", "哄笑": "笑",
@@ -189,6 +201,24 @@ _ROLE_HEURISTIC = [
 ]
 
 
+def _gate_actions(actions, text):
+    """声源闸门：名词不发声（规则层与模型输出共用同一判据）。
+
+    用户判据：音效出自动作、环境、氛围、情绪，不出自名词。
+    「龙」出现在句子里只是声源，必须有吼/振翅/落地/吐息这类发声行为，
+    才折算成一条音效；台词提到、种族名、比喻、静态描写一律不出声。
+    """
+    kept = []
+    for a in actions or []:
+        if sound_source.is_source(a):
+            if not sound_source.resolve(a, text):
+                continue
+        elif sound_source.blocked_out(a, text):
+            continue          # 「风声走漏」「细碎的光」这类引申义
+        kept.append(a)
+    return kept
+
+
 def _rule_tag(text, exclusions=None, place_terms=None):
     """规则预筛 + Tier2 名词排除（每本书专有名词/头衔表）。
     exclusions: list[str]，若某关键词命中区间整体落在某排除词区间内，则剔除
@@ -229,6 +259,10 @@ def _rule_tag(text, exclusions=None, place_terms=None):
             if good(i, i + len(kw)) and tag not in actions:
                 actions.append(tag)
             start = i + 1
+    # 【声源闸门】名词不发声：龙/马/玻璃只是声源，必须与本行的发声行为共现，
+    # 才折算成音效。台词提到、专名、比喻、静态描写一律不出声。
+    # 唯一真源：sound_source.py（拿不到它的原因时宁可不标）。
+    actions = _gate_actions(actions, text)
     # 环境规则 = 自然音源 + 功能场所 + 声学空间；不含任何建筑物/地点名称。
     env_rules = list(_RULE_ENV.items()) + list(_RULE_PLACE.items())
     for kw, tag in env_rules:
@@ -240,6 +274,10 @@ def _rule_tag(text, exclusions=None, place_terms=None):
             if good(i, i + len(kw)) and tag not in envs:
                 envs.append(tag)
             start = i + 1
+    # 【环境闸门】风/雨/雷/火/海不是「出现即成立」：要看有没有配合词
+    # （吹/刮/起/大/强/烈/风雨交加）。凭空一个「风」字不算有风声。
+    # 森林/教堂/夜晚/洞穴这类空间属性不受影响（sound_source.env_ok 直接放行）。
+    envs = [e for e in envs if sound_source.env_ok(e, text)]
     return actions, envs
 
 
@@ -259,6 +297,8 @@ def build_messages(slice_lines):
         "【最严格规则】\n"
         "1. action/env/role/role_word/bgm_type/bgm_genre 的【每一个】词都必须严格来自下方词表，【绝不可自造词】；\n"
         "2. action/env 必须是本行【确实作为场景声/物理环境出现】的标签；比喻、专有名词（组织/人名/国名）、抽象概念不得计入；无则对应列表为 []；\n"
+        "   【名词不算音效】龙、马、玻璃、金属、门都是名词，本身不是声音。台词提到、壁画上画着、"
+        "种族名/专名、静态描写（「鳞片很美」）都不计入；只有真的发出声音才计入（龙吼、马蹄、玻璃碎裂）。\n"
         "3. 作用域 role 三选一（环境=有源可听的音乐；氛围=场景总体感觉；情绪=角色内心）；无则 role=\"\"、role_word=\"\"；"
         "bgm_type 与 bgm_genre 无则 \"\"。【禁止给每行硬配 BGM】。\n\n"
         "动作音效词表: " + "/".join(ACTION_VOCAB) + "\n"
@@ -274,10 +314,11 @@ def build_messages(slice_lines):
         "L1: 夜风穿过森林，远处传来狼嚎。\n"
         "L2: \"你来了。\"他轻声说道。\n"
         "L3: 教堂的钟声敲响，神圣而肃穆。\n"
+        "L4: 壁画上画着九条龙，鳞片闪着暗光。\n"
         "输出：\n"
         "[{\"line\":1,\"action\":[\"狼\"],\"env\":[\"风\",\"森林\"],\"role\":\"\",\"role_word\":\"\",\"bgm_type\":\"\",\"bgm_genre\":\"\"},"
         "{\"line\":3,\"action\":[\"钟声\"],\"env\":[\"教堂\"],\"role\":\"氛围\",\"role_word\":\"神圣\",\"bgm_type\":\"合唱\",\"bgm_genre\":\"神圣\"}]\n"
-        "（注意 L2 是纯对话，不输出。）\n\n"
+        "（注意 L2 是纯对话，不输出；L4 只是画上有龙、没有龙发声，action 必须为空。）\n\n"
         "只输出 JSON 数组，不要任何解释文字。"
     )
     user_msg = "\n".join(f"L{ln}: {tx}" for ln, tx in slice_lines)
@@ -600,6 +641,7 @@ def _parse_role_json(raw, tagged):
     if not isinstance(arr, list):
         return {}
     valid = {ln for (ln, _, _, _) in tagged}
+    text_at = {ln: tx for (ln, tx, _, _) in tagged}
     out = {}
     for item in arr:
         if not isinstance(item, dict):
@@ -607,7 +649,8 @@ def _parse_role_json(raw, tagged):
         ln = item.get("line")
         if not isinstance(ln, int) or ln not in valid:
             continue
-        actions = [x for x in item.get("action", []) if x in ACTION_VOCAB]
+        actions = _gate_actions(
+            [x for x in item.get("action", []) if x in ACTION_VOCAB], text_at.get(ln, ""))
         envs = [x for x in item.get("env", []) if x in ENV_VOCAB]
         role = item.get("role", "")
         role_word = item.get("role_word", "")
@@ -815,6 +858,7 @@ def _parse_model_json(raw, slice_lines):
     except Exception:
         return []
     valid_lines = {ln for ln, _ in slice_lines}
+    text_at = dict(slice_lines)
     cues = []
     for item in arr:
         if not isinstance(item, dict):
@@ -822,7 +866,8 @@ def _parse_model_json(raw, slice_lines):
         ln = item.get("line")
         if not isinstance(ln, int) or ln not in valid_lines:
             continue
-        actions = [x for x in item.get("action", []) if x in ACTION_VOCAB]
+        actions = _gate_actions(
+            [x for x in item.get("action", []) if x in ACTION_VOCAB], text_at.get(ln, ""))
         envs = [x for x in item.get("env", []) if x in ENV_VOCAB]
         role = item.get("role", "")
         role_word = item.get("role_word", "")
