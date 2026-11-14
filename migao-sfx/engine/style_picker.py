@@ -31,6 +31,7 @@ import json
 import os
 
 import tone_layer
+import precision
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def prefill(card):
     """现有卡 → 表单初值。老卡（不是问卷生成的）按 label 反查，风格留空。"""
     cur = {"channel": "", "category": "", "moods": [], "styles": [], "note": "",
-           "legacy": False, "sfx_override": ""}
+           "legacy": False, "grade": ""}
     if not card:
         return cur
     fc = card.get("_from_choice") or {}
@@ -51,7 +52,10 @@ def prefill(card):
         cur["moods"] = list(fc.get("moods") or ([fc["mood"]] if fc.get("mood") else []))
         cur["styles"] = list(fc.get("styles") or [])
         cur["note"] = fc.get("note", "") or ""
-        cur["sfx_override"] = fc.get("sfx_override", "") or ""
+        # 精度：新卡直接读 grade；老卡只有 sfx_override（more/less/cartoon），按最接近的一档接住
+        cur["grade"] = fc.get("grade", "") or {
+            "more": "advanced", "less": "simple", "cartoon": "basic",
+        }.get(fc.get("sfx_override", "") or "", "")
     else:
         # 老卡：分类/基调能从 label 反查回来，音乐风格信息当初没有记录
         label = (card.get("category") or [""])[0]
@@ -96,7 +100,8 @@ def build_page(book, cur=None, card_exists=False):
                             for f in tone_layer.SFX_PROFILES[
                                 tone_layer.CATEGORY_SFX.get(k, "hybrid")]["families"]) or "无（纯实录）"}
                     for k in tone_layer.CATEGORIES},
-        "sfx_over": {k: v["label"] for k, v in tone_layer.SFX_OVERRIDES.items()},
+        "grades": precision.grade_options(),
+        "grade_note": precision.GRADE_NOTE,
     }
     note = ""
     if card_exists:
@@ -191,13 +196,10 @@ __NOTE__
     真有一类完全不能要，写在下面备注里。</p>
 
   <div class="row">
-    <div class="lb">音效用量<small>类型说了算</small></div>
-    <select id="sfx" title="特殊音效 = 现实里录不到、要设计出来的声（转场 / 内心 / 魔法 / 机械 / 怪物 / 卡通）"></select>
+    <div class="lb">制作精度<small>给多少，不影响「什么味」</small></div>
+    <select id="grade" title="决定场景搭建组数、音乐首数与覆盖度、音效条数、音效组合套数"></select>
   </div>
-  <p class="hint" id="sfxhint">特殊音效的用量由<b>作品类型</b>决定：奇幻、玄幻、科幻这类会大量出现；
-    越贴近现实越少，但<b>不会归零</b>——转场、内心活动、会议、情感时刻靠的都是设计声，
-    写实类也留 5%–20%。占比是弹性水位：单场戏可以铺满，全书均值回到区间就行。
-    「喜剧」是<b>基调</b>不是类型，玄幻喜剧、科幻喜剧、言情喜剧都能叠。</p>
+  <p class="hint" id="gradehint"></p>
 
   <div class="row" style="align-items:flex-start">
     <div class="lb" style="padding-top:9px">备注<small>可不填</small></div>
@@ -273,13 +275,14 @@ function fillStyles(){
   });
 }
 
-function fillSfx(){
-  var s = el('sfx');
+function fillGrade(){
+  var s = el('grade');
   s.innerHTML = '';
-  Object.keys(D.sfx_over).forEach(function(k){
-    s.innerHTML += opt(k, D.sfx_over[k], k === (CUR.sfx_override || 'auto'));
+  var pick = CUR.grade || 'advanced';
+  D.grades.forEach(function(o){
+    s.innerHTML += opt(o.k, o.label, o.k === pick);
   });
-  if(!s.value) s.value = 'auto';
+  if(!s.value) s.value = 'advanced';
 }
 
 function sync(){
@@ -315,18 +318,19 @@ function sync(){
       '，默认风格 ' + (D.cats[cat].styles || '')
     : '玄幻和都市用的东西完全不一样，所以这题最影响结果。';
 
-  // 音效画像：显示「类型会带来哪一类特殊音效」，具体占比由后端确认时算
-  var ov = el('sfx').value || 'auto', sh = el('sfxhint');
-  if(!cat){
-    sh.innerHTML = '先选作品类型：<b>奇幻/玄幻/科幻</b>会大量用特殊音效，'
-      + '<b>都市/言情/出版</b>以实录为主，但仍留 5% 左右的设计声'
-      + '（转场、内心、主观听觉）；<b>喜剧</b>是基调，可以叠在任何类型上。';
-  } else {
+  // 两件事分开说：精度管「给多少」，类型画像管「什么味」，互不覆盖
+  var gk = el('grade').value || 'advanced', gh = el('gradehint');
+  var g = D.grades.filter(function(o){ return o.k === gk; })[0] || {};
+  var txt = '「' + (g.label || gk) + '」：' + (g.hint || '—') + '<br>' + (D.grade_note || '');
+  if(cat){
     var cs = D.cat_sfx[cat];
-    sh.innerHTML = '<b>' + D.cats[cat].label + '</b> → ' + cs.label + '：' + cs.hint
-      + '。题材族：' + cs.fams
-      + (ov === 'auto' ? '（当前跟随类型）' : '（已手动改成「' + D.sfx_over[ov] + '」）');
+    txt += '<br><b>' + D.cats[cat].label + '</b> 的音效味道：' + cs.label + '——'
+         + cs.hint + '（题材族：' + cs.fams + '）';
+  } else {
+    txt += '<br>还没选作品类型：它决定「什么味」（奇幻多用魔法／机械／怪物，都市以实录为主），'
+         + '但不会归零——转场、内心、主观听觉靠的都是设计声。';
   }
+  gh.innerHTML = txt;
 }
 
 function setStat(t, cls){
@@ -335,12 +339,12 @@ function setStat(t, cls){
 
 function collect(empty){
   if(empty) return {book: BOOK, channel:'', category:'', moods:[], styles:[],
-                    note:'', sfx_override:'', skip:true};
+                    note:'', grade:'', skip:true};
   return {book: BOOK, channel: el('ch').value, category: el('cat').value,
           moods: [el('mood').value, el('mood2').value].filter(Boolean),
           styles: [el('st1').value, el('st2').value, el('st3').value].filter(Boolean),
           note: el('note').value.trim(),
-          sfx_override: (el('sfx').value === 'auto' ? '' : el('sfx').value),
+          grade: el('grade').value || 'advanced',
           skip:false};
 }
 
@@ -366,7 +370,7 @@ function submitChoice(empty){
    });
 }
 
-fillChans(); fillCats(); fillMoods(); fillStyles(); fillSfx();
+fillChans(); fillCats(); fillMoods(); fillStyles(); fillGrade();
 el('ch').addEventListener('change', function(){ fillCats(); sync(); });
 ['cat','mood','mood2','st1','st2','st3','sfx'].forEach(function(id){
   el(id).addEventListener('change', sync);
@@ -434,7 +438,10 @@ def start_sink(choice_out, card_out, tone_file="", on_card=None, overwrite=True)
         styles = payload.get("styles") or []
         note = payload.get("note") or ""
         skip = bool(payload.get("skip"))
-        sfx_ov = payload.get("sfx_override") or ""
+        try:
+            grade = precision.grade_key(payload.get("grade") or "advanced")
+        except ValueError:
+            grade = "advanced"
 
         # 2026-11-12 用户定：导入新书先让用户选基调，可以跳过；**只有跳过时**才回落 auto。
         # tone_mode 写进选择文件，出稿脚本据此自动决定 --tone（不必人肉记参数）。
@@ -442,7 +449,7 @@ def start_sink(choice_out, card_out, tone_file="", on_card=None, overwrite=True)
         tmp = choice_out + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"book": book, "channel": ch, "category": cat, "moods": moods,
-                       "styles": styles, "note": note, "sfx_override": sfx_ov,
+                       "styles": styles, "note": note, "grade": grade,
                        "skip": skipped,
                        "tone_mode": "auto" if skipped else "choice"},
                       f, ensure_ascii=False, indent=2)
@@ -453,7 +460,7 @@ def start_sink(choice_out, card_out, tone_file="", on_card=None, overwrite=True)
                     "选择已记录，之后可在菜单里回头补选。")
 
         card = tone_layer.draft_from_choice(book, ch, cat, moods, styles, [], note,
-                                            sfx_override=sfx_ov)
+                                            grade=grade)
         tmp = card_out + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(card, f, ensure_ascii=False, indent=2)

@@ -1187,10 +1187,17 @@ def main():
                         # 精配／完整版是全量候选起点，只提示「还能挖多少」，不判「偏少」
                         tip = ("正文里还有约 %d 处可挖的发声动作（不强制，取舍在你）" % -diff
                                if diff < -max(2, sug // 4) else "覆盖已足够")
+                    elif diff < -max(2, sug // 4):
+                        # 简配／中配是「按档交付」：条数由用户选的精度拍板，
+                        # 画像建议（类型默认密度 18 条/百行）只是参考。
+                        # 拿画像判「偏少」，等于用户主动选了简配还被告知少给 22 条——这是误导。
+                        _lo, _hi = nodef.get("sfx_lines", (None, None))
+                        cap = ("%d 条" % _lo) if _hi is None else ("%d–%d 条" % (_lo, _hi))
+                        tip = ("按「%s」配额交付（%s）：正文另有约 %d 处可挖，"
+                               "想更密就上调制作精度" % (precision.grade_short(gkey), cap, -diff))
                     else:
                         tip = ("条数合适" if abs(diff) <= max(2, sug // 4)
-                               else ("偏多 %d 条：可按画像删掉最弱的几处" % diff if diff > 0
-                                     else "偏少 %d 条：正文里还有可挖的发声动作" % -diff))
+                               else "偏多 %d 条：可按画像删掉最弱的几处" % diff)
                     print(f"  按画像建议 {sug} 条（{sfx_profile.get('lines_per_100')} 条/百行），"
                           f"当前 {st['sfx_lines']} 条 → {tip}")
                 advice = precision.sfx_trim_advice(b, sfx_profile)

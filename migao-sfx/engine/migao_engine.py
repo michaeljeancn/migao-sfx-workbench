@@ -56,6 +56,34 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+_GRADE_KEYS = ("simple", "basic", "advanced", "full")
+# 旧项目只存过 sfx_override（more / less / cartoon），升级后不能让它悄悄换档：
+# 当时"再多一点"约等于现在的精配，"再少一点"约等于简配，卡通介于中配与精配之间取中配。
+_OV_TO_GRADE = {"more": "advanced", "less": "simple", "cartoon": "basic"}
+
+
+def grade_for(pdir):
+    """读项目《风格基调.json》的制作精度 → (key, 中文短名)。
+
+    没选过（或老项目没有这个字段）一律给精配：那是本模块此前写死的行为，
+    保持它就不会因为升级让既有项目的出稿量突然变少。
+    精度管「多少条」，书味（类型/基调/风格）仍由 tone 卡决定，两者互不覆盖。
+    """
+    sel = read_json(os.path.join(pdir, "风格基调.json"), {}) or {}
+    if not isinstance(sel, dict):
+        sel = {}
+    key = str(sel.get("grade") or "").strip()
+    if key not in _GRADE_KEYS:
+        key = _OV_TO_GRADE.get(str(sel.get("sfx_override") or "").strip(), "advanced")
+    try:
+        import precision
+        label = precision.grade_short(key)
+    except Exception:
+        label = {"simple": "简配", "basic": "中配",
+                 "advanced": "精配", "full": "完整版"}[key]
+    return key, label
+
+
 def mtime(path):
     try:
         return os.path.getmtime(path)
@@ -287,6 +315,7 @@ def resolve_tone(pdir):
             moods=sel.get("moods") or [],
             styles=sel.get("styles") or [],
             sfx_override=sel.get("sfx_override") or "",
+            grade=grade_for(pdir)[0],
         )
         if card:
             write_json(card_path, card)
@@ -662,6 +691,8 @@ def step_review(ctx, st):
     if tone != "auto":
         tone_match_guard(tone, src_path)
     st.push("基调：" + tone_note)
+    grade_key, grade_label = grade_for(pdir)
+    st.push("制作精度：" + grade_label + "（决定场景搭建组数、音乐首数与音效条数）")
 
     out_dir = os.path.join(pdir, "评审")
     os.makedirs(out_dir, exist_ok=True)
@@ -675,7 +706,7 @@ def step_review(ctx, st):
         "--script", src_path,
         "--md", md,
         "--chapters", str(nch),
-        "--grade", "精配",
+        "--grade", grade_label,
         "--sfx", "auto",
         "--tone", tone,
         "--out", html,
@@ -699,6 +730,8 @@ def step_deliver(ctx, st):
     if tone != "auto":
         tone_match_guard(tone, src_path)
     st.push("基调：" + tone_note)
+    grade_key, grade_label = grade_for(pdir)
+    st.push("制作精度：" + grade_label + "（决定场景搭建组数、音乐首数与音效条数）")
 
     settings = proj.get("settings") or {}
     out_dir = proj.get("output_dir") or os.path.dirname(src_path)
@@ -737,7 +770,7 @@ def step_deliver(ctx, st):
         "--script", src_path,
         "--md", md,
         "--all",
-        "--grade", "精配",
+        "--grade", grade_label,
         "--sfx", "auto",
         "--tone", tone,
         "--out", out,
