@@ -1,0 +1,137 @@
+{
+    "$schema": "https://schema.native-sdk.dev/app/v1.json",
+    "id":"dev.migao.sfx",
+    "name":"migao-sfx",
+    "display_name":"米糕声音坊 · 音效工作台",
+    "version": "0.1.0",
+    "icons": ["assets/icon.png"],
+    "platforms": ["macos", "linux", "windows"],
+    "permissions": [],
+    "capabilities": ["webview", "js_bridge"],
+    "frontend": {
+        "dist":"frontend/dist",
+        "entry": "index.html",
+        "spa_fallback": true,
+        "dev": {
+            "url":"http://127.0.0.1:5173/",
+            "command": ["npm", "--prefix", "frontend", "run", "dev", "--", "--host", "127.0.0.1"],
+            "ready_path": "/",
+            "timeout_ms": 30000
+        }
+    },
+    "security": {
+        "navigation": {
+            "allowed_origins": ["zero://app", "zero://inline", "http://127.0.0.1:5173", "http://127.0.0.1:8799"],
+            "external_links": {
+                "action": "open_system_browser",
+                "allowed_urls": ["https://github.com/michaeljeancn/migao-sfx-feedback/*", "https://freesound.org/search/*", "https://www.aigei.com/s?*"]
+            }
+        }
+    },
+    "web_engine": "system",
+    "cef": { "dir": "third_party/cef/macos", "auto_install": false },
+    "windows": [
+        { "label": "main", "title":"米糕声音坊 · 音效工作台", "width": 1120, "height": 760, "restore_state": false }
+    ],
+    "commands": [
+        { "id": "migao.project.new",        "title": "新建项目（选原稿）" },
+        { "id": "migao.project.open",       "title": "打开项目" },
+        { "id": "migao.project.recent",     "title": "最近打开" },
+        { "id": "migao.project.addFile",    "title": "打开新文件（加入原稿）" },
+        { "id": "migao.project.removeFile", "title": "删除选定文件" },
+        { "id": "migao.project.save",       "title": "保存项目" },
+        { "id": "migao.project.saveas",     "title": "项目另存为" },
+        { "id": "migao.project.reveal",     "title": "在资源管理器中显示项目目录" },
+        { "id": "migao.project.settings",   "title": "项目设置" },
+        { "id": "migao.project.info",       "title": "项目基础信息" },
+        { "id": "migao.project.close",      "title": "关闭项目" },
+        { "id": "migao.app.quit",           "title": "退出" },
+
+        { "id": "migao.edit.undo",          "title": "撤销" },
+        { "id": "migao.edit.redo",          "title": "重做" },
+        { "id": "migao.edit.find",          "title": "查找" },
+        { "id": "migao.edit.findnext",      "title": "查找下一个" },
+
+        { "id": "migao.pane.files",         "title": "项目文件" },
+        { "id": "migao.pane.tone",          "title": "风格基调编辑" },
+        { "id": "migao.pane.review",        "title": "样章检查修改" },
+        { "id": "migao.pane.manual",        "title": "使用手册" },
+        { "id": "migao.pane.help",          "title": "使用说明（旧）" },
+        { "id": "migao.zoom.in",            "title": "放大" },
+        { "id": "migao.zoom.out",           "title": "缩小" },
+        { "id": "migao.zoom.reset",         "title": "实际大小" },
+        { "id": "migao.reload",             "title": "重新载入界面" },
+
+        { "id": "migao.tone",               "title": "风格基调编辑" },
+        { "id": "migao.tone.skip",          "title": "跳过，按书名自动匹配" },
+        { "id": "migao.keepall",            "title": "全部保留" },
+        { "id": "migao.reset",              "title": "清除我做的所有处置" },
+        { "id": "migao.generate.one",       "title": "单个文件生成" },
+        { "id": "migao.generate.new",       "title": "新增文件生成" },
+        { "id": "migao.generate.all",       "title": "所有文件重新生成" },
+
+        { "id": "migao.help.tips",          "title": "功能说明提示 开/关" },
+        { "id": "migao.feedback",           "title": "报告问题（带上出错信息）" },
+        { "id": "migao.about",              "title": "关于音效工作台" },
+        { "id": "migao.save",               "title": "确认修改完毕并保存处置（旧通道）" }
+    ],
+    "menus": [
+        { "title": "文件", "items": [
+            { "label": "新建项目…（选原稿）",        "command": "migao.project.new",      "key": "n", "modifiers": ["primary"] },
+            { "label": "打开项目…",                  "command": "migao.project.open",     "key": "o", "modifiers": ["primary"] },
+            { "label": "最近打开",                "command": "migao.project.recent" },
+            { "separator": true },
+            { "label": "打开新文件…（加入原稿）",     "command": "migao.project.addFile",  "key": "o", "modifiers": ["primary", "shift"] },
+            { "label": "删除选定文件",               "command": "migao.project.removeFile" },
+            { "separator": true },
+            { "label": "保存项目",                   "command": "migao.project.save",     "key": "s", "modifiers": ["primary"] },
+            { "label": "项目另存为…",               "command": "migao.project.saveas",   "key": "s", "modifiers": ["primary", "alt"] },
+            { "label": "在资源管理器中显示项目目录", "command": "migao.project.reveal" },
+            { "separator": true },
+            { "label": "项目设置…",                 "command": "migao.project.settings", "key": "enter", "modifiers": ["alt"] },
+            { "separator": true },
+            { "label": "关闭项目",                   "command": "migao.project.close",    "key": "w", "modifiers": ["primary"] },
+            { "label": "退出",                       "command": "migao.app.quit" }
+        ] },
+        { "title": "编辑", "items": [
+            { "label": "撤销",                       "command": "migao.edit.undo",        "key": "z", "modifiers": ["primary"] },
+            { "label": "重做",                       "command": "migao.edit.redo",        "key": "y", "modifiers": ["primary"] },
+            { "separator": true },
+            { "label": "查找…",                       "command": "migao.edit.find",        "key": "f", "modifiers": ["primary"] },
+            { "label": "查找下一个",                 "command": "migao.edit.findnext",    "key": "f3" }
+        ] },
+        { "title": "视图", "items": [
+            { "label": "项目文件",                   "command": "migao.pane.files",       "key": "1", "modifiers": ["primary"] },
+            { "label": "风格基调编辑",               "command": "migao.pane.tone",        "key": "2", "modifiers": ["primary"] },
+            { "label": "样章检查修改",                   "command": "migao.pane.review",      "key": "3", "modifiers": ["primary"] },
+            { "label": "使用手册",                   "command": "migao.pane.manual",      "key": "4", "modifiers": ["primary"] },
+            { "separator": true },
+            { "label": "放大",                       "command": "migao.zoom.in",          "key": "=", "modifiers": ["primary"] },
+            { "label": "缩小",                       "command": "migao.zoom.out",         "key": "-", "modifiers": ["primary"] },
+            { "label": "实际大小",                   "command": "migao.zoom.reset",       "key": "0", "modifiers": ["primary"] },
+            { "separator": true },
+            { "label": "重新载入界面",               "command": "migao.reload",           "key": "r", "modifiers": ["primary"] }
+        ] },
+        { "title": "项目", "items": [
+            { "label": "项目基础信息",               "command": "migao.project.info" },
+            { "label": "风格基调编辑",               "command": "migao.tone" },
+            { "label": "样章检查修改",             "command": "migao.pane.review" },
+            { "separator": true },
+            { "label": "全部保留",                   "command": "migao.keepall",          "key": "k", "modifiers": ["primary", "shift"] },
+            { "label": "清除我做的所有处置",         "command": "migao.reset" }
+        ] },
+        { "title": "生成", "items": [
+            { "label": "单个文件生成",               "command": "migao.generate.one" },
+            { "label": "新增文件生成",               "command": "migao.generate.new" },
+            { "label": "所有文件重新生成",           "command": "migao.generate.all" }
+        ] },
+        { "title": "帮助", "items": [
+            { "label": "功能说明提示 开/关",         "command": "migao.help.tips" },
+            { "label": "使用说明",                   "command": "migao.pane.help",        "key": "f1" },
+            { "separator": true },
+            { "label": "报告问题…（自动带上出错信息）", "command": "migao.feedback",        "key": "f2" },
+            { "separator": true },
+            { "label": "关于音效工作台",             "command": "migao.about" }
+        ] }
+    ]
+}

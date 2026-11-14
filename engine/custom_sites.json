@@ -1,0 +1,13 @@
+[
+  {
+    "name": "耳聆网",
+    "url": "https://www.ear0.com/search?keyword={q}",
+    "needs_js": false,
+    "extract": { "type": "regex", "pattern": "https://www\\.ear0\\.com/sound/\\d+" }
+  },
+  {
+    "name": "淘声网",
+    "url": "https://www.tosound.com/search?q={q}",
+    "needs_js": true
+  }
+]

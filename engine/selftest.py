@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+跨题材规则层回归测试（零算力、无需模型、无需网络）
+====================================================
+目的：确保规则是【通用汉语规则】，不悄悄拟合某一本书的设定。
+运行： python selftest.py
+退出码：全部通过 0，有失败 1。
+
+三类检查：
+  ① 题材用例：西幻 / 都市悬疑 / 古风 / 科幻 / 日常，跨题材共用一套通用规则，
+     不给任何按书配置（places / exclusions 为空），验证「该标的标、不该标的不标」。
+  ② 按书配置机制：验证排除表确实可插拔（换一本书换一份配置）。
+  ③ 真实书快照：两本书各跑一遍规则层，打印标签分布，便于版本间人工比对回归。
+
+v3 关键判据：建筑物名称（塔/城/楼/大厦/街道/城市名）一律不产生音效标签。
+因此「九环高塔是组织还是物理塔」这类问题从规则层彻底消失，无需按书排除。
+"""
+import os
+import sys
+
+sys.stdout.reconfigure(encoding="utf-8")
+import local_analyze as la
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _up(*parts):
+    """开发态资源（书稿、角色表）不在引擎目录里：从本文件向上找，最多 4 级。
+
+    2026-11-14 目录收敛后引擎在 migao-sfx/engine/，书稿在仓库根的上一层，
+    所以不能再写死 `HERE/..`；找不到就退回旧路径，行为不变。
+    """
+    d = HERE
+    for _ in range(4):
+        p = os.path.join(d, *parts)
+        if os.path.exists(p):
+            return p
+        d = os.path.dirname(d)
+    return os.path.join(HERE, *parts)
+
+# (题材, 原文, 期望 env 含, 期望 env 不含, 期望 action 含, 说明)
+CASES = [
+    # —— 建筑物：组织/专名/头衔/物理建筑一律不标，只有声学空间与声源才标 ——
+    ("西幻", "那几座高塔活了过来", [], ["塔", "室内", "室外"], [], "动作对象，建筑物不产生标签"),
+    ("西幻", "九环高塔中的法师们低声交谈", [], ["塔"], [], "组织名+范围词，整类不标"),
+    ("西幻", "前往高塔前一定要告诉我", [], ["塔"], [], "时间表达"),
+    ("西幻", "回到高塔后他一直没出门", [], ["塔"], [], "时间表达"),
+    ("西幻", "他站在塔前面，风很大", ["风"], ["塔"], [], "前后不改变声学环境"),
+    ("西幻", "九环高塔的前方一片空地", [], ["塔"], [], "前后不改变声学环境"),
+    ("西幻", "塔内传来脚步声", ["室内"], ["塔"], ["脚步"], "内外改变混响→只标声学空间"),
+    ("西幻", "塔外下着雨", ["室外", "雨"], ["塔"], [], "内外+天气"),
+    ("西幻", "教堂里面很安静", ["教堂", "室内"], ["塔"], [], "功能场所+内部空间"),
+    ("西幻", "城墙上方挂着旗", [], ["城"], [], "行政区位不标"),
+    ("西幻", "魔力从四座高塔之上灌入天空之城", [], ["塔", "城"], [], "上下/建筑物均不标"),
+    ("都市", "城内灯火通明", [], ["城", "火"], [], "灯火非火焰；行政区位不标"),
+    ("都市", "大厦下面停着车", [], ["楼"], ["车"], "建筑物不标，车是动作声"),
+    ("都市", "西城的雪下了一夜", ["雪", "夜"], ["城"], [], "行政区位不标，天气保留"),
+    ("古风", "今晚的太原街头很漂亮", [], ["街道", "城"], [], "城市/街道名不产生音效标签"),
+    ("古风", "东城的城主府", [], ["城"], [], "行政区位/头衔不标"),
+    ("日常", "楼上有人敲门", [], ["楼"], ["门"], "楼不标，门声保留"),
+    ("日常", "屋内生着火", ["室内", "火"], [], [], "封闭空间+真火"),
+    ("科幻", "空间站外的风暴越来越猛", ["风"], [], [], "真实天气"),
+    ("科幻", "山顶的观测仪被吹坏了", ["山"], [], [], "自然地理后缀保留"),
+
+    # —— 不该标：成语 / 抽象 / 颜色 / 触感 / 专名用字 ——
+    ("都市", "得知消息，他泪如雨下", [], ["雨"], [], "成语比喻"),
+    ("都市", "于和这是来了手调虎离山", [], ["山"], [], "成语比喻"),
+    ("都市", "无数画面从他脑海中闪过", [], ["海"], [], "抽象词"),
+    ("都市", "她雪白的脸上没有表情", [], ["雪"], [], "颜色形容词"),
+    ("都市", "天边一片火红的晚霞", [], ["火"], [], "颜色形容词"),
+    ("都市", "他的眼神略微空洞了一下", [], ["洞穴"], [], "空洞≠洞穴"),
+    ("古风", "基尔伯诺雨林深处", [], ["雨"], [], "雨林是地貌不是降雨"),
+
+    # —— 必须保留：真实环境 / 声源 / 天气 ——
+    ("都市", "暴风雨来了，窗外一片模糊", ["暴风雨"], [], [], "真实天气不能误删"),
+    ("都市", "金川东湖边的水库口发现一具女尸", ["湖"], [], [], "真实水体"),
+    ("西幻", "教堂的钟声敲响，神圣而肃穆", ["教堂"], [], ["钟声"], "真实声源+场所"),
+    ("日常", "屋里传来一阵笑声", ["室内"], [], ["笑"], "真实动作声+封闭空间"),
+]
+
+
+def run_cases():
+    ok = 0
+    print("=== ① 跨题材用例（纯通用规则，无任何按书配置）===")
+    for genre, text, want_env, no_env, want_act, note in CASES:
+        a, e = la._rule_tag(text)
+        miss = [x for x in want_env if x not in e]
+        extra = [x for x in no_env if x in e]
+        miss_a = [x for x in want_act if x not in a]
+        good = not (miss or extra or miss_a)
+        ok += good
+        flag = "PASS" if good else "FAIL"
+        detail = ""
+        if not good:
+            detail = f"  缺={miss} 多={extra} 动作缺={miss_a}"
+        print(f"[{flag}] {genre:<4} {text[:20]:<22} env={e!s:<24} action={a!s:<12} {note}{detail}")
+    print(f"小计：{ok}/{len(CASES)} 通过\n")
+    return ok, len(CASES)
+
+
+def run_book_config():
+    print("=== ② 按书配置可插拔（换书换配置，不写死在通用规则里）===")
+    checks = [
+        ("短书排除表挡人名", "文小风站在门口", ["文小风"], "风"),
+        ("主书排除表挡机构名", "海军军官走进来", ["海军"], "海"),
+    ]
+    ok = 0
+    for name, text, ex, absent in checks:
+        a, e = la._rule_tag(text, ex)
+        good = absent not in e
+        ok += good
+        print(f"[{'PASS' if good else 'FAIL'}] {name}: env={e}")
+    # 城市/街道专名不再产生任何地点标签
+    a, e = la._rule_tag("太原，坞城路", [], ["太原", "坞城路"])
+    good = not any(x in e for x in ("街道", "城", "塔", "楼"))
+    ok += good
+    print(f"[{'PASS' if good else 'FAIL'}] 地点专名不产生标签: env={e}")
+    print(f"小计：{ok}/3 通过\n")
+    return ok, 3
+
+
+def run_book_snapshots():
+    print("=== ③ 真实书规则层快照（人工比对版本回归）===")
+    books = [
+        ("西幻长篇", _up("我就是大灾变！.txt")),
+        ("都市悬疑", os.path.join(HERE, "超忆神探_有声书口语版.txt")),
+    ]
+    for name, path in books:
+        if not os.path.exists(path):
+            print(f"  {name}: 未找到 {path}（跳过）")
+            continue
+        lines = open(path, encoding="utf-8", errors="ignore").read().splitlines()
+        book = os.path.basename(path)
+        ex = la.load_exclusions(os.path.join(HERE, "exclusion_terms.json"), book=book)
+        pl = la.load_place_terms(os.path.join(HERE, "exclusion_terms.json"), book=book)
+        hits = 0
+        space = 0
+        building_leak = 0
+        for i, t in enumerate(lines, 1):
+            a, e = la._rule_tag(t, ex, pl)
+            if a or e:
+                hits += 1
+            space += sum(1 for x in e if x in ("室内", "室外"))
+            building_leak += sum(1 for x in e if x in ("塔", "城", "楼", "街道"))
+        print(f"  {name}: {len(lines)} 行 / 命中 {hits} 行 / 声学空间 {space} 处 / "
+              f"建筑物标签泄漏 {building_leak} 处（应为 0）/ 按书排除 {len(ex)} 条")
+
+
+def run_sfx_profile():
+    """④ 音效画像：类型决定特殊音效用多少、用哪一类，且不影响写实书。"""
+    import sfx_events as se
+    import tone_layer as tl
+
+    print("=== ④ 音效画像（类型 → 特殊音效用量；题材规则按需放开）===")
+    ok = 0
+    n = 0
+
+    def check(name, cond, detail=""):
+        nonlocal ok, n
+        n += 1
+        ok += bool(cond)
+        print(f"[{'PASS' if cond else 'FAIL'}] {name}{('  ' + detail) if detail else ''}")
+
+    # (1) 类型 → 档位
+    for cat, want, label in [("xuanhuan", "fantastic", "玄幻"), ("kehuan", "fantastic", "科幻"),
+                             ("dushi", "grounded", "都市"), ("wenxue", "grounded", "文学"),
+                             ("tonghua", "fantastic", "童话"), ("wuxia", "hybrid", "武侠")]:
+        p = tl.sfx_profile_for(cat, [], "")
+        check(f"{label} → {want}", p["key"] == want, f"实际 {p['key']}")
+
+    # (2) 幻想 > 写实（用量真的不同）
+    fant = tl.sfx_profile_for("xuanhuan", ["dark", "hot"], "male")
+    grnd = tl.sfx_profile_for("xianshi", ["warm"], "male")
+    check("幻想类特殊音效占比高于写实类",
+          fant["special_ratio"][1] > grnd["special_ratio"][1],
+          f"{fant['special_ratio']} vs {grnd['special_ratio']}")
+    check("幻想类配额密度高于写实类", fant["density"] > grnd["density"],
+          f"{fant['density']} vs {grnd['density']}")
+
+    # (3) 喜剧：允许卡通滑稽（现实不存在的声），且写实书不给
+    comic = tl.sfx_profile_for("xiju", ["comic"], "publish")
+    check("喜剧基调 → 加入卡通滑稽族", "cartoon" in comic["families"], str(comic["families"]))
+    check("写实类不带卡通族", "cartoon" not in grnd["families"], str(grnd["families"]))
+
+    # (4) 儿童频道加卡通；出版频道更克制
+    kid = tl.sfx_profile_for("ertong", ["light"], "kids")
+    pub = tl.sfx_profile_for("wenxue", ["warm"], "publish")
+    check("儿童频道 → 允许卡通化", "cartoon" in kid["families"], str(kid["families"]))
+    check("出版频道更克制", pub["density"] < tl.sfx_profile_for("wenxue", ["warm"], "")["density"],
+          f"{pub['density']}")
+
+    # (5) 手动覆盖生效
+    more = tl.sfx_profile_for("dushi", ["light"], "male", override="more")
+    less = tl.sfx_profile_for("dushi", ["light"], "male", override="less")
+    check("手动加/减能改变用量", more["density"] > less["density"],
+          f"{more['density']} vs {less['density']}")
+
+    # (6) 未登记类型不崩，按半写实起步并标记
+    unk = tl.sfx_profile_for("不存在的类型", [], "")
+    check("未登记类型 → hybrid 且标未登记", unk["key"] == "hybrid" and not unk["registered"])
+
+    # (7) 规则开关：题材专属素材只在对应画像下进池
+    paras = [{"line": 1, "detectable": True, "action_text": "他脚下一滑，摔了个四脚朝天。",
+              "clean": "他脚下一滑，摔了个四脚朝天。"},
+             {"line": 2, "detectable": True, "action_text": "伺服电机转动，气闸缓缓开启。",
+              "clean": "伺服电机转动，气闸缓缓开启。"}]
+    plain = se.detect_events(paras, [], {})
+    cartoon_ev = se.detect_events(paras, [], {}, sfx_families=["cartoon"])
+    tech_ev = se.detect_events(paras, [], {}, sfx_families=["tech"])
+    check("未指定画像时题材素材不进池（零回归）", 1 not in plain and 2 not in plain,
+          str({k: v["sounds"] for k, v in plain.items()}))
+    check("卡通画像下才出滑稽音效", any("卡通" in s for s in cartoon_ev.get(1, {}).get("sounds", [])),
+          str(cartoon_ev.get(1, {}).get("sounds")))
+    check("科技画像下才出机械音效", any("伺服" in s for s in tech_ev.get(2, {}).get("sounds", [])),
+          str(tech_ev.get(2, {}).get("sounds")))
+
+    # (8) 类别判定：实录 vs 特殊
+    check("脚步声算实录", not se.is_special("脚步声"))
+    check("能量池嗡鸣算特殊音效", se.is_special("能量池低频嗡鸣"))
+    check("卡通滑倒算特殊音效", se.is_special("卡通滑倒（boing）"))
+
+    # (8b) 叙事类 4 个检索子类：只影响找声，不改判定
+    check("叙事子类共 4 个", len(se.NARRATIVE_SUBS) == 4, str(list(se.NARRATIVE_SUBS)))
+    check("闪回归转场", se.sub_of("闪回 whoosh（反向）") == "transition")
+    check("自动转场声归转场", se.sub_of("转场 whoosh（短促上扫）") == "transition")
+    check("主观心跳归内心", se.sub_of("主观心跳（近麦）") == "inner")
+    check("会议远景归群像", se.sub_of("会议室人声远景（低通）") == "crowd")
+    check("时间放慢归情感", se.sub_of("时间放慢的处理声") == "emotion")
+    check("非叙事声无子类", se.sub_of("脚步声") == "")
+    _bd = se.narrative_breakdown({1: {"sounds": ["转场 whoosh（短促上扫）", "主观心跳（近麦）", "脚步声"]}})
+    check("拆分只统计叙事声", _bd == {"transition": 1, "inner": 1}, str(_bd))
+    check("叙事族声明了 4 个子类",
+          tl.SFX_FAMILIES["narrative"].get("subs") == ["transition", "inner", "crowd", "emotion"])
+
+    # (9) 写实不等于零：下限硬 5%，上限是弹性水位（可铺满）
+    check("写实档下限 5%（永不归零）", grnd["special_ratio"][0] >= 0.05,
+          str(grnd["special_ratio"]))
+    check("写实档上限 20%", abs(grnd["special_ratio"][1] - 0.20) < 1e-6,
+          str(grnd["special_ratio"]))
+    check("三档都带影视化叙事族",
+          all("narrative" in tl.sfx_profile_for(c, [], "")["families"]
+              for c in ("xuanhuan", "wuxia", "dushi")),
+          str(tl.sfx_profile_for("dushi", [], "")["families"]))
+    check("上限是弹性水位、允许铺满",
+          bool(grnd.get("fill_allowed")) and tl.SFX_CEIL == 1.0)
+
+    # (10) 写实正文里的转场 / 内心 / 沉默 / 会议 / 情感时刻 → 叙事类设计声
+    real_text = [
+        {"line": 1, "detectable": True, "action_text": "他心里一沉，没有说话。",
+         "clean": "他心里一沉，没有说话。"},
+        {"line": 2, "detectable": True, "action_text": "沉默了片刻，会议室里没人抬头。",
+         "clean": "沉默了片刻，会议室里没人抬头。"},
+        {"line": 3, "detectable": True, "action_text": "四目相对，时间仿佛静止。",
+         "clean": "四目相对，时间仿佛静止。"},
+    ]
+    narr = se.detect_events(real_text, [], {}, sfx_families=["narrative"])
+    narr_all = [s for v in narr.values() for s in v["sounds"]]
+    check("写实场景能出内心/沉默/会议/情感声",
+          any("主观心跳" in s for s in narr_all)
+          and any("耳鸣" in s for s in narr_all)
+          and any("会议室" in s for s in narr_all)
+          and any("空气凝滞" in s for s in narr_all), str(narr_all))
+    check("不传画像时叙事规则不进池（零回归）",
+          not any("narrative" == se.sound_class(s)
+                  for v in se.detect_events(real_text, [], {}).values()
+                  for s in v["sounds"]))
+    check("叙事类算特殊音效（非实录）",
+          se.is_special("转场 whoosh（短促上扫）") and se.is_special("主观心跳（近麦）")
+          and se.sound_class("空气凝滞（低频铺底）") == "narrative")
+
+    # 转场：场景明确切换处自动补一条过渡声（写实书 5% 的来源之一）
+    fake_scenes = [{"id": "室内", "line": 1, "sounds": [], "transition": True}]
+    tr = se.detect_events(real_text[:1], [], {}, scenes=fake_scenes,
+                          sfx_families=["narrative"])
+    check("转场点自动补过渡声",
+          any("转场 whoosh" in s for s in tr.get(1, {}).get("sounds", [])),
+          str(tr.get(1, {}).get("sounds")))
+
+    # (11) 喜剧是基调，不是类型：能叠在任何类型上，不改类型档位
+    xh_comic = tl.sfx_profile_for("xuanhuan", ["comic"], "male")
+    check("喜剧基调可叠在玄幻上（玄幻喜剧仍是幻想档）",
+          xh_comic["key"] == "fantastic" and "cartoon" in xh_comic["families"],
+          f"{xh_comic['key']}/{xh_comic['families']}")
+    check("喜剧基调可叠在写实类型上（都市喜剧不改成幻想档）",
+          tl.sfx_profile_for("dushi", ["comic"], "male")["key"] == "grounded"
+          and "cartoon" in tl.sfx_profile_for("dushi", ["comic"], "male")["families"])
+
+    # (12) 减法清单是弹性的：没超过水位不给，且不会压到 5% 以下
+    import precision as pr
+    def mk_before(n_special, n_plain):
+        b = {}
+        for i in range(n_special):
+            b[i + 1] = [("sfx", "（音效）：能量池低频嗡鸣，脚步声。")]
+        for j in range(n_plain):
+            b[100 + j] = [("sfx", "（音效）：脚步声，衣料摩擦。")]
+        return b
+    within = pr.sfx_trim_advice(mk_before(2, 8), grnd)     # 20% 水位内
+    over = pr.sfx_trim_advice(mk_before(10, 0), grnd)      # 明显超出
+    check("未超水位不给减法清单（弹性）", within == [], str(within))
+    check("明显超出才给清单", len(over) > 0, str(over[:2]))
+    check("清单不会压到下限以下", len(over) <= 10 - int(round(0.05 * 20)), str(len(over)))
+
+    print(f"小计：{ok}/{n} 通过\n")
+    return ok, n
+
+
+def main():
+    a, b = run_cases()
+    c, d = run_book_config()
+    e, f = run_sfx_profile()
+    run_book_snapshots()
+    total, passed = a + c + e, b + d + f
+    print(f"\n总计：{passed}/{total} 通过"
+          f"（真实书快照不计入通过率，仅作回归对照）")
+    return 0 if passed == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,696 @@
+# -*- coding: utf-8 -*-
+"""一条命令完成发布：重生成页面 -> 校验指纹 -> 同步 -> 构建 -> 清旧包 -> 打包 -> 归位 -> 验版。
+
+设计原则（针对"打包里是旧版本"这类事故）：
+1. 页面只有一个真源：评审_主书_第一章.html + make_app_page.py，产物是 评审_应用版.html。
+2. 产物带指纹 `<meta name="app-build">`，指纹 = 正文哈希前 12 位，任何改动都会变。
+3. 打包**就地覆盖**（2026-11-12 改）：旧包整目录移入 _trash 在 Windows 上会 WinError 5
+   —— 目录内文件都可写，但目录本身被进程 cwd / WebView2 句柄占着不能 rename。
+   改用「先复制备份到 _trash → 就地覆盖 → 五处指纹逐一比对」兜底，旧资源一样混不进来。
+4. 打包后**逐个校验**：dist、resources、包 bin、构建输出 bin 四处页面指纹必须都等于源产物。
+5. **可运行性闸门**：每个可双击的 exe 同级必须有 `frontend/dist/index.html` 且指纹一致，
+   否则中止发布。2026-11-12 真机实测：`zig-out/bin/migao-sfx.exe` 因同级没有资源只显示
+   `Asset not found`，而 `版本.json` 又把它写成「exe 路径」，用户照着找过去必然打不开。
+6. 结果写入 `版本.json`：`exe.path` 只指向**可双击的交付入口**（包 bin），另记构建产物路径。
+7. 内容新鲜度按**引擎源码语义哈希**判断（2026-11-12 改）：取产物生成时刻的 git 快照，
+   对比当前源码的 AST 指纹（剔除注释 / docstring / 纯输出语句）。只有真正改变计算结果的
+   改动才触发 `--regen`；改一句提示文案不再误报。MD 组只含 `sfx_tool.py` +
+   `local_analyze.py`（import 链查证：md 由 sfx_tool 单独生成），PAGE 组变化只提示、不中止。
+
+用法：
+  python release_app.py              完整发布（构建 + 打包）
+  python release_app.py --no-build   只重生成页面并同步到壳（不动 exe）
+  python release_app.py --verify     只校验现有产物，不重新构建
+  python release_app.py --check-fresh 只跑内容新鲜度闸门（不构建、不打包）
+  python release_app.py --regen      重算全书建议 + 第一章评审页（约 18 分钟，需模型服务）
+"""
+import ast
+import io
+import json
+import os
+from html.parser import HTMLParser
+import shutil
+import subprocess
+import sys
+import time
+import hashlib
+
+from app_version import inspect_file, read
+
+# 目录布局（2026-11-14 收敛为单一软件根 migao-sfx/）：
+#   migao-sfx/engine/       ← 本文件所在：引擎全部脚本
+#   migao-sfx/shell/        ← Zig 桌面外壳源码
+#   migao-sfx/runtime/      ← llama.cpp 二进制（不入库，bootstrap 拉取）
+#   migao-sfx/models/       ← gguf 权重（不入库，bootstrap 拉取）
+#   migao-sfx/.toolchain/   ← 本机工具链 zig / node24 / node_modules（不入库）
+#   migao-sfx/.build/       ← 构建缓存与回收站（不入库）
+PROTO = os.path.dirname(os.path.abspath(__file__))      # engine/
+ROOT = os.path.dirname(PROTO)                            # migao-sfx/
+TOOLCHAIN = os.path.join(ROOT, ".toolchain")
+SHELL = os.path.join(ROOT, "shell")
+NATIVE = os.path.join(TOOLCHAIN, "node_modules", ".bin", "native.cmd")
+NODE_DIR = os.path.join(TOOLCHAIN, "node24")
+ZIG_EXE = os.path.join(TOOLCHAIN, "zig", "zig.exe")
+
+SRC_PAGE = os.path.join(PROTO, "评审_应用版.html")
+BRANDING_SRC = os.path.join(PROTO, "branding")
+DIST_PAGE = os.path.join(SHELL, "frontend", "dist", "index.html")
+DIST_BRANDING = os.path.join(SHELL, "frontend", "dist", "branding")
+PKG_DIR = os.path.join(SHELL, "zig-out", "package", "win")
+PKG_BIN_PAGE = os.path.join(PKG_DIR, "bin", "frontend", "dist", "index.html")
+PKG_RES_PAGE = os.path.join(PKG_DIR, "resources", "frontend", "dist", "index.html")
+EXE = os.path.join(SHELL, "zig-out", "bin", "migao-sfx.exe")          # 构建产物
+RUN_EXE = os.path.join(PKG_DIR, "bin", "migao-sfx.exe")                # 唯一交付入口
+BUILD_BIN_DIST = os.path.join(SHELL, "zig-out", "bin", "frontend", "dist")
+BUILD_BIN_PAGE = os.path.join(BUILD_BIN_DIST, "index.html")
+ENGINE_DIST = os.path.join(PROTO, "_engine_dist")
+ENGINE_MANIFEST = os.path.join(ENGINE_DIST, "engine.json")
+VERSION_JSON = os.path.join(ROOT, "VERSION.json")
+TRASH = os.path.join(ROOT, ".build", "_trash")
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def die(msg):
+    log("\n[失败] " + msg)
+    sys.exit(1)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def retire_dir(path, tag):
+    """把旧目录整体移入 .build/_trash（改名，不删除，可回滚，也不触发批量删除保护）。"""
+    if not os.path.isdir(path):
+        return
+    os.makedirs(TRASH, exist_ok=True)
+    dst = os.path.join(TRASH, "%s_%s" % (tag, time.strftime("%Y%m%d_%H%M%S")))
+    n = 1
+    while os.path.exists(dst):
+        dst = os.path.join(TRASH, "%s_%s_%d" % (tag, time.strftime("%Y%m%d_%H%M%S"), n))
+        n += 1
+    os.rename(path, dst)
+    log("· 旧目录已移入 .build/_trash/%s" % os.path.basename(dst))
+
+
+def kill_running():
+    r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq migao-sfx.exe"],
+                       capture_output=True, text=True, errors="replace")
+    if "migao-sfx.exe" in (r.stdout or ""):
+        log("· 关闭正在运行的 migao-sfx.exe（否则 exe 被占用无法覆盖）")
+        subprocess.run(["taskkill", "/IM", "migao-sfx.exe", "/F"],
+                       capture_output=True, text=True, errors="replace")
+
+
+def env_with_tools():
+    env = dict(os.environ)
+    env["PATH"] = NODE_DIR + os.pathsep + env.get("PATH", "")
+    env["NATIVE_SDK_ZIG"] = ZIG_EXE
+    env["NATIVE_SDK_PATH"] = os.path.join(TOOLCHAIN, "node_modules", "@native-sdk", "cli")
+    return env
+
+
+def run(cmd, cwd, tail=12):
+    log("· " + " ".join(cmd))
+    p = subprocess.run(cmd, cwd=cwd, env=env_with_tools(),
+                       capture_output=True, text=True, errors="replace")
+    out = (p.stdout or "") + (p.stderr or "")
+    lines = [l for l in out.splitlines() if l.strip()]
+    for l in lines[-tail:]:
+        log("  " + l)
+    if p.returncode != 0:
+        die("命令返回 %d：%s" % (p.returncode, " ".join(cmd)))
+    return out
+
+
+def step_page():
+    log("\n[1/6] 重生成应用页")
+    run([sys.executable, "make_app_page.py"], cwd=PROTO, tail=4)
+    info = inspect_file(SRC_PAGE)
+    if not info["ok"]:
+        die("源页面指纹自校验失败：%s" % info)
+    log("· 指纹 %s" % info["stamp"])
+    return info["stamp"]
+
+
+# 建议文档 md 由 sfx_tool.py 单独生成，它只 import local_analyze（2026-11-12 逐行查证）。
+# precision / sfx_events / tone_layer / review_harness / render_docx 都不参与 md。
+# 早期把五个文件一起按 mtime 比，改一句 print 文案就误报「md 变旧，重算 10 分钟」。
+MD_ENGINE_FILES = ("sfx_tool.py", "local_analyze.py")
+# 影响评审页与出稿 Word 的模块；这组变化只需重生成页面（分钟级），不该逼用户重算全书。
+PAGE_ENGINE_FILES = ("review_harness.py", "render_docx.py",
+                     "precision.py", "sfx_events.py", "tone_layer.py")
+REVIEW_PAGE = os.path.join(PROTO, "评审_主书_第一章.html")
+
+# 纯输出语句不参与计算；改这些函数里的提示文案不该触发新鲜度闸门。
+_OUTPUT_FUNCS = frozenset(("print", "log", "die", "warn", "error", "info", "debug"))
+
+
+def _strip_noise(node):
+    """从 AST 里剔除 docstring 与纯输出语句；注释本来就不在 AST 里。"""
+    for field, value in ast.iter_fields(node):
+        if isinstance(value, list):
+            kept = []
+            for i, item in enumerate(value):
+                is_docstring = (
+                    i == 0 and isinstance(node, (ast.Module, ast.FunctionDef,
+                                                 ast.AsyncFunctionDef, ast.ClassDef))
+                    and isinstance(item, ast.Expr)
+                    and isinstance(item.value, ast.Constant)
+                    and isinstance(item.value.value, str)
+                )
+                if is_docstring:
+                    continue
+                if isinstance(item, ast.Expr) and isinstance(item.value, ast.Call):
+                    fn = item.value.func
+                    name = (fn.id if isinstance(fn, ast.Name)
+                            else fn.attr if isinstance(fn, ast.Attribute) else None)
+                    if name in _OUTPUT_FUNCS:
+                        continue
+                kept.append(item)
+                if isinstance(item, ast.AST):
+                    _strip_noise(item)
+            setattr(node, field, kept)
+        elif isinstance(value, ast.AST):
+            _strip_noise(value)
+    return node
+
+
+def semantic_hash(source):
+    """Python 源码的语义指纹，只认会改变计算结果的改动。
+
+    2026-11-12 实测：注释 / 模块 docstring / 函数 docstring / print 文案 → 哈希不变；
+    规则常量字符串、if 条件、函数体改动 → 哈希变。见决策文件第八节。
+    """
+    if isinstance(source, bytes):
+        source = source.decode("utf-8")
+    tree = _strip_noise(ast.parse(source))
+    return hashlib.sha256(
+        ast.dump(tree, include_attributes=False).encode("utf-8")).hexdigest()[:16]
+
+
+def git_snapshot(ts):
+    """产物生成时刻最近的一次提交；脱离 git / 浅克隆时返回 None。"""
+    p = subprocess.run(["git", "rev-list", "-1", "--before=@%d" % int(ts), "HEAD"],
+                       cwd=ROOT, capture_output=True, text=True, errors="replace")
+    return (p.stdout or "").strip() or None
+
+
+def git_engine_source(commit, name):
+    p = subprocess.run(["git", "show", "%s:音效音乐建议工具_proto/%s" % (commit, name)],
+                       cwd=ROOT, capture_output=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def engine_changes(snapshot, names):
+    """返回快照之后发生语义变化的文件名列表；快照不可用返回 None（由调用方兜底）。"""
+    if not snapshot:
+        return None
+    changed = []
+    for name in names:
+        old, path = git_engine_source(snapshot, name), os.path.join(PROTO, name)
+        if old is None or not os.path.exists(path):
+            changed.append(name)          # 取不到旧版本就保守当成变了
+            continue
+        try:
+            if semantic_hash(old) != semantic_hash(io.open(path, "rb").read()):
+                changed.append(name)
+        except (SyntaxError, UnicodeDecodeError):
+            changed.append(name)
+    return changed
+
+
+def review_meta():
+    """从评审页里读出它引用的建议文档与书稿路径。
+
+    评审页已改成「空壳 + window.__loadReview({recs,meta,sample}) 注入」，
+    `var META={}` 只剩占位。注入的那段是 **JS 对象字面量**（键不带引号），
+    不能直接 json.loads，所以按字段抠——meta 的键在整页里是唯一的。
+    """
+    import re
+    s = io.open(REVIEW_PAGE, encoding="utf-8").read()
+    out = {}
+    for name in ("md", "script", "grade", "tone", "book", "chapter"):
+        m = re.search(r'"%s"\s*:\s*("(?:[^"\\\\]|\\\\.)*")' % name, s)
+        if not m:
+            continue
+        try:
+            out[name] = json.loads(m.group(1))
+        except Exception:
+            pass
+    m = re.search(r'"count"\s*:\s*(\d+)', s)
+    if m:
+        out["count"] = int(m.group(1))
+    if out:
+        return out
+    m = re.search(r"META\s*=\s*(\{.*?\});", s, re.S)   # 旧格式兜底
+    if not m:
+        return {}
+    try:
+        return json.loads(m.group(1))
+    except Exception:
+        return {}
+
+
+def llm_alive(port=8080):
+    """本地 llama-server 是否在监听。没有它就绝不能重算——rule 模式会静默产出 0 段配乐。"""
+    import socket
+    with socket.socket() as s:
+        s.settimeout(1.0)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def bgm_count(md_path):
+    """从建议文档头部读「配乐段落：N」。读不出来按 0 处理（宁可中止）。"""
+    import re
+    head = io.open(md_path, encoding="utf-8").read(4000)
+    m = re.search(r"配乐段落：(\d+)", head)
+    return int(m.group(1)) if m else 0
+
+
+def step_freshness(regen=False):
+    """内容新鲜度闸门：防止「页面看着是新的、里面数据是中午算的」。
+
+    判据是**语义内容**而不是 mtime：取产物生成时刻的 git 快照，比对当前引擎源码的
+    AST 指纹。注释 / docstring / 提示文案改动不算变化；规则常量、条件、函数体改动才算。
+    """
+    log("\n[0/6] 内容新鲜度")
+    if regen:
+        meta = review_meta()
+        docx = meta.get("script") or ""
+        if not docx or not os.path.exists(docx):
+            die("找不到书稿源文件：%r（--regen 需要它重算建议文档）" % docx)
+        md = os.path.join(PROTO, "建议文档_我就是大灾变_v4.md")
+        if not llm_alive():
+            die("本地模型服务没起来（127.0.0.1:8080 无监听）。\n"
+                "      先另开一个终端跑： python serve.py 0.6b\n"
+                "      再执行本命令。\n"
+                "      禁止退回 --mode rule 重算：规则层不产出作用域/类型/风格，\n"
+                "      全书配乐段会变成 0（2026-11-12 已实测复现）。")
+        log("· 重算建议文档（0.6B 极窄任务，全书约 18–19 分钟）")
+        # --offline：素材站只给搜索页链接，不逐条抓条目。整本书几千条建议，
+        # 一条一次 HTTP 会把重算卡在网络上（实测卡死 12 分钟、进度条不动）。
+        run([sys.executable, "sfx_tool.py", docx, "--mode", "server",
+             "--narrow", "--no-think", "--offline", "--out", os.path.basename(md)],
+            cwd=PROTO, tail=8)
+        n = bgm_count(md)
+        if n <= 0:
+            die("重算完成但配乐段为 0：模型层没生效，这份文档不能用。\n"
+                "      检查 serve.py 是否真的加载了 0.6B、--narrow --no-think 是否传对。")
+        log("· 配乐段落 %d（模型层已生效）" % n)
+        log("· 重算第一章评审页")
+        run([sys.executable, "review_harness.py", "--script", docx,
+             "--md", os.path.basename(md),
+             "--chapter", "1", "--grade", "精配", "--sfx", "fantastic",
+             "--tone", "auto", "--out", os.path.basename(REVIEW_PAGE)],
+            cwd=PROTO, tail=6)
+        return
+
+    meta = review_meta()
+    md = meta.get("md") or ""
+    if not md or not os.path.exists(md):
+        die("评审页引用的建议文档不存在：%r" % md)
+    n_bgm = bgm_count(md)
+    if n_bgm <= 0:
+        die("建议文档的配乐段落为 0（%s）：音乐层是空的，不能发布。\n"
+            "      这通常是重算时退回了 --mode rule。\n"
+            "      处理：先起 python serve.py 0.6b，再 python release_app.py --regen"
+            % os.path.basename(md))
+    md_mtime = os.path.getmtime(md)
+    md_stamp = time.strftime("%m-%d %H:%M", time.localtime(md_mtime))
+    snapshot = git_snapshot(md_mtime)
+    md_changed = engine_changes(snapshot, MD_ENGINE_FILES)
+
+    # 引擎文件在 md 之后没再动过 → md 一定是用当前这套代码算的，按当前代码为准。
+    # 否则会出现这种误报：改了引擎 → 立刻 --regen 重算 → 还没 commit，
+    # 闸门拿「md 生成时刻的历史快照」去比工作区，永远说「有变化」，只能靠手工绕过。
+    engine_touched = [f for f in MD_ENGINE_FILES
+                      if os.path.exists(os.path.join(PROTO, f))
+                      and os.path.getmtime(os.path.join(PROTO, f)) > md_mtime]
+    fresh_by_mtime = not engine_touched
+    if fresh_by_mtime:
+        md_changed = []
+        log("· 建议文档 %s（%s）：生成引擎在它之后没再改过，按当前代码为准"
+            % (os.path.basename(md), md_stamp))
+
+    if md_changed is None:
+        # 没有可用 git 历史（浅克隆 / 脱离仓库运行）：退回 mtime，但只比 MD 组，
+        # 不把不相关模块的文案改动算进来。保守方向：拿不准就拦。
+        newest = max((os.path.getmtime(os.path.join(PROTO, f)), f)
+                     for f in MD_ENGINE_FILES if os.path.exists(os.path.join(PROTO, f)))
+        if md_mtime < newest[0]:
+            die("建议文档比生成引擎旧（本机无 git 历史，按 mtime 兜底）：%s 生成于 %s，"
+                "而 %s 改于 %s。\n      处理：python release_app.py --regen"
+                % (os.path.basename(md), md_stamp, newest[1],
+                   time.strftime("%m-%d %H:%M", time.localtime(newest[0]))))
+        log("· 无 git 历史，按 mtime 兜底：MD 组 %s 未变" % ", ".join(MD_ENGINE_FILES))
+    elif md_changed:
+        die("建议文档生成后，生成引擎有语义变化：%s。\n"
+            "      %s 生成于 %s，对照提交 %s。\n"
+            "      页面会是新的、里面的建议是旧规则算的。\n"
+            "      处理：python release_app.py --regen（重算约 18 分钟，需先起 serve.py 0.6b）\n"
+            "      注：注释 / docstring / 提示文案改动不会触发这条闸门。"
+            % (", ".join(md_changed), os.path.basename(md), md_stamp, snapshot[:12]))
+    else:
+        if not fresh_by_mtime:
+            log("· 建议文档 %s（%s）：MD 组 %s 与生成时刻 %s 语义哈希一致"
+                % (os.path.basename(md), md_stamp, "+".join(MD_ENGINE_FILES), snapshot[:12]))
+
+    page_snapshot = git_snapshot(os.path.getmtime(REVIEW_PAGE))
+    page_changed = engine_changes(page_snapshot, PAGE_ENGINE_FILES)
+    if page_changed:
+        log("· 提示（不中止）：评审页/出稿引擎在页面生成后有语义变化：%s"
+            % ", ".join(page_changed))
+        log("      如需重生成评审页：python review_harness.py --md %s --chapter 1 "
+            "--grade 精配 --sfx fantastic --tone auto" % os.path.basename(md))
+
+    page_mtime = os.path.getmtime(REVIEW_PAGE)
+    if page_mtime < md_mtime:
+        die("评审页比建议文档旧，先重生成评审页：\n"
+            "      python review_harness.py --md %s --chapter 1 --grade 精配 --sfx fantastic --tone auto"
+            % os.path.basename(md))
+    log("· 评审页 %s ≥ 建议文档，第 0 步通过"
+        % time.strftime("%m-%d %H:%M", time.localtime(page_mtime)))
+
+
+def step_sync():
+    log("\n[2/6] 同步到壳的 dist（页面 + 品牌标识）")
+    os.makedirs(os.path.dirname(DIST_PAGE), exist_ok=True)
+    shutil.copy2(SRC_PAGE, DIST_PAGE)
+    a, b = sha256_file(SRC_PAGE), sha256_file(DIST_PAGE)
+    if a != b:
+        die("dist 与源页面哈希不一致")
+    if not os.path.isdir(BRANDING_SRC):
+        die("缺少品牌目录：%s（先跑 make_branding.py）" % BRANDING_SRC)
+    os.makedirs(DIST_BRANDING, exist_ok=True)
+    for name in sorted(os.listdir(BRANDING_SRC)):
+        if name.lower().endswith(".png"):
+            shutil.copy2(os.path.join(BRANDING_SRC, name), os.path.join(DIST_BRANDING, name))
+            log("  · branding/%s" % name)
+    log("· 页面一致 %s" % a[:16] + "…")
+    prepare_engine()
+
+
+def step_build():
+    log("\n[3/6] 构建 exe")
+    kill_running()
+    # 2026-11-14 目录收敛后外壳就是 shell/，不再用 `build shelltest` 按名字找子目录
+    run([NATIVE, "build", "--yes"], cwd=SHELL, tail=10)
+    if not os.path.exists(EXE):
+        die("构建结束但找不到 %s" % EXE)
+    log("· exe %.1f MB" % (os.path.getsize(EXE) / 1048576))
+
+
+def step_package():
+    log("\n[4/6] 打包（就地覆盖，不移动整个包目录）")
+    # 见文件顶部设计原则 3：整目录 retire 在本机会稳定触发 WinError 5。
+    # native package 会覆盖写 resources；bin 资源由 step_relocate 覆盖；
+    # 第 6 步逐处比对指纹，任何旧版本残留都会被拦下。
+    run([NATIVE, "package", "--target", "windows", "--manifest", "app.json",
+         "--assets", "frontend/dist", "--output", "zig-out/package/win",
+         "--binary", "zig-out/bin/migao-sfx.exe",
+         "--web-engine", "system", "--web-layer", "include"],
+        cwd=SHELL, tail=10)
+
+
+def prepare_engine():
+    """组装并校验桌面引擎（Python 运行时 + 脚本）。
+
+    页面点「保存基调」「确认修改完毕」时，壳会 spawn exe 同级的 engine/python 跑完整条链——
+    用户不该开终端，所以引擎必须随包走。这一步把它同步、补齐、验一遍。
+    """
+    log("组装引擎（嵌入式 Python + 引擎脚本）")
+    if not os.path.exists(os.path.join(PROTO, "build_engine.py")):
+        die("缺少 build_engine.py")
+    run([sys.executable, "build_engine.py"], cwd=PROTO, tail=6)
+    need = [os.path.join(ENGINE_DIST, "python", "python.exe"),
+            os.path.join(ENGINE_DIST, "app", "migao_engine.py"),
+            os.path.join(ENGINE_DIST, "app", "review_harness.py"),
+            os.path.join(ENGINE_DIST, "app", "render_docx.py"),
+            os.path.join(ENGINE_DIST, "app", "book_tone.json"),
+            ENGINE_MANIFEST]
+    for p in need:
+        if not os.path.exists(p):
+            die("引擎目录不完整：缺 %s（跑 python build_engine.py 补齐）" % p)
+    total = sum(os.path.getsize(os.path.join(dp, f))
+                for dp, _, fs in os.walk(ENGINE_DIST) for f in fs) / 1048576
+    log("· 引擎 %.1f MB（含 Python 运行时）" % total)
+
+
+def step_engine_into_pkg():
+    """把引擎放到两个可能被双击的 exe 同级：bin/engine。"""
+    targets = [os.path.join(PKG_DIR, "bin"), os.path.join(SHELL, "zig-out", "bin")]
+    for base in targets:
+        dst = os.path.join(base, "engine")
+        shutil.copytree(ENGINE_DIST, dst, dirs_exist_ok=True)
+        # copytree 只合并不删除：旧包里残留的按项目生成的兜底模板必须清掉，
+        # 否则换个人用会看到上一位用户的书名/建议。
+        stale = os.path.join(dst, "app", "feedback_template.json")
+        if os.path.exists(stale):
+            os.remove(stale)
+            log("  · 已清理包内残留的 feedback_template.json")
+        log("  · %s 已就位" % dst)
+
+
+def step_relocate():
+    log("\n[5/6] 资源归位到每个 exe 同级（绕开 Windows 相对 cwd 解析的缺陷）")
+    res_dist = os.path.join(PKG_DIR, "resources", "frontend", "dist")
+    if not os.path.isdir(res_dist):
+        die("包里没有 resources/frontend/dist，打包布局变了，需重新核对")
+    # Windows 端 asset_root 是相对 cwd 拼出来的；双击时 cwd == exe 所在目录，
+    # 因此两个可能被双击的 exe 都必须在同级带上 frontend/dist，否则只显示 Asset not found。
+    targets = [
+        (os.path.join(PKG_DIR, "bin", "frontend", "dist"), "旧_bin_dist", "交付包 bin"),
+        (BUILD_BIN_DIST, "旧_bin_dist_构建输出", "构建输出 bin"),
+    ]
+    for target, tag, label in targets:
+        if os.path.isdir(target):
+            # 复制备份（不移动源目录，避开 WinError 5），保留回滚能力。
+            backup = os.path.join(TRASH, "%s_%s" % (tag, time.strftime("%Y%m%d_%H%M%S")))
+            try:
+                os.makedirs(TRASH, exist_ok=True)
+                shutil.copytree(target, backup, dirs_exist_ok=True)
+            except OSError as e:
+                log("  · %s 备份跳过（%s），继续就地覆盖" % (label, e))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copytree(res_dist, target, dirs_exist_ok=True)
+        log("  · %s/frontend/dist 已覆盖就位" % label)
+    step_engine_into_pkg()
+
+
+VOID_TAGS = {"br", "img", "meta", "link", "input", "hr", "area", "base", "col",
+             "embed", "source", "track", "wbr"}
+
+
+class _PaneScan(HTMLParser):
+    """看 `main.content` 的直接子 section.pane 有几个、id 是什么。
+
+    2026-11-13 真机事故：MIDPANES 少了一个 `</div>`，pane-review 把后面四个 pane
+    全吞成了自己的子节点 —— 导航能点、书名能显示、控制台零报错，但内容区永远空白
+    （`main.content > section.pane` 只剩 1 个，showPane 的 toggle 命不中任何要显示的页）。
+    DOM 桩是手写假树，抓不到这类问题，所以在这里按真实 HTML 结构验。
+    """
+
+    def __init__(self):
+        HTMLParser.__init__(self, convert_charrefs=True)
+        self.depth = 0
+        self.in_main = False
+        self.main_depth = 0
+        self.panes = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "main" and "content" in (a.get("class") or "").split():
+            self.in_main = True
+            self.main_depth = self.depth
+        elif self.in_main and tag == "section" and "pane" in (a.get("class") or "").split():
+            if self.depth == self.main_depth + 1:      # 只认直接子节点
+                self.panes.append(a.get("id") or "")
+        if tag not in VOID_TAGS:
+            self.depth += 1
+
+    def handle_startendtag(self, tag, attrs):
+        pass
+
+    def handle_endtag(self, tag):
+        if tag in VOID_TAGS:
+            return
+        self.depth -= 1
+        if self.in_main and tag == "main" and self.depth == self.main_depth:
+            self.in_main = False
+
+
+WANT_PANES = ["pane-review", "pane-welcome", "pane-files", "pane-tone", "pane-manual"]
+
+
+def check_pane_structure(path):
+    """返回 (ok, 说明)。五个 pane 必须是 main.content 的直接子节点。"""
+    p = _PaneScan()
+    p.feed(io.open(path, encoding="utf-8", errors="replace").read())
+    got = p.panes
+    if got == WANT_PANES:
+        return True, "5 个 pane 均为 main.content 直接子节点"
+    miss = [x for x in WANT_PANES if x not in got]
+    return False, ("pane 结构不对：直接子节点 %r（期望 %r）%s。\n"
+                   "      通常是 SHELL / MIDPANES 的闭合标签不配对——多一个或少一个 </div>，\n"
+                   "      前一个 pane 会把后面的全吞进去，表现就是「内容区全空白但菜单正常」。"
+                   % (got, WANT_PANES, ("；缺 " + "、".join(miss)) if miss else ""))
+
+
+def step_verify(stamp):
+    log("\n[6/6] 校验五处页面指纹 + 可运行性闸门")
+    # 先查可运行性：缺资源时给出用户能直接照做的错误，而不是泛化的「旧版本页面」。
+    # 2026-11-12 真机实测：把构建输出 exe 同级的 index.html 移走，--verify 退出码 1 并中止。
+    for exe_path, label in ((RUN_EXE, "交付包 exe"), (EXE, "构建输出 exe")):
+        if not os.path.exists(exe_path):
+            die("可运行性：找不到 %s %s" % (label, exe_path))
+        sibling = os.path.join(os.path.dirname(exe_path), "frontend", "dist", "index.html")
+        if not os.path.exists(sibling):
+            die("可运行性：%s 同级缺少 frontend/dist/index.html → 双击会显示 Asset not found，"
+                "\n      页面 JS 不加载、菜单点了也不会保存。"
+                "\n      补法：python release_app.py（完整发布会自动把资源归位到两个 exe 同级）" % label)
+        log("  %-12s 同级资源存在" % label)
+
+    rows = [("源页面", SRC_PAGE), ("壳 dist", DIST_PAGE),
+            ("包 resources", PKG_RES_PAGE), ("包 bin", PKG_BIN_PAGE),
+            ("构建输出 bin", BUILD_BIN_PAGE)]
+    ok_all = True
+    for name, path in rows:
+        if not os.path.exists(path):
+            log("  %-12s 缺失" % name)
+            ok_all = False
+            continue
+        info = inspect_file(path)
+        same = (info["stamp"] == stamp)
+        log("  %-12s %s  %s" % (name, info["stamp"] or "无指纹",
+                                "OK" if (same and info["ok"]) else "不一致"))
+        ok_all = ok_all and same and info["ok"]
+    if not ok_all:
+        die("存在旧版本或损坏的页面，发布中止")
+
+    for dist in (os.path.dirname(PKG_BIN_PAGE), BUILD_BIN_DIST):
+        for name in ("mark-dark.png", "mark-light.png"):
+            p = os.path.join(dist, "branding", name)
+            if not os.path.exists(p):
+                die("缺少品牌标识 branding/%s（%s）" % (name, dist))
+    log("  branding     两枚标识 × 2 处 OK")
+
+    for name, path in (("源产物", SRC_PAGE), ("包内页面", PKG_BIN_PAGE)):
+        ok, msg = check_pane_structure(path)
+        if not ok:
+            die("结构体检失败（%s %s）：%s" % (name, path, msg))
+        log("  %-12s %s" % (name + "结构", msg))
+
+    # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
+    # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。
+    man = json.load(open(ENGINE_MANIFEST, encoding="utf-8"))
+    for base, label in ((os.path.join(PKG_DIR, "bin"), "交付包"),
+                        (os.path.join(SHELL, "zig-out", "bin"), "构建输出")):
+        py = os.path.join(base, "engine", "python", "python.exe")
+        script = os.path.join(base, "engine", "app", "migao_engine.py")
+        for p in (py, script):
+            if not os.path.exists(p):
+                die("可运行性：%s 同级缺少 %s → 点「保存基调」会没有任何反应" % (label, p))
+        bad = [n for n, want in man["scripts"].items()
+               if sha256_file(os.path.join(base, "engine", "app", n))[:12] != want]
+        if bad:
+            die("引擎脚本与 _engine_dist 不一致（%s）：%s" % (label, ", ".join(bad)))
+        log("  %-12s engine OK（%d 个脚本 + Python 运行时）" % (label + "引擎", len(man["scripts"])))
+    return True
+
+
+def write_version(stamp):
+    data = {
+        "页面指纹": stamp,
+        "发布时间": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "运行入口": RUN_EXE,
+        "exe": {
+            "path": os.path.relpath(RUN_EXE, ROOT),
+            "size": os.path.getsize(RUN_EXE),
+            "sha256": sha256_file(RUN_EXE),
+        },
+        "构建产物exe": os.path.relpath(EXE, ROOT),
+        "保存目录": os.path.dirname(RUN_EXE),
+        "保存目录说明": "只在「未选原稿」时，两个 json 才落在 exe 同级；已选原稿时全部写进项目目录",
+        "项目材料目录": {
+            "优先": "原稿所在文件夹\\<原稿名>.音效工作台\\",
+            "回落": "%APPDATA%\\米糕声音坊\\音效工作台\\项目\\<项目名>\\",
+            "索引": "%APPDATA%\\米糕声音坊\\音效工作台\\项目索引.json",
+        },
+        "成品目录": "原稿所在文件夹",
+        "保存文件": [
+            "项目目录\\项目.json",
+            "项目目录\\评审\\我的处置.json",
+            "项目目录\\风格基调.json",
+            "项目目录\\产物登记.json",
+            "（未选原稿）exe 同级\\我的处置.json / 我的基调选择.json",
+        ],
+        "说明": "只双击「运行入口」这个 exe；构建产物 exe 也已带资源，但不是交付入口。"
+                "风格基调 / 评审 / 约束词 / 逐行推荐表按原稿项目组织，成品放原稿同级。",
+        "包目录": os.path.relpath(PKG_DIR, ROOT),
+        "包大小": sum(os.path.getsize(os.path.join(dp, f))
+                     for dp, _, fs in os.walk(PKG_DIR) for f in fs),
+    }
+    io.open(VERSION_JSON, "w", encoding="utf-8", newline="\n").write(
+        json.dumps(data, ensure_ascii=False, indent=2))
+    inner = os.path.join(PKG_DIR, "版本.json")
+    if os.path.isdir(PKG_DIR):
+        shutil.copy2(VERSION_JSON, inner)
+    log("\n版本.json 已写入：%s" % os.path.relpath(VERSION_JSON, ROOT))
+    log("  页面指纹 %s" % stamp)
+    log("  exe %.1f MB  sha256 %s…" % (data["exe"]["size"] / 1048576,
+                                      data["exe"]["sha256"][:16]))
+    log("  包目录 %.1f MB" % (data["包大小"] / 1048576))
+
+
+def main():
+    args = set(sys.argv[1:])
+    verify_only = "--verify" in args
+    no_build = "--no-build" in args
+    regen = "--regen" in args
+    check_fresh = "--check-fresh" in args
+
+    if not verify_only and not check_fresh and not os.path.exists(NATIVE):
+        die("找不到 Native SDK CLI：%s" % NATIVE)
+    if not verify_only and not no_build and not check_fresh and not os.path.exists(ZIG_EXE):
+        die("找不到 Zig 0.16：%s（Windows 无托管下载，需自备）" % ZIG_EXE)
+
+    if check_fresh:
+        step_freshness(False)
+        log("\n新鲜度检查通过。")
+        return
+
+    if verify_only:
+        info = inspect_file(SRC_PAGE)
+        if not info["ok"]:
+            die("源页面指纹无效")
+        step_verify(info["stamp"])
+        log("\n校验通过。")
+        return
+
+    step_freshness(regen)
+    stamp = step_page()
+    step_sync()
+    if no_build:
+        log("\n--no-build：已跳过构建与打包。")
+        return
+    step_build()
+    step_package()
+    step_relocate()
+    step_verify(stamp)
+    write_version(stamp)
+    log("\n完成。唯一交付入口（双击这个）：\n  %s" % RUN_EXE)
+    log("  项目材料优先写原稿子目录（放不下才回落 %APPDATA%）；成品放原稿同级文件夹。")
+    log("  未选原稿时，处置 / 基调选择才落到 exe 同级：%s" % os.path.dirname(RUN_EXE))
+    log("  若刚才开着旧窗口，请先关掉再双击（页面不会自动刷新）。")
+
+
+if __name__ == "__main__":
+    main()
