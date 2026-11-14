@@ -30,10 +30,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
-STEPS = ("analyze", "review", "deliver")
+STEPS = ("analyze", "review", "deliver", "settings")
 
 # 各步骤在进度条上的区间（0~100）
-SPAN = {"analyze": (4, 62), "review": (62, 96), "deliver": (4, 96)}
+SPAN = {"analyze": (4, 62), "review": (62, 96), "deliver": (4, 96), "settings": (1, 99)}
 
 
 # ---------------------------------------------------------------------------
@@ -139,13 +139,17 @@ class EngineError(RuntimeError):
     pass
 
 
-def run_stage(argv, st, stage, pct_from, pct_to, heartbeat=True):
+def run_stage(argv, st, stage, pct_from, pct_to, heartbeat=True, extra_env=None):
     """跑一个子进程，输出逐行进状态文件；非 0 退出即抛错。"""
     st.flush(force=True, stage=stage, pct=pct_from, detail="")
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
+    # 密钥走环境变量而不是命令行：命令行参数在任务管理器里能看见。
+    for k, v in (extra_env or {}).items():
+        if v:
+            env[k] = v
     child = subprocess.Popen(
         argv, cwd=HERE, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -249,33 +253,68 @@ def source_label(proj, src):
 
 
 def resolve_tone(pdir):
-    """把界面上保存的《风格基调.json》变成引擎能吃的基调卡。
+    """基调卡**跟项目走**：项目目录顶层的 `基调卡.json` 就是这本书的卡。
 
-    没选（skip / tone_mode=auto）→ 返回 "auto"：按书名匹配 book_tone.json，
-    与旧流程完全一致。选了 → 用 tone_layer.draft_from_choice 起草一张卡，
-    写到 评审/基调卡.json（每次覆盖，卡是选择的结果不是用户手改的文件）。
+    项目自包含是硬要求（2026-11-14 用户拍板）：把整个项目文件夹拷到别的机器，
+    书味、处置、成品都还在，不依赖软件目录里的全局书库。所以：
+
+      · 界面选了基调 → 按选择重新起草，写进项目（每次覆盖，卡是选择的结果）
+      · 选了跳过 / 没选 → 项目里已有卡就直接用（不重算、也不联外网）
+        · 项目没有卡 → 去模板库按书名找一张，**复制进项目**再用
+        · 模板也没有 → "auto"：走通用映射，不写卡
+
+    全局 `book_tone.local.json` 从此只当模板库（新书预填 / 对照），不参与出稿。
     """
     import tone_layer  # 同目录，延迟导入便于 --help 秒退
 
     sel_path = os.path.join(pdir, "风格基调.json")
+    card_path = os.path.join(pdir, "基调卡.json")
+    legacy = os.path.join(pdir, "评审", "基调卡.json")
+
+    # 老项目自愈：卡当年写在 评审/ 下（引擎内部产物），搬到项目顶层。
+    # 不删旧文件，老版本软件回退时还认得。
+    if not os.path.exists(card_path) and os.path.exists(legacy):
+        old = read_json(legacy)
+        if isinstance(old, dict) and old.get("families"):
+            write_json(card_path, old)
+
     sel = read_json(sel_path)
-    if not isinstance(sel, dict):
-        return "auto", "还没选基调：按书名自动匹配"
-    if sel.get("skip") or (sel.get("tone_mode") == "auto"):
-        return "auto", "你选了跳过：按书名自动匹配"
-    card = tone_layer.draft_from_choice(
-        sel.get("book") or "未命名",
-        channel=sel.get("channel") or "",
-        category=sel.get("category") or "",
-        moods=sel.get("moods") or [],
-        styles=sel.get("styles") or [],
-        sfx_override=sel.get("sfx_override") or "",
-    )
-    if not card:
-        return "auto", "基调选择是空的：按书名自动匹配"
-    out = os.path.join(pdir, "评审", "基调卡.json")
-    write_json(out, card)
-    return out, "按你的选择起草基调卡"
+    if isinstance(sel, dict) and not (sel.get("skip") or (sel.get("tone_mode") == "auto")):
+        card = tone_layer.draft_from_choice(
+            sel.get("book") or "未命名",
+            channel=sel.get("channel") or "",
+            category=sel.get("category") or "",
+            moods=sel.get("moods") or [],
+            styles=sel.get("styles") or [],
+            sfx_override=sel.get("sfx_override") or "",
+        )
+        if card:
+            write_json(card_path, card)
+            return card_path, "按你的选择起草基调卡（存进项目）"
+
+    if os.path.exists(card_path):
+        return card_path, "用项目里的基调卡"
+
+    # 项目里还没有卡：从模板库借一张，借完就落进项目，此后不再依赖模板库
+    proj = read_json(os.path.join(pdir, "项目.json")) or {}
+    names = [(proj.get("book_name") or "").strip()]
+    for s in (proj.get("sources") or []):
+        if isinstance(s, dict):
+            p = s.get("path") or ""
+            if p:
+                names += [os.path.basename(p), os.path.splitext(os.path.basename(p))[0]]
+    names = [n for n in names if n]
+    try:
+        tpl = tone_layer.load_tone()
+        _key, card = tone_layer.tone_for_book(tpl, *names) if names else (None, None)
+    except Exception:
+        card = None
+    if card:
+        card = json.loads(json.dumps(card))          # 深拷贝，别把模板库的对象写脏
+        card["match"] = list(dict.fromkeys(list(card.get("match") or []) + names))
+        write_json(card_path, card)
+        return card_path, "从模板库取了这本书的卡，已存进项目"
+    return "auto", "项目里没有基调卡：按通用映射出稿（可在「风格基调编辑」里选一次）"
 
 
 def tone_match_guard(card_path, src_path):
@@ -348,20 +387,48 @@ def _llm_candidates():
     return out
 
 
-def _find_llm_assets():
-    """返回 (llama-server 路径, gguf 路径)；缺任一则 (None, None)。"""
+def _find_llm_assets(prefer=None):
+    """返回 (llama-server 路径, gguf 路径)；缺任一则 (None, None)。
+
+    prefer: 设置里手工指定的 `{"runtime": "...exe", "model": "...gguf"}`。
+    指定的路径**存在就用它**（用户换自己下载的模型就靠这条）；
+    指定了但文件不在，不当成错误——记一笔，继续按目录扫描兜底。
+    """
+    prefer = prefer or {}
+    want_exe = (prefer.get("runtime") or "").strip()
+    want_gguf = (prefer.get("model") or "").strip()
     dirs = _llm_candidates()
-    gguf = ""
-    for d in dirs:
-        for name in _MODEL_FILES:
-            p = os.path.join(d, name)
-            if os.path.exists(p):
-                gguf = p
+    # 手工指定的目录也纳入扫描范围（用户可能把模型放在任意盘）
+    for p in (want_gguf, want_exe):
+        if p:
+            d = os.path.dirname(os.path.abspath(p))
+            if d not in dirs:
+                dirs.insert(0, d)
+
+    gguf = want_gguf if (want_gguf and os.path.exists(want_gguf)) else ""
+    if not gguf:                                  # 没指定 / 指定的不在了：找已知文件名
+        for d in dirs:
+            for name in _MODEL_FILES:
+                p = os.path.join(d, name)
+                if os.path.exists(p):
+                    gguf = p
+                    break
+            if gguf:
                 break
-        if gguf:
-            break
+    if not gguf:                                  # 再找不到，拿目录里第一个 .gguf（换了模型也不至于用不了）
+        for d in dirs:
+            try:
+                names = sorted(n for n in os.listdir(d) if n.lower().endswith(".gguf"))
+            except OSError:
+                continue
+            if names:
+                gguf = os.path.join(d, names[0])
+                break
     if not gguf:
         return None, None
+
+    if want_exe and os.path.exists(want_exe):
+        return want_exe, gguf
     for d in dirs:
         for name in _SERVER_NAMES:
             p = os.path.join(d, name)
@@ -370,24 +437,69 @@ def _find_llm_assets():
     return None, None
 
 
-def _ensure_llm(st):
-    """确保本地模型服务可用：已在跑就直接用；没跑就用找到的运行时自己拉起来。
+def _norm_endpoint(ep):
+    """把用户填的地址收成 `.../v1`：只填主机名时补 /v1，填到 /chat/completions 就退回 /v1。"""
+    ep = (ep or "").strip().rstrip("/")
+    if not ep:
+        return ""
+    if ep.endswith("/chat/completions"):
+        ep = ep[: -len("/chat/completions")]
+    if not re.search(r"/v\d+[a-z0-9]*$", ep):
+        ep += "/v1"
+    return ep
 
-    用户不必开终端（「用户只做三件事」）。找不到运行时/权重时返回 None，
-    由调用方降级规则模式并在日志里说明。
+
+def _llm_cfg():
+    """读设置里的 llm 段；读不到就返回默认（auto），绝不让设置问题拦住出稿。"""
+    try:
+        import settings as S
+        return S.load()["llm"], S
+    except Exception:
+        return {"mode": "auto", "local": {}, "remote": {}}, None
+
+
+def _ensure_llm(st):
+    """把「用哪个模型」定下来：设置优先，其次自动找本地，最后按规则模式。
+
+    用户不必开终端（「用户只做三件事」）。找不到/连不上时返回 None，
+    由调用方降级规则模式并在日志里说明。设置里四项：
+      auto   自动找本地（默认，跟以前一样）
+      local  只用本地，且路径以设置里的为准
+      remote 用云端 OpenAI 兼容接口（Key 从 DPAPI 解出来）
+      off    不跑模型，纯规则（最快，几秒出稿）
     """
     global _LLM_PROC
-    endpoint = os.environ.get("MIGAO_LLM_ENDPOINT", "http://127.0.0.1:8080/v1")
+    llm, _S = _llm_cfg()
+    mode = llm.get("mode") or "auto"
+
+    if mode == "off":
+        st.push("设置里关掉了模型分析，本次按规则模式出稿")
+        return None
+
+    if mode == "remote":
+        remote = llm.get("remote") or {}
+        ep = _norm_endpoint(remote.get("endpoint"))
+        if not ep:
+            st.push("设置选了云端模型但没填接口地址，本次按规则模式出稿")
+            return None
+        st.push("使用云端模型：%s%s" % (ep, "（已带 Key）" if remote.get("key_enc") else "（未填 Key）"))
+        return ep
+
+    endpoint = os.environ.get("MIGAO_LLM_ENDPOINT") or "http://127.0.0.1:8080/v1"
     if _llm_alive(endpoint):
         st.push("本地模型服务已在运行：%s" % endpoint)
         return endpoint
 
-    exe, gguf = _find_llm_assets()
+    local = llm.get("local") or {}
+    exe, gguf = _find_llm_assets(local)
+    if local.get("model") and not os.path.exists(local["model"]):
+        st.push("设置里的模型文件不在了：%s（改按自动查找）" % local["model"])
     if not exe:
         st.push("未找到本地模型运行时（llama-server）或权重，本次按规则模式出稿")
         return None
 
     try:
+
         port = int(urllib.parse.urlparse(endpoint).port or 8080)
     except Exception:
         port = 8080
@@ -466,7 +578,26 @@ def ensure_md(proj, src_path, pdir, st):
     base = [sys.executable, "-u", "sfx_tool.py", src_path, "--out", md, "--offline"]
     rule_argv = base + ["--mode", "rule"]
     endpoint = _ensure_llm(st)
-    server_argv = base + ["--mode", "server", "--endpoint", (endpoint or ""), "--narrow"]
+    llm, _S = _llm_cfg()
+    remote = llm.get("remote") or {}
+    if endpoint:
+        server_argv = base + ["--mode", "server", "--endpoint", endpoint]
+        server_argv += ["--narrow"] if llm.get("narrow", True) else []
+        if (llm.get("mode") or "auto") == "remote":
+            if remote.get("model"):
+                server_argv += ["--model-name", remote["model"]]
+            if remote.get("timeout"):
+                server_argv += ["--timeout", str(remote["timeout"])]
+    else:
+        server_argv = base + ["--mode", "server", "--endpoint", "", "--narrow"]
+
+    # 密钥只进环境变量（命令行参数在任务管理器里可见）
+    child_env = {}
+    if endpoint and (llm.get("mode") or "auto") == "remote" and _S is not None:
+        try:
+            child_env["MIGAO_API_KEY"] = _S.api_key()
+        except Exception:
+            child_env["MIGAO_API_KEY"] = ""
 
     if fresh and not endpoint:
         st.push("建议文档是规则模式产物；当前没有可用模型，先沿用（启动模型后可重做）")
@@ -474,11 +605,11 @@ def ensure_md(proj, src_path, pdir, st):
 
     try:
         if endpoint:
-            st.flush(force=True, stage="深度分析：本地模型通读全文、判场景与情绪",
+            st.flush(force=True, stage="深度分析：模型通读全文、判场景与情绪",
                      pct=SPAN["analyze"][0])
             try:
-                run_stage(server_argv, st, "深度分析：本地模型通读全文、判场景与情绪",
-                          *SPAN["analyze"])
+                run_stage(server_argv, st, "深度分析：模型通读全文、判场景与情绪",
+                          *SPAN["analyze"], extra_env=child_env)
             except Exception as e:
                 st.push("模型分析失败（%s），回退规则模式重跑" % e)
                 if os.path.exists(md):
@@ -493,8 +624,7 @@ def ensure_md(proj, src_path, pdir, st):
         else:
             st.flush(force=True, stage="基础识别：通读原稿、分章节、标音效点",
                      pct=SPAN["analyze"][0])
-            st.push("本次按规则模式出稿；要按正文做深度判断，需本地模型服务"
-                    "（开发版目录运行 `python serve.py 0.6b`）")
+            st.push("本次按规则模式出稿；要按正文做深度判断，可在「设置」里指定模型或填云端接口")
             run_stage(rule_argv, st, "基础识别：通读原稿、分章节、标音效点",
                       *SPAN["analyze"])
     finally:
@@ -629,24 +759,65 @@ def step_deliver(ctx, st):
     st.done(docx=out, tone=tone)
 
 
+def step_settings(_pdir, st):
+    """「设置」步骤：把界面暂存的改动并进 设置.json（顺手加密 Key），再回报可用模型。
+
+    不需要项目目录——设置是这台机器的事。页面把改动写成 `设置_待保存.json`
+    （里面有明文 Key），这里过一遍 `settings.save()` 之后立刻删掉那份暂存，
+    磁盘上只留 DPAPI 密文。
+    """
+    import settings as S
+
+    pending = os.path.join(S.app_dir(), "设置_待保存.json")
+    note = ""
+    if os.path.exists(pending):
+        try:
+            with open(pending, encoding="utf-8") as f:
+                delta = json.load(f)
+            _cfg, note = S.save(delta)
+            st.push("设置已保存" + ("：" + note if note else ""))
+        except Exception as e:
+            st.push("设置没存上：%s" % e)
+        finally:
+            try:
+                os.remove(pending)
+            except OSError:
+                pass
+
+    cfg = S.public()
+    llm = cfg.get("llm") or {}
+    exe, gguf = _find_llm_assets(llm.get("local") or {})
+    if exe and gguf:
+        st.push("找到本地模型：%s" % os.path.basename(gguf))
+    elif (llm.get("mode") or "auto") != "remote":
+        st.push("没找到本地模型；按需在设置里指定，或改用云端接口")
+    st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path())
+
+
 def main():
     ap = argparse.ArgumentParser(description="音效工作台 · 一步跑完整条链（桌面壳调用）")
     ap.add_argument("--step", required=True, choices=STEPS)
-    ap.add_argument("--project", required=True, help="项目目录（含 项目.json）")
+    ap.add_argument("--project", required=True, help="项目目录（含 项目.json）；settings 步骤传设置目录即可")
     ap.add_argument("--status", default="", help="状态文件路径；缺省写 项目目录/评审/_运行状态_<step>.json")
     ap.add_argument("--token", default="", help="页面传的作业号，原样回写，便于丢弃过期状态")
     a = ap.parse_args()
 
     pdir = os.path.abspath(a.project)
-    status_path = a.status or os.path.join(pdir, "评审", "_运行状态_%s.json" % a.step)
+    if a.step == "settings":
+        status_path = a.status or os.path.join(pdir, "_运行状态_settings.json")
+    else:
+        status_path = a.status or os.path.join(pdir, "评审", "_运行状态_%s.json" % a.step)
     os.makedirs(os.path.dirname(status_path), exist_ok=True)
     st = Status(status_path, a.step, a.token)
     st.flush(force=True, pct=1)
 
     try:
-        proj, src, src_path = load_project(pdir)
-        ctx = (proj, src, src_path, pdir)
-        {"analyze": step_analyze, "review": step_review, "deliver": step_deliver}[a.step](ctx, st)
+        if a.step == "settings":
+            step_settings(pdir, st)
+        else:
+            proj, src, src_path = load_project(pdir)
+            ctx = (proj, src, src_path, pdir)
+            {"analyze": step_analyze, "review": step_review, "deliver": step_deliver}[a.step](ctx, st)
     except EngineError as e:
         st.fail(e)
         print("ERROR:", e)

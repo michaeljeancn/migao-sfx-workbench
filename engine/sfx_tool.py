@@ -968,7 +968,13 @@ def main():
                     help="分析模式（rule=仅规则；local=本地GGUF/无权重用mock；server=连本地llama-server.exe HTTP）")
     ap.add_argument("--model", default=None, help="本地 GGUF 模型路径（local 模式；缺省则用 mock 验证链路）")
     ap.add_argument("--endpoint", default="http://127.0.0.1:8080/v1",
-                    help="本地 llama-server 的 OpenAI 兼容地址（server 模式）")
+                    help="OpenAI 兼容地址（server 模式）；可以是本地 llama-server，也可以是云端服务")
+    ap.add_argument("--api-key", default="",
+                    help="云端服务的 Key；缺省读环境变量 MIGAO_API_KEY（桌面版走环境变量，避免出现在进程列表里）")
+    ap.add_argument("--model-name", default="",
+                    help="云端模型名（如 gpt-4o-mini / qwen-plus）；缺省 local")
+    ap.add_argument("--timeout", type=int, default=180,
+                    help="单次请求超时秒数（云端慢模型可调到 300）")
     ap.add_argument("--custom", default="custom_sites.json", help="自定义站点配置文件")
     ap.add_argument("--reference", default="ch1_reference_profile.json",
                     help="第一章参考样音口味档（JSON），把你的实际选曲固化为规则套用全书")
@@ -1045,9 +1051,11 @@ def main():
         mode_label = f"混合架构-本地模型({be_name})"
         print(f"[3/5] 模型已校验候选并补充 作用域(环境/氛围/情绪)/类型/风格 标签")
     elif args.mode == "server":
-        backend = local_analyze.build_backend(server_url=args.endpoint)
+        api_key = args.api_key or os.environ.get("MIGAO_API_KEY", "")
+        backend = local_analyze.build_backend(server_url=args.endpoint, api_key=api_key,
+                                              model=args.model_name, timeout=args.timeout)
         lines_lim = lines[:args.limit_lines] if args.limit_lines else lines
-        print(f"[2/5] 连接本地 llama-server（{args.endpoint}）混合架构分析")
+        print(f"[2/5] 连接 OpenAI 兼容服务（{args.endpoint}）混合架构分析")
         def prog(i, n):
             if i % 25 == 0 or i == n:
                 print(f"      片 {i}/{n}")
@@ -1063,7 +1071,7 @@ def main():
         chapters = chapters_from_cues(cues, lines_lim)
         total = len(cues)
         print(f"      命中章节：{len(chapters)}，线索数：{total}")
-        mode_label = f"混合架构-本地llama-server({args.endpoint})"
+        mode_label = f"混合架构-模型服务({args.endpoint})"
         print(f"[3/5] 已通过 HTTP 调用本地模型校验候选并补充 作用域/类型/风格 标签")
     else:
         print(f"[2/5] 章节切分 + 规则预筛（模式={args.mode}）")

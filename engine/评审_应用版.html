@@ -172,6 +172,13 @@ button{font-family:inherit;cursor:pointer}
 .proj-chip.on::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;
   background:var(--fin);margin-right:7px;vertical-align:1px}
 .tb-actions{display:flex;gap:8px;flex:0 0 auto}
+/* 设置：低频入口，做成图标放在主按钮右侧，不跟「确认/保留」抢注意力 */
+.tb-gear{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;
+  border:1px solid var(--oat);background:var(--paper);color:var(--ink-60);border-radius:4px;cursor:pointer}
+.tb-gear:hover{border-color:var(--ink);color:var(--ink)}
+.tb-gear:focus-visible{outline:2px solid var(--fin);outline-offset:1px}
+.proj-grid input[type=password]{letter-spacing:.08em}
+.set-note{font-size:13px;line-height:1.65;color:var(--ink-60);margin-top:10px}
 
 /* ===== 按钮：4px 直角、无投影，主按钮hover反白（Intercom 的招牌交互） ===== */
 .btn{border:1px solid transparent;border-radius:var(--r-btn);padding:8px 15px;font-size:14px;
@@ -678,7 +685,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="bf25d8051905 · 2026-11-14 16:30">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="916f0136e9bd · 2026-11-14 17:32">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -690,6 +697,7 @@ body.help-off .help-hint{display:none!important}
   <div class="tb-actions" id="tbActions">
     <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
     <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
+    <button class="tb-gear" id="tbGear" title="设置：模型 / 云端接口 / API Key（Ctrl+,）" aria-label="设置"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </div>
 </header>
 <div class="appbody">
@@ -918,6 +926,47 @@ body.help-off .help-hint{display:none!important}
       <button id="pmClose">关闭</button>
     </div>
     <div class="tone-stat" id="pmStat"></div>
+  </div>
+</div>
+<div class="modal" id="setModal" hidden>
+  <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
+    <div class="about-name">设置</div>
+    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。不填也能用：默认自动找本地模型，找不到就走规则。</div>
+    <div class="proj-grid">
+      <div class="k">分析引擎</div>
+      <select id="stMode">
+        <option value="auto">自动（优先本地模型，没有就规则）</option>
+        <option value="local">只用本地模型</option>
+        <option value="remote">用云端接口（OpenAI 兼容）</option>
+        <option value="off">关掉模型，纯规则（最快）</option>
+      </select>
+      <div class="k">本地运行时</div>
+      <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
+      <div class="k">本地模型</div>
+      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 文件的完整路径；留空＝自动查找">
+      <div class="k">云端地址</div>
+      <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
+      <div class="k">模型名</div>
+      <input id="stRModel" type="text" spellcheck="false" placeholder="gpt-4o-mini / qwen-plus / deepseek-chat">
+      <div class="k">API Key</div>
+      <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="留空＝不改已保存的 Key">
+      <div class="k">超时（秒）</div>
+      <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
+      <div class="k">分析方式</div>
+      <select id="stNarrow">
+        <option value="1">逐行选词（快，推荐）</option>
+        <option value="0">多字段 JSON（慢、吃内存）</option>
+      </select>
+    </div>
+    <div class="flow-btns">
+      <button class="pri" id="stSave">保存</button>
+      <button id="stDetect">自动检测模型</button>
+      <button id="stClearKey">删除已保存的 Key</button>
+      <button id="stClose">关闭</button>
+    </div>
+    <div class="tone-stat" id="stStat"></div>
+    <div class="set-note">Key 只有这台电脑能解开（Windows 本机加密），换机器要重新填。<br>
+      设置文件：<span id="stPath">%APPDATA%\米糕声音坊\音效工作台\设置.json</span></div>
   </div>
 </div>
 <script>
@@ -3023,6 +3072,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     else if(a==='reset'){resetAll();}
     else if(a==='about'){if(modal)modal.hidden=false;}
     else if(a==='feedback'){openFeedback();}
+    else if(a==='app-settings'){openSettings();}
     else if(a==='tone'){openTone();}
     else if(a==='tone-skip'){skipTone();}
     else if(a==='help-tips'){toggleHelp();}
@@ -3095,7 +3145,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     'migao.tone':'pane:tone','migao.tone.skip':'tone-skip','migao.about':'about',
     'migao.keepall':'keepall','migao.reset':'reset',
     'migao.generate.one':'generate:one','migao.generate.new':'generate:new','migao.generate.all':'generate:all',
-    'migao.help.tips':'help-tips','migao.save':'export','migao.feedback':'feedback'
+    'migao.help.tips':'help-tips','migao.save':'export','migao.feedback':'feedback',
+    'migao.settings':'app-settings'
   };
   function onNativeMenu(x){
     var d=(x&&x.detail)?x.detail:x;
@@ -3272,10 +3323,24 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
-      +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>';
+      +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
+      +'<h3>六、设置：换模型 / 接云端大模型</h3>'
+      +'<div class="step">平时不用管：软件会自己找本地模型，找不到就用规则方式出稿（快，但判断粗一些）。'
+      +'想换模型或接云端服务，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「工具 → 设置…」。'
+      +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
+      +'<div style="margin-top:8px">'
+      +'① <b>分析引擎</b>四选一：自动（默认）／只用本地／用云端／关掉模型只走规则。<br>'
+      +'② <b>本地模型</b>：填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找；' 
+      +'点「自动检测模型」能看你电脑上已经找到的是哪两个，再决定要不要改。<br>'
+      +'③ <b>云端接口</b>：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
+      +'Key 只有这台电脑能解开（Windows 本机加密），换电脑要重新填。<br>'
+      +'④ 设置存在 <code>%APPDATA%\米糕声音坊\音效工作台\设置.json</code>，<b>不随项目走</b>；'
+      +'你选的基调卡则相反，存在项目文件夹里，整个项目搬走书味也还在。</div></div>';
     renderFlow();renderGen();
     var mfb=document.getElementById('manualFeedback');
     if(mfb)mfb.onclick=openFeedback;
+    var ms=document.getElementById('manualSettings');
+    if(ms)ms.onclick=openSettings;
   }
   function generateOne(){
     if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
@@ -3585,6 +3650,141 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   })();
   window.__openFeedback=openFeedback;
   window.__migaoDiag=function(){return diagText(true);};
+
+  // ===== 设置：模型 / 云端接口 / API Key =====
+  // 设置属于「这台机器」，放 %APPDATA%\米糕声音坊\音效工作台\设置.json，不随项目走。
+  // 密钥绝不从页面直接落盘：页面把明文写进 设置_待保存.json，再让引擎那一步过 DPAPI
+  // 加密、合并进正式设置、删掉暂存——磁盘上只留密文（keyvault.py）。
+  var SETDIR = '', SETCACHE = null, SETCLEAR = false;
+  function setId(id){return document.getElementById(id);}
+  function setStat(msg,color){var el=setId('stStat');if(el){el.textContent=msg||'';el.style.color=color||'var(--ink-60)';}}
+  function setDir(){
+    if(SETDIR)return Promise.resolve(SETDIR);
+    return native('migao.fs.appData',{}).then(function(r){
+      var base=(r&&r.appdata)||'';
+      if(!base)throw new Error('取不到用户目录');
+      SETDIR=pjoin(pjoin(base,'米糕声音坊'),'音效工作台');
+      return SETDIR;
+    });
+  }
+  function setDefaults(){return {llm:{mode:'auto',local:{},remote:{},narrow:true}};}
+  function fillSettings(cfg){
+    var llm=(cfg&&cfg.llm)||{}, l=llm.local||{}, r=llm.remote||{};
+    if(setId('stMode'))setId('stMode').value=llm.mode||'auto';
+    if(setId('stRuntime'))setId('stRuntime').value=l.runtime||'';
+    if(setId('stModel'))setId('stModel').value=l.model||'';
+    if(setId('stEndpoint'))setId('stEndpoint').value=r.endpoint||'';
+    if(setId('stRModel'))setId('stRModel').value=r.model||'';
+    if(setId('stTimeout'))setId('stTimeout').value=r.timeout||60;
+    if(setId('stNarrow'))setId('stNarrow').value=(llm.narrow===false)?'0':'1';
+    if(setId('stKey')){
+      setId('stKey').value='';SETCLEAR=false;               // 明文不回传，只改不读
+      setId('stKey').placeholder=r.key_saved?'已保存（本机加密）；留空＝不改':'留空＝不设置';
+    }
+  }
+  function openSettings(){
+    var m=setId('setModal');if(!m)return;
+    m.hidden=false;
+    setStat('正在读取设置…');
+    setDir().then(function(dir){
+      if(setId('stPath'))setId('stPath').textContent=pjoin(dir,'设置.json');
+      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')}).then(function(r){
+        if(r&&r.ok===true&&r.text){
+          try{SETCACHE=JSON.parse(r.text);}catch(e){SETCACHE=null;}
+        }
+      }).catch(function(){});                                // 没存过设置很正常
+    }).then(function(){
+      var cfg=SETCACHE||setDefaults();
+      if(cfg.llm&&cfg.llm.remote)cfg.llm.remote.key_saved=!!cfg.llm.remote.key_enc;
+      fillSettings(cfg);
+      setStat('改完点「保存」生效；不填也能出稿','var(--ink-60)');
+    }).catch(function(e){
+      fillSettings(setDefaults());
+      setStat('读不到设置（'+((e&&e.message)||e)+'），可以先按默认填','var(--warn)');
+    });
+  }
+  function settingsDelta(){
+    var d={llm:{
+      mode:setId('stMode')?setId('stMode').value:'auto',
+      local:{runtime:(setId('stRuntime').value||'').trim(),
+             model:(setId('stModel').value||'').trim()},
+      remote:{endpoint:(setId('stEndpoint').value||'').trim(),
+              model:(setId('stRModel').value||'').trim(),
+              timeout:parseInt(setId('stTimeout').value,10)||60},
+      narrow:setId('stNarrow').value!=='0'
+    }};
+    var k=(setId('stKey').value||'').trim();
+    if(k)d.llm.remote.key=k;
+    if(SETCLEAR)d.llm.remote.clear_key=true;
+    return d;
+  }
+  // 调引擎的 settings 步骤：顺手把待保存的改动加密合并，然后回报「找到哪些模型」
+  function runSettingsStep(dir){
+    var token='set-'+Date.now()+'-'+Math.random().toString(36).slice(2,7);
+    var status=pjoin(dir,'_运行状态_settings.json');
+    return native('migao.engine.run',{step:'settings',project:dir,token:token}).then(function(r){
+      if(!r||r.ok!==true)throw new Error('引擎没有启动起来');
+      return new Promise(function(res,rej){
+        var n=0;
+        var tm=setInterval(function(){
+          n++;
+          native('migao.fs.readText',{path:status}).then(function(x){
+            if(!x||x.ok!==true||!x.text)return;
+            var s;try{s=JSON.parse(x.text);}catch(e){return;}
+            if(String(s.token||'')!==token)return;
+            if(s.state==='done'){clearInterval(tm);res(s);}
+            else if(s.state==='error'){clearInterval(tm);rej(new Error(s.error||'引擎报错'));}
+          }).catch(function(){});
+          if(n>80){clearInterval(tm);rej(new Error('等太久了，没收到结果'));}
+        },250);
+      });
+    }).then(function(s){
+      var res=s.result||{}, cfg=res.cfg||setDefaults();
+      if(cfg.llm&&cfg.llm.remote)cfg.llm.remote.key_saved=!!cfg.llm.remote.key_saved;
+      SETCACHE=cfg;fillSettings(cfg);
+      var bits=[];
+      if(res.note)bits.push(res.note);
+      bits.push(res.model?('本地模型：'+res.model):'没找到本地模型（可手填路径，或改用云端接口）');
+      setStat(bits.join('；'),'var(--ok)');
+      return s;
+    }).catch(function(e){setStat('没存上：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  function saveSettings(){
+    if(!NATIVE){setStat('浏览器模式不能保存设置，请在桌面应用里用','var(--warn)');return;}
+    setStat('正在保存…');
+    var delta=settingsDelta();
+    setDir().then(function(dir){
+      return native('migao.fs.ensureDir',{path:dir}).then(function(){
+        return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),
+                                           text:JSON.stringify(delta)});
+      }).then(function(){return runSettingsStep(dir);});
+    }).catch(function(e){setStat('保存失败：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  function detectModel(){
+    setStat('正在检测…');
+    setDir().then(function(dir){return runSettingsStep(dir);})
+      .catch(function(e){setStat('检测失败：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  (function bindSettings(){
+    var m=setId('setModal');
+    if(setId('tbGear'))setId('tbGear').onclick=openSettings;
+    if(!m)return;
+    if(setId('stSave'))setId('stSave').onclick=saveSettings;
+    if(setId('stDetect'))setId('stDetect').onclick=detectModel;
+    if(setId('stClearKey'))setId('stClearKey').onclick=function(){
+      SETCLEAR=true;setId('stKey').value='';
+      setId('stKey').placeholder='保存后删除已存的 Key';
+      setStat('点「保存」后才会真正删除','var(--warn)');
+    };
+    if(setId('stClose'))setId('stClose').onclick=function(){m.hidden=true;};
+    m.addEventListener('click',function(e){if(e.target===m)m.hidden=true;});
+    document.addEventListener('keydown',function(e){
+      if((e.ctrlKey||e.metaKey)&&(e.key===','||e.key==='，')){
+        e.preventDefault();
+        if(!m.hidden)m.hidden=true;else openSettings();
+      }
+    },true);
+  })();
 
   boot();
 })();
