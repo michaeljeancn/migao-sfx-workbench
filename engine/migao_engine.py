@@ -865,6 +865,16 @@ def step_review(ctx, st):
     st.done(data=data, html=html, recs=n, chapter=nch, tone=tone)
 
 
+def _llm_alive(url="http://127.0.0.1:8080/v1/models", timeout=1.5):
+    """本地模型服务是否在线。判断层是增强项，不在线就跳过，绝不许拖垮出稿。"""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def step_deliver(ctx, st):
     proj, src, src_path, pdir = ctx
     # 同 step_review：基调/精度先解析，选择文件有问题时秒级报错，不白跑基础识别
@@ -908,6 +918,20 @@ def step_deliver(ctx, st):
         st.push("处置已转成补丁" if have_patch else "没有需要落到成品的改动，按原建议出稿")
     else:
         st.push("本项目还没有确认处置，按原建议出稿")
+
+    # 判断层：规则只给候选与硬约束，取舍交给模型——结合「基调 + 评审补丁 + 原文」。
+    # 评审补丁尤其需要它：规则的传播是 trigger 精确相等，用户在第一章说
+    # 「主角的笑是配音演员录的」，换一章换句话规则就匹配不到，模型能认出同类情境。
+    # 服务不在线就跳过（判断结果有缓存，没缓存时成品按规则结果出，不拖垮流程）。
+    if _llm_alive():
+        st.push("判断层：在规则候选上做取舍（基调 + 评审补丁 + 原文）")
+        try:
+            import judge
+            judge.run_project(pdir, None, log=st.push)
+        except Exception as e:
+            st.push("判断层跳过：%s（成品按规则结果出）" % e)
+    else:
+        st.push("判断层跳过：本地模型服务未启动，成品按规则结果出")
 
     argv = [
         sys.executable, "-u", "render_docx.py",

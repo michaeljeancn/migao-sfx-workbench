@@ -36,10 +36,12 @@ PY_URL = "https://www.python.org/ftp/python/%s/python-%s-embed-amd64.zip" % (PY_
 SCRIPTS = [
     "migao_engine.py",
     "sfx_tool.py",
+    "judge.py",
     "local_analyze.py",
     "sound_source.py",
     "tone_layer.py",
     "tone_samples.py",
+    "scene_map.py",
     "sfx_events.py",
     "datafiles.py",
     "settings.py",

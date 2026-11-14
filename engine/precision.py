@@ -30,6 +30,7 @@ v5：可选 tone=(tone_dict, card) —— 书级基调层（tone_layer.py），�
 import itertools
 import re
 
+import judge
 import local_analyze
 import sfx_events
 import sound_source
@@ -202,14 +203,16 @@ MD_SFX_REPEAT = 3
 
 
 def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT, text_at=None):
-    """把 md 的音效线索并进规则结果：md 覆盖的行以 md 为准，规则只在空行补位。
+    """【当前不参与出稿，仅供对照分析】
 
-    为什么不是相加：两条规则命中同一声会写成「碎裂，碎裂」，md 优先、规则补位。
-    md_sfx = {行号: [声音…]}（render_docx.parse_md_sfx 的产物）。
+    11-14 曾用它把建议文档的音效表并进成品，实测是降级：md 的音效表由规则层
+    产出（local_analyze 的裸词映射，narrow 模式下小模型只挑音乐描述词、从不判断
+    有没有声音），而且没有成品这层的人声归属。于是「战斗中」→ 厮杀、
+    「嘲笑金钱」→ 笑、「骷髅的笑声」→ 笑 这些都会被搬进 Word，而这三种情况
+    出稿时的 detect_events 一条都不会报。
 
-    **声源闸门**：老 md 里的「龙」「马」「玻璃」是名词，不是声音。给了 text_at
-    就按原文判：有发声行为才折算成具体声（龙吟／长吼），没有就剔除、交给规则补位。
-    新 md 已经写着具体声，resolve 返回 None 时原样保留。
+    留在库里是因为它仍是比对「md 说法 vs 出稿规则」差异的工具，
+    但 render_docx / review_harness 已不再调用。要用请显式传参，别接回默认路径。
 
     返回 (events, from_md_lines, dropped_repeat, dropped_noun)。
     """
@@ -256,7 +259,7 @@ def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT, text_at=No
     return out, n_md, dropped, nounless
 
 
-def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
+def inventory(chapter, bgms, cfg, g, sfx_families=None):
     paras = chapter["paragraphs"]
     scenes = sfx_events.detect_scenes(paras, cfg)
     if g.get("unlimited"):
@@ -269,16 +272,10 @@ def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
                                           sfx_families=sfx_families)
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
-    # 原文给 md 线索做声源复核：名词（龙/马/玻璃）没有发声动作就不出声
-    text_at = {p["line"]: (p.get("text") or p.get("action_text") or "") for p in paras}
-    events, from_md, dropped, nounless = merge_md_events(
-        events, md_sfx, start, end, text_at=text_at)
     return {
         "paras": paras, "scenes": scenes, "events": events,
         "start": start, "end": end, "span": max(1, end - start + 1),
         "bgms": [dict(b, source="md") for b in bgms if start <= b["start"] <= end],
-        "sfx_from_md": from_md, "sfx_md_repeat_dropped": dropped,
-        "sfx_md_noun_dropped": nounless,
     }
 
 
@@ -289,9 +286,14 @@ def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
 def choose_scene_builds(scenes, lo, hi):
     if hi == 0 or not scenes:
         return []
-    ordered = [scenes[0]]
-    ordered += [s for s in scenes[1:] if s["transition"]]
-    ordered += [s for s in scenes[1:] if s not in ordered]
+    # 只覆盖 1–2 行的段不值得单独搭一组环境声（它的行已并给前一段），
+    # 但它的转场标记照旧保留——由 build_graded_plan 的 (a) 统一标。
+    usable = [s for s in scenes if s.get("build_ok", True)]
+    if not usable:
+        return []
+    ordered = [usable[0]]
+    ordered += [s for s in usable[1:] if s["transition"]]
+    ordered += [s for s in usable[1:] if s not in ordered]
     return ordered[:hi if hi is not None else len(ordered)]
 
 
@@ -510,15 +512,22 @@ def _adjust_coverage(segs, start, end, lo_c, hi_c):
     return segs
 
 
-def _emotion_split(chapter, segs, max_span=40, min_span=6):
-    """把超长的配乐段按「段内情绪变化点」拆开。
+def _emotion_split(chapter, segs, max_span=40, min_span=6, scene_lines=None):
+    """把超长的配乐段切开，切点优先级：场景边界 > 段内情绪转折 > 均分。
 
-    为什么需要：0.6B 常给出上百行一段（实测第一章 L3–L142），一段一乐在后期
-    根本没法用，也必然和正文情绪脱节。这里只看模型/规则给的段边界之外的
-    内部情绪转折，用确定性词表判定，不调模型。
-    段内取不到任何情绪词时按 max_span 均分，至少不让一段横跨太多戏。
+    为什么要切：0.6B 常给出上百行一段（实测第一章 L3–L142），一段一乐在后期
+    根本没法用，也必然和正文情绪脱节。
+
+    11-14 用户实测的教训：旧版只按 max_span=40 **硬切**，46 行的段被拦腰切成
+    40 + 6，于是同一段戏里出现两次「空灵」、6 行后又「音乐止」。现在：
+      ① 段内有场景转场行，就切在转场上（那是戏本身换场，不是凑长度）；
+      ② 没有转场才看情绪转折；
+      ③ 两者都没有仍超长，才**均分**（不再切出 40+6 这种尾巴）。
+    末段短于 min_span 一律并回前一段——宁可略超 max_span，也不要一个 6 行的碎段。
     """
     out = []
+    scene_lines = sorted(scene_lines or [])
+    para = {p["line"]: p.get("clean", "") for p in chapter.get("paragraphs", [])}
     for seg in segs:
         try:
             s, e = int(seg.get("start", 0)), int(seg.get("end", 0))
@@ -528,48 +537,68 @@ def _emotion_split(chapter, segs, max_span=40, min_span=6):
         if e - s + 1 <= max_span:
             out.append(seg)
             continue
-        para = {p["line"]: p.get("clean", "") for p in chapter.get("paragraphs", [])}
-        seq = []
-        for ln in range(s, e + 1):
-            hit = tone_layer.scan_emotion(para.get(ln, ""))
-            seq.append(hit[0] if hit else None)
-        # 前向 + 后向填充：情绪标签本来就是「最近一次出现」的延续
-        last = None
-        for i, v in enumerate(seq):
-            seq[i] = last if v is None else v
-            last = seq[i]
-        last = None
-        for i in range(len(seq) - 1, -1, -1):
-            seq[i] = last if seq[i] is None else seq[i]
-            last = seq[i]
 
         cuts = [s]
-        for i in range(1, len(seq)):
-            ln = s + i
-            if seq[i] != seq[i - 1] and ln - cuts[-1] >= min_span:
+        # ① 场景边界优先
+        for ln in scene_lines:
+            if s + min_span <= ln <= e - min_span + 1 and ln - cuts[-1] >= min_span:
                 cuts.append(ln)
         cuts.append(e + 1)
 
+        # ② 段内仍超长的块，用情绪转折点补切
         pieces = []
         for i in range(len(cuts) - 1):
             a, b = cuts[i], cuts[i + 1] - 1
             if b < a:
                 continue
-            while b - a + 1 > max_span:
-                pieces.append((a, a + max_span - 1))
-                a += max_span
-            if b >= a:
+            if b - a + 1 <= max_span:
                 pieces.append((a, b))
+                continue
+            seq = []
+            for ln in range(a, b + 1):
+                hit = tone_layer.scan_emotion(para.get(ln, ""))
+                seq.append(hit[0] if hit else None)
+            last = None
+            for k, v in enumerate(seq):
+                seq[k] = last if v is None else v
+                last = seq[k]
+            last = None
+            for k in range(len(seq) - 1, -1, -1):
+                seq[k] = last if seq[k] is None else seq[k]
+                last = seq[k]
+            sub = [a]
+            for k in range(1, len(seq)):
+                ln = a + k
+                if seq[k] != seq[k - 1] and ln - sub[-1] >= min_span:
+                    sub.append(ln)
+            sub.append(b + 1)
+            for j in range(len(sub) - 1):
+                x, y = sub[j], sub[j + 1] - 1
+                if y >= x:
+                    pieces.append((x, y))
 
-        # 合并过短碎片到前一段，避免为数量硬切出 1–2 行的小段
-        merged = []
+        # ③ 仍超长的块均分（不再切出「40 + 6」这种尾巴）
+        balanced = []
         for a, b in pieces:
-            if merged and (b - a + 1) < min_span and (merged[-1][1] - merged[-1][0] + 1) < max_span:
-                merged[-1] = (merged[-1][0], b)
-            else:
-                merged.append((a, b))
+            n = b - a + 1
+            if n <= max_span:
+                balanced.append((a, b))
+                continue
+            parts = -(-n // max_span)          # ceil
+            step = max(min_span, -(-n // parts))
+            x = a
+            while x <= b:
+                y = min(b, x + step - 1)
+                balanced.append((x, y))
+                x = y + 1
+            # 末段过短并入前一段
+            if (len(balanced) >= 2
+                    and balanced[-1][1] - balanced[-1][0] + 1 < min_span
+                    and balanced[-1][0] - 1 == balanced[-2][1]):
+                balanced[-2] = (balanced[-2][0], balanced[-1][1])
+                balanced.pop()
 
-        for a, b in merged:
+        for a, b in balanced:
             d = dict(seg)
             d["start"], d["end"] = a, b
             txt = "".join(para.get(l, "") for l in range(a, min(b, a + 12) + 1))
@@ -587,7 +616,9 @@ def choose_music(chapter, inv, g):
     start, end, span = inv["start"], inv["end"], inv["span"]
     # 模型给的段常跨几十上百行（0.6B 尤甚），先按段内情绪转折拆细再选，
     # 否则「一段一乐」实际上是一百行一乐，既没法用也必然与正文脱节。
-    pool = _emotion_split(chapter, list(inv["bgms"]))
+    # 切点优先用场景转场行：戏换场就是音乐该换的地方，比凑 max_span 准。
+    _scene_cuts = [s["line"] for s in (inv.get("scenes") or []) if s.get("transition")]
+    pool = _emotion_split(chapter, list(inv["bgms"]), scene_lines=_scene_cuts)
 
     if g.get("unlimited"):
         segs = _clamp_segments(pool, start, end)
@@ -633,13 +664,19 @@ def choose_music(chapter, inv, g):
 # 8. 编排成插入计划（与 render_docx.build_plan 同构）
 # ---------------------------------------------------------------------------
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
-                      sfx_profile=None, fam_seen=None, md_sfx=None):
+                      sfx_profile=None, fam_seen=None, judge_verdict=None):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
-    inv = inventory(chapter, bgms, cfg, g, sfx_families=fams, md_sfx=md_sfx)
+    inv = inventory(chapter, bgms, cfg, g, sfx_families=fams)
 
     events, scenes = inv["events"], inv["scenes"]
+    # 判断层（模型）的裁定先落到规则结果上，再做场景搭建/组合/配额——
+    # 否则删掉的行还会被组合吃掉、被配额算进去，等于没删。
+    jst = {}
+    if judge_verdict:
+        events, scenes, _no_music, j1 = judge.apply_verdict(events, scenes, [], judge_verdict)
+        jst.update(j1)
     start, end, span = inv["start"], inv["end"], inv["span"]
 
     builds = choose_scene_builds(scenes, *g["scene_builds"])
@@ -678,6 +715,11 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
                              start, span, g["sfx_lines"][1], profile=sfx_profile)
 
     music, coverage = choose_music(chapter, inv, g)
+    if judge_verdict:
+        _no_ev, _no_sc, music, j2 = judge.apply_verdict({}, [], music, judge_verdict)
+        jst["music_dropped"] = j2.get("music_dropped", 0)
+        jst["music_retuned"] = j2.get("music_retuned", 0)
+        coverage = _covered(music) / span if music else 0.0
 
     # 音乐起若落在场景开头之后 1–2 行，对齐到场景行：保证
     # 「环境音效最先响起 → 音乐起紧跟其后 → 正文」的顺序协议
@@ -781,11 +823,7 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         "rule_bgm": sum(1 for m in music if m.get("source") == "rule"),
         "chapter_lines": span,
         "chapter_start": start, "chapter_end": end,
-        # 音效线索来源：md = 建议文档里模型校验过的线索，其余是出稿时规则补位
-        "sfx_from_md": inv.get("sfx_from_md", 0),
-        "sfx_md_repeat_dropped": inv.get("sfx_md_repeat_dropped", 0),
-        # md 里的名词线索（龙/马/玻璃）没有发声动作被剔除的条数
-        "sfx_md_noun_dropped": inv.get("sfx_md_noun_dropped", 0),
+        "judge": jst,
     }
     # 音效画像的实际效果。注意区分两种口径，不能混：
     #   候选池 = 正文里所有被测出的声（事实，正文有什么就是什么）

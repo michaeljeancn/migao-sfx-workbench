@@ -49,6 +49,7 @@ import sys
 import zipfile
 from xml.sax.saxutils import escape
 
+import judge
 import precision
 import sfx_events
 import tone_layer
@@ -351,7 +352,7 @@ def same_book(md_path, script_path, material=None):
 # 2. 编排：位置协议 + 转场解耦（输出「按绝对行号的插入计划」）
 # ---------------------------------------------------------------------------
 def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
-               sfx_profile=None, md_sfx=None):
+               sfx_profile=None):
     """返回 (before, after, stats)。
 
     before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
@@ -366,10 +367,6 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
                                       sfx_families=tone_layer.sfx_families(sfx_profile))
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
-    # md 里模型校验过的音效线索优先，规则只在 md 没覆盖的行补位（口径与档位路径一致）
-    _text_at = {p["line"]: (p.get("text") or p.get("action_text") or "") for p in paras}
-    events, _md_n, _md_drop, _md_noun = precision.merge_md_events(
-        events, md_sfx, start, end, text_at=_text_at)
     scene_by_line = {s["line"]: s for s in scenes}
 
     music_start, music_end = {}, {}
@@ -1154,9 +1151,6 @@ def main():
     material = datafiles.load(a.material)          # 合并 <名>.local.json 的按书条目
     cfg = config_for(material, a.script, a.md)
     bgms, bgm_src = bgm_for_book(a.md, a.script, material, a.no_bgm)
-    # 音效线索同样吃 md：sfx_tool 那一步（模型校验/补充过）的结果必须进成品，
-    # 否则成品全靠出稿时的规则重新检测，出现「评审 21 条 / 成品 2 条」的落差。
-    md_sfx, sfx_src = sfx_for_book(a.md, a.script, material)
 
     if a.feedback and os.path.exists(a.feedback):
         try:
@@ -1173,7 +1167,7 @@ def main():
         '命中' if cfg else '无',
         (precision.GRADES[gkey]['name'] if gkey else '未指定（v3 原样）'),
         tone_name or '未启用'))
-    print("音效线索 %s" % (sfx_src or "出稿时规则检测（建议文档里没有可用线索）"))
+    print("音效线索 出稿时规则检测（建议文档的音效表只作找声清单，不进成品）")
     if tone_choice:
         mode = "跳过 → auto（按书名匹配）" if tone_choice.get("skip") else "选了具体基调"
         print(f"基调选择 {mode} | 来源 {os.path.basename(tone_choice_path)} "
@@ -1205,17 +1199,29 @@ def main():
     # 同族配乐计数跨章累计：每章从零开始会让每章第一段同族音乐都拿到同一条描述，
     # 全书上千条配乐就会大面积重样（11-14 实测：同一句出现 84 次）。
     fam_seen = {}
+    # 判断层缓存：模型（在「判断」步骤里）对候选点做的取舍。
+    # 出稿只读不调模型，所以仍是秒级；没有缓存就按规则结果出。
+    _pdir = os.path.dirname(os.path.abspath(a.md)) if a.md else ""
+    _patch_dir = a.patch_dir or os.path.join(_pdir, "评审", "反馈补丁")
+    _patches = judge.patches_from_dir(_patch_dir)
+    _jhit = 0
     for ch in targets:
-        ch_md_sfx = md_sfx_for_chapter(md_sfx, ch.get("title"))
+        # tone 传 None：让 judge 自己读项目基调卡，与生成缓存时的口径完全一致。
+        # 传 tone_ctx 会让指纹对不上（它是 (tone_dict, card)，而缓存用 (名字, card)），
+        # 结果就是缓存永远查不到、判断层等于没接（实测第二章音乐没被删）。
+        _jv = judge.cached_verdict(_pdir, ch, None, _patches,
+                                   gkey or "") if _pdir else None
+        if _jv:
+            _jhit += 1
         if gkey:
             b, f, st = precision.build_graded_plan(
                 ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
                 tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
-                md_sfx=ch_md_sfx)
+                judge_verdict=_jv)
         else:
             b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
-                                  sfx_profile=sfx_profile, md_sfx=ch_md_sfx)
+                                  sfx_profile=sfx_profile)
         before.update(b)
         after.update(f)
         if gkey:
@@ -1227,13 +1233,8 @@ def main():
                   f"音乐 {st['music_tracks']} 首（覆盖 {st['music_coverage']:.1%}）/ "
                   f"转场 {st['transitions']} / 正文 {st['source_lines']} 行 "
                   f"| 配额 {'全部达标' if not bad else '未达标：' + '、'.join(bad)}")
-            if st.get("sfx_from_md"):
-                _x = "  音效来源：建议文档 %d 行" % st["sfx_from_md"]
-                if st.get("sfx_md_repeat_dropped"):
-                    _x += "（同词重复 %d 处已合并）" % st["sfx_md_repeat_dropped"]
-                if st.get("sfx_md_noun_dropped"):
-                    _x += "（名词无发声动作 %d 条已剔除）" % st["sfx_md_noun_dropped"]
-                print(_x + "，其余规则补位")
+            if st.get("sfx_source_note"):
+                print("  " + st["sfx_source_note"])
             if sfx_profile:
                 tgt = st.get("sfx_ratio_target") or [0, 0]
                 print(f"  交付稿音效 {st['sfx_special']}/{st['sfx_sounds']} 个为特殊音效"
