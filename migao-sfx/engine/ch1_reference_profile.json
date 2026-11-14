@@ -1,0 +1,5 @@
+{
+  "book": "",
+  "help": "通用空档：章节参考样音口味档按书生成，具体某本书的口味放在同目录 ch1_reference_profile.local.json（不入库）。可用 style_picker / tone_samples 从自己的书生成。",
+  "rules": []
+}

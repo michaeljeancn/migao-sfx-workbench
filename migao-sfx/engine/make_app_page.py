@@ -1,0 +1,3306 @@
+# -*- coding: utf-8 -*-
+"""把评审页包一层桌面应用骨架，生成 评审_应用版.html（不改原文件、不改 JS 逻辑）。
+
+产物带版本指纹 `<meta name="app-build" content="hash · 时间">`：
+- hash = 去掉指纹行后的全文 sha256 前 12 位，任何改动都会变；
+- 状态栏右下角显示同一串，截图即可确认版本；
+- `check_stamp(path)` 可校验任意副本是否被改过 / 是不是旧版。
+"""
+import io, os, re, time, hashlib, json, base64
+import tone_layer
+import migao_project
+from app_version import STAMP_RE as _STAMP_RE
+
+SRC = "评审_主书_第一章.html"
+DST = "评审_应用版.html"
+BRANDING = "branding"
+
+
+def _opts(d):
+    """把基调层选项表转成 [{k,label}]，选项永远跟 tone_layer 同步、不写死。"""
+    return [{"k": k, "label": (v.get("label") if isinstance(v, dict) else str(v))}
+            for k, v in d.items()]
+
+
+TONE_OPTS_JSON = json.dumps({
+    "channels": _opts(tone_layer.CHANNELS),
+    "categories": _opts(tone_layer.CATEGORIES),
+    "moods": _opts(tone_layer.MOODS),
+    "styles": _opts(tone_layer.DIRECTIONS),
+    "sfx": _opts(tone_layer.SFX_OVERRIDES),
+}, ensure_ascii=False)
+
+# 流程步骤的本机命令只从 migao_project.py 取，页面不另写一份，避免两边分叉。
+ENGINE_STEPS_JSON = json.dumps(migao_project.ENGINE_STEPS, ensure_ascii=False)
+
+html = io.open(SRC, encoding="utf-8").read()
+
+CSS = """
+/* ===== 视觉系统：Intercom 语言 × 中文阅读适配 =====
+   取自 _tooling/DESIGN.md：暖白画布 #faf9f6、燕麦描边 #dedbd6、近黑 #111111、
+   Fin Orange #ff5600 单一强调色、4px 按钮 / 8px 卡片、零投影、8 的倍数留白。
+   中文适配（原文是西文营销站，直接照搬会难读）：
+   · 标题字距：-2.4px@80px 的负字距对汉字是「挤字」，改为 -0.01em ~ -0.02em；
+   · 行高：西文 1.5 → 中文正文 1.8、原文 1.95；
+   · 字号：Display 80px 降为 28px（桌面应用不需要海报级标题），正文 16px→13.5/14px 换取信息密度；
+   · 字重：Intercom 标题用 400，汉字 400 会「发虚」，标题统一 600，标签 500；
+   · 强调色只用于焦点环、选中态、刻度轨与警示边，占比 ≤5%。 */
+:root{
+  color-scheme:light;
+  /* 文字四档：ink 标题 / ink-80 正文 / ink-60 次要 / ink-50 辅助 / ink-30 元信息。
+     2026-11-13 整体加深一档：原来 13.5px + #7b7b78 的正文在 2K 屏上「发灰发淡」。 */
+  --ink:#0e0e0d; --ink-80:#2a2a26; --ink-60:#3f3f39; --ink-50:#55554f; --ink-30:#6f6f68;
+  --cream:#faf9f6; --paper:#ffffff; --card:#ffffff; --oat:#dcd8d0; --sand:#c9c4ba;
+  --hover:#f6f3ee; --hair:#efece5; --hair-2:#e7e2d9;
+  --bar:#111111; --bar-dim:#b3afa8; --bar-ink:#d8d3ca; --on-ink:#ffffff;
+  --scrim:rgba(17,17,17,.42);
+  --fin:#ff5600; --fin-soft:#fff3ec;
+  --blue:#2b7fc4; --green:#0f7a35; --red:#b81c1c; --pink:#c81f5c;
+  --p-prov-model-bg:#e8f2fb; --p-prov-model-fg:#12507d;
+  --p-prov-music-bg:#fbe9e9; --p-prov-music-fg:#94181a;
+  --p-prov-rule-bg:#e7f7ec;  --p-prov-rule-fg:#12612d;
+  --p-prov-tone-bg:#fde9f0;  --p-prov-tone-fg:#a4154a;
+  --p-prov-none-bg:#f1eeea;  --p-prov-none-fg:#494943;
+  /* 建议块的四种颜色：音乐 / 音效 / 场景组合 / 转场。浅色下用低饱和底 + 深字，深色反一反 */
+  --mus-bg:#fdeef4; --mus-line:#f3d3e1; --mus-bar:#c81f5c; --mus-fg:#a4154a;
+  --sfx-bg:#eef6ef; --sfx-line:#d5e8d9; --sfx-bar:#0f7a35; --sfx-fg:#12612d;
+  --scn-bg:#f3f5ea; --scn-line:#e0e6cb; --scn-bar:#5f7a1d; --scn-fg:#4a6016;
+  --trn-bg:#edf2f9; --trn-line:#d6e2f2; --trn-bar:#2b7fc4; --trn-fg:#1c5a8c;
+  --ok:#146c33; --warn:#8a5a12; --bad:#a01a1a;
+  --warn-bg:#fff3ec; --warn-line:#f6d5c1; --warn-ink:#8a3a12; --warn-ink-2:#6d2c0b;
+  --shadow-tip:0 12px 32px rgba(17,17,17,.10);
+  --shadow-modal:0 24px 64px rgba(17,17,17,.16);
+  --r-btn:4px; --r-nav:6px; --r-card:8px;
+  --sans:"Source Han Sans SC","Noto Sans SC","Source Han Sans CN","思源黑体",
+         "Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+/* 深色模式：同一套语义变量换值，组件样式一行都不用改 */
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --ink:#f6f4ef; --ink-80:#e8e4dc; --ink-60:#c8c4bc; --ink-50:#aaa69e; --ink-30:#8f8b83;
+  --cream:#131312; --paper:#1b1b19; --card:#212120; --oat:#2f2f2c; --sand:#403f3b;
+  --hover:#252522; --hair:#282825; --hair-2:#33332e;
+  --bar:#0a0a09; --bar-dim:#a8a49d; --bar-ink:#d3cfc7; --on-ink:#131312;
+  --scrim:rgba(0,0,0,.62);
+  --fin:#ff6a1a; --fin-soft:#2b1a0f;
+  --blue:#6fb3ea; --green:#4ec97a; --red:#ff7b7b; --pink:#ff79a9;
+  --p-prov-model-bg:#12283a; --p-prov-model-fg:#a5d0f2;
+  --p-prov-music-bg:#331717; --p-prov-music-fg:#f2a2a2;
+  --p-prov-rule-bg:#132b1b;  --p-prov-rule-fg:#8fdcab;
+  --p-prov-tone-bg:#331724;  --p-prov-tone-fg:#f5a5c4;
+  --p-prov-none-bg:#272725;  --p-prov-none-fg:#cfcbc3;
+  --mus-bg:#2a151d; --mus-line:#43222f; --mus-bar:#ff79a9; --mus-fg:#ffb3cd;
+  --sfx-bg:#152417; --sfx-line:#21382a; --sfx-bar:#4ec97a; --sfx-fg:#9fe0b4;
+  --scn-bg:#1e2314; --scn-line:#2f3822; --scn-bar:#a8c46a; --scn-fg:#d3e2a8;
+  --trn-bg:#141f2b; --trn-line:#22303f; --trn-bar:#6fb3ea; --trn-fg:#b6d8f6;
+  --ok:#7ee08a; --warn:#f0b95c; --bad:#ff8a8a;
+  --warn-bg:#2b1a0f; --warn-line:#4a2c17; --warn-ink:#f0b071; --warn-ink-2:#ffc898;
+  --shadow-tip:0 12px 32px rgba(0,0,0,.55);
+  --shadow-modal:0 24px 64px rgba(0,0,0,.6);
+}
+html,body{height:100%;overflow:hidden}
+body{margin:0;background:var(--cream);color:var(--ink-80);font-size:15px;line-height:1.8;
+  font-family:var(--sans)}
+:focus-visible{outline:2px solid rgba(255,86,0,.5);outline-offset:2px}
+::selection{background:var(--fin-soft);color:var(--ink)}
+/* 原生滚动条也收成暖灰，不用系统亮蓝 */
+*{scrollbar-color:var(--sand) transparent;scrollbar-width:thin}
+button{font-family:inherit;cursor:pointer}
+
+/* ===== 骨架：顶栏（近黑）+ 侧栏（纸白）+ 内容（暖白）+ 状态栏 ===== */
+.app{display:flex;flex-direction:column;height:100vh;background:var(--cream)}
+.topbar{flex:0 0 56px;height:56px;display:flex;align-items:center;gap:18px;padding:0 22px;
+  background:var(--bar);color:#fff}
+.brand{display:flex;align-items:center;gap:9px;line-height:1.15;white-space:nowrap}
+.brand .dot{width:7px;height:7px;border-radius:50%;background:var(--fin);flex:0 0 7px}
+.brand b{font-size:15px;font-weight:600;letter-spacing:-.01em;display:block}
+.brand small{display:block;font-family:var(--mono);font-size:12.5px;letter-spacing:.05em;
+  color:var(--bar-dim);margin-top:2px}
+.sep{width:1px;height:20px;background:rgba(255,255,255,.14);flex:0 0 1px}
+.docname{flex:1;min-width:0;font-size:14px;color:var(--bar-ink);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.proj-chip{flex:0 0 auto;font-size:13px;color:#dad5cc;border:1px solid rgba(255,255,255,.26);
+  border-radius:var(--r-btn);padding:4px 10px;max-width:260px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.proj-chip.on{color:#fff;border-color:rgba(255,255,255,.32)}
+.proj-chip.on::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:var(--fin);margin-right:7px;vertical-align:1px}
+.tb-actions{display:flex;gap:8px;flex:0 0 auto}
+
+/* ===== 按钮：4px 直角、无投影，主按钮hover反白（Intercom 的招牌交互） ===== */
+.btn{border:1px solid transparent;border-radius:var(--r-btn);padding:8px 15px;font-size:14px;
+  font-weight:500;white-space:nowrap;transition:background .15s ease,color .15s ease,
+  border-color .15s ease,transform .12s ease}
+.btn:active{transform:scale(.97)}
+.btn-primary{background:var(--ink);color:var(--on-ink)}
+.btn-primary:hover{background:var(--paper);color:var(--ink);border-color:var(--ink)}
+.btn-cta{background:var(--paper);color:var(--ink);border-color:var(--paper)}
+.btn-cta:hover{background:var(--cream)}
+.btn-ghost{background:transparent;color:#fff;border-color:rgba(255,255,255,.26)}
+.btn-ghost:hover{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.48)}
+.btn-outline{background:var(--paper);color:var(--ink);border-color:var(--oat)}
+.btn-outline:hover{border-color:var(--ink)}
+
+/* ===== 侧栏 ===== */
+.appbody{flex:1;display:flex;min-height:0}
+.sidebar{width:226px;flex:0 0 226px;background:var(--paper);border-right:1px solid var(--oat);
+  padding:20px 12px 14px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+.nav-label{font-family:var(--mono);font-size:12.5px;letter-spacing:.08em;color:var(--ink-50);
+  padding:0 10px 10px}
+.nav{display:flex;align-items:center;gap:9px;padding:10px 12px;border:0;border-radius:var(--r-nav);
+  background:transparent;color:var(--ink-80);font-size:15px;text-align:left;width:100%;
+  transition:background .15s ease,color .15s ease}
+.nav:hover{background:var(--hover)}
+.nav.active{background:var(--ink);color:var(--on-ink)}
+.nav .n{margin-left:auto;font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+.nav.active .n{color:rgba(255,255,255,.55)}
+.nav.gen-locked{opacity:.38;pointer-events:none}
+.side-note{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--oat);
+  font-size:13px;line-height:1.8;color:var(--ink-60)}
+/* 底部一行：左＝米糕声音坊标记（点开关于），右＝深浅色开关 */
+.side-foot{margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.studio-btn{border:0;background:transparent;padding:3px;border-radius:var(--r-nav);
+  display:flex;align-items:center;justify-content:center;transition:background .15s ease}
+.studio-btn img{height:30px;width:auto;display:block}
+.studio-btn:hover{background:var(--hover)}
+.studio-btn:active{transform:scale(.96)}
+.lg-d{display:none!important}
+html[data-theme="dark"] .lg-l{display:none!important}
+html[data-theme="dark"] img.lg-d{display:block!important}
+.theme-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--oat);
+  background:var(--paper);color:var(--ink-60);border-radius:var(--r-btn);padding:6px 10px;
+  font-size:13px;white-space:nowrap;transition:border-color .15s,color .15s}
+.theme-btn:hover{border-color:var(--ink);color:var(--ink)}
+.theme-btn .ti{display:inline-flex;width:14px;height:14px;align-items:center;justify-content:center}
+.theme-btn .ti svg{display:block}
+/* 深色下「选中」不反白：--ink 在深色里是近白，整块白底会把眼睛钉住。
+   改成一层淡淡的提亮，跟主按钮（--ink 实心 + 深字）分工不同。 */
+/* 顶栏是全站唯一恒定的深底（--bar），所以主按钮要恒亮：浅色主题用纸白，深色主题用米白，
+   否则深色模式下 --paper 变深，按钮会糊进黑条里。 */
+html[data-theme="dark"] .btn-cta{background:#f2efe9;border-color:#f2efe9;color:#111}
+html[data-theme="dark"] .btn-cta:hover{background:#ffffff}
+html[data-theme="dark"] .nav.active{background:rgba(255,255,255,.12);color:var(--ink)}
+html[data-theme="dark"] .nav.active .n{color:rgba(255,255,255,.5)}
+html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
+  border-color:rgba(255,255,255,.18);color:var(--ink)}
+
+/* ===== 内容区 ===== */
+.content{flex:1;overflow:auto;background:var(--cream);padding:0 0 40px;position:relative}
+.pane{display:none}
+.pane.active{display:block}
+/* 三个表单/文档类面板统一左右留白，子块共用 712px 内容宽（760 − 48） */
+#pane-files,#pane-tone,#pane-manual{padding:0 24px}
+.content.pr-review{overflow:hidden;padding:0}
+
+/* 本次统计：一行摘要，下滚收起 / 上滚出现 */
+.statsbar{flex:0 0 auto;height:50px;display:flex;align-items:center;gap:26px;overflow:hidden;
+  padding:0 24px;background:var(--paper);border-bottom:1px solid var(--oat);
+  transition:height .18s ease,opacity .18s ease}
+.statsbar.hide{height:0;opacity:0;border-bottom-color:transparent}
+.statsbar .sb-t{font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;color:var(--ink-60)}
+.statsbar .sb-i{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
+.statsbar .sb-i b{font-size:16.5px;font-weight:600;color:var(--ink);letter-spacing:-.01em;
+  font-variant-numeric:tabular-nums}
+.statsbar .sb-i span{font-size:13.5px;color:var(--ink-60)}
+
+/* ===== 启动页：短标题 + 一段正文 + 两个按钮 + 最近打开列表 ===== */
+.welcome{max-width:800px;margin:0 auto;padding:84px 28px 80px}
+.welcome .eyebrow{font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;
+  color:var(--ink-60);margin-bottom:18px}
+.welcome h2{font-size:34px;line-height:1.35;font-weight:600;color:var(--ink);
+  letter-spacing:-.02em;margin:0 0 16px}
+.welcome p{font-size:16px;line-height:1.9;color:var(--ink-60);margin:0 0 32px;
+  max-width:34em}
+.welcome .wbtns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:44px}
+.welcome .wbtns .btn{padding:11px 22px;font-size:15px}
+.recent-box{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
+  overflow:hidden}
+.recent-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  padding:16px 20px;border-bottom:1px solid var(--oat)}
+.recent-head b{font-size:14.5px;font-weight:600;color:var(--ink)}
+.recent-head span{font-family:var(--mono);font-size:13px;letter-spacing:.03em;color:var(--ink-60)}
+.recent-rows{max-height:372px;overflow:auto}
+.recent-row{display:flex;align-items:center;gap:16px;padding:14px 20px;cursor:pointer;
+  border-bottom:1px solid var(--hair);transition:background .12s ease}
+.recent-row:last-child{border-bottom:0}
+.recent-row:hover{background:var(--hover)}
+.recent-row.missing{opacity:.55}
+.rr-ic{flex:0 0 30px;width:30px;height:30px;border-radius:var(--r-btn);
+  border:1px solid var(--oat);background:var(--cream);color:var(--ink-60);
+  display:flex;align-items:center;justify-content:center;font-size:13px}
+.rr-main{flex:1;min-width:0}
+.rr-name{font-size:15.5px;font-weight:600;color:var(--ink);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.rr-name .rr-book{font-weight:400;color:var(--ink-60);font-size:14px;margin-left:8px}
+.rr-path{font-family:var(--mono);font-size:13px;color:var(--ink-60);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.rr-date{flex:0 0 auto;font-family:var(--mono);font-size:13.5px;color:var(--ink-60);
+  font-variant-numeric:tabular-nums}
+.rr-x{flex:0 0 auto;width:26px;height:26px;border:0;background:transparent;
+  color:var(--ink-50);border-radius:var(--r-btn);font-size:18px;line-height:1}
+.rr-x:hover{background:var(--fin-soft);color:var(--fin)}
+.rr-empty{padding:22px 20px;color:var(--ink-60);font-size:14px;line-height:1.9}
+
+/* ===== 逐条评审：样章原文直接排版，建议做成彩色块（点色块＝打开这一条） =====
+   用户 2026-11-13：两列太复杂。左列本来就是「看稿」，右列每条控件都一样，
+   只有文字与类型不同 —— 所以合成一份稿子：正文照排，建议按行插在正文上，
+   整块可点，点开才弹出那一条的处置面板。 */
+#pane-review.active{display:flex;flex-direction:column;height:100%;min-height:0}
+.ms-area{flex:1;min-height:0;position:relative;display:flex}
+.ms-wrap{flex:1;min-height:0;overflow:auto;background:var(--cream);padding:0 34px 90px;
+  scrollbar-width:none}
+.ms-wrap::-webkit-scrollbar{width:0;height:0}  /* 右侧已有刻度轨，不再叠一条系统滚动条 */
+.ms-doc{max-width:880px;margin:0 auto;padding:26px 30px 0}
+.ms-head{border-bottom:1px solid var(--oat);padding:0 0 18px;margin-bottom:16px}
+.ms-h1{font-size:22px;font-weight:600;color:var(--ink);letter-spacing:-.01em;line-height:1.5}
+.ms-h2{margin-top:7px;font-size:13.5px;color:var(--ink-60)}
+.ms-h2 b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.ms-h3{margin-top:10px;font-size:13.5px;color:var(--ink-60);line-height:1.85}
+.ms-ch{margin:22px 0 6px;padding:6px 0 8px 14px;border-left:4px solid var(--ink);
+  font-size:18px;font-weight:700;color:var(--ink)}
+.ms-l{display:flex;align-items:flex-start}
+.ms-num{flex:0 0 52px;text-align:right;padding:12px 12px 0 0;font-family:var(--mono);
+  font-size:12.5px;color:var(--ink-30);user-select:none}
+.ms-body{flex:1;min-width:0;padding-bottom:2px}
+.ms-t{margin:6px 0;font-size:16.5px;line-height:2.05;color:var(--ink);
+  white-space:pre-wrap;word-break:break-word}
+/* 源稿配色 1:1 还原：底纹色+字色都来自 docx 的 run，色值不改。
+   深浅主题只调排版（深色下给色块多留一点内边距），不反色、不换成软件配色。 */
+.ms-t .ms-run{padding:1px 2px;border-radius:2px;
+  -webkit-box-decoration-break:clone;box-decoration-break:clone}
+html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
+.msb{display:block;width:100%;text-align:left;font-family:inherit;cursor:pointer;
+  border:1px solid var(--k-line);border-left:3px solid var(--k-bar);
+  background:var(--k-bg);border-radius:6px;padding:9px 13px;margin:7px 0;
+  transition:border-color .12s ease,box-shadow .12s ease}
+.msb:hover{border-color:var(--k-bar)}
+.msb:focus-visible{outline:2px solid var(--fin);outline-offset:1px}
+.msb-h{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:12.5px;
+  letter-spacing:.03em;color:var(--k-fg);margin-bottom:5px}
+.msb-k{font-weight:600}
+.msb-q{background:var(--paper);border:1px solid var(--k-line);border-radius:3px;
+  padding:1px 7px;color:var(--k-fg)}
+.msb-d{margin-left:auto;width:8px;height:8px;border-radius:50%;background:transparent;
+  border:1px solid var(--k-line)}
+.msb.done .msb-d{background:var(--ok);border-color:var(--ok)}
+.msb-t{display:block;font-size:15px;line-height:1.95;color:var(--ink)}
+.k-mus{--k-bg:var(--mus-bg);--k-line:var(--mus-line);--k-bar:var(--mus-bar);--k-fg:var(--mus-fg)}
+.k-sfx{--k-bg:var(--sfx-bg);--k-line:var(--sfx-line);--k-bar:var(--sfx-bar);--k-fg:var(--sfx-fg)}
+.k-scn{--k-bg:var(--scn-bg);--k-line:var(--scn-line);--k-bar:var(--scn-bar);--k-fg:var(--scn-fg)}
+.k-trn{--k-bg:var(--trn-bg);--k-line:var(--trn-line);--k-bar:var(--trn-bar);--k-fg:var(--trn-fg)}
+/* 源评审页的卡片容器：不显示了，但必须留在 DOM 里——处置、问题类型、备注、新增都在里面 */
+.review-cards{display:none!important}
+
+/* 评审卡片：白底 + 燕麦描边 + 8px 圆角 + 无投影，来源只用左侧 3px 色条区分 */
+.para{margin:16px 24px;padding:18px 20px;background:var(--paper);border:1px solid var(--oat);
+  border-left:3px solid var(--sand);border-radius:var(--r-card);box-shadow:none;max-width:940px}
+.lineno{font-family:var(--mono);font-size:12.5px;letter-spacing:.04em;color:var(--ink-60);
+  margin-bottom:8px}
+.ptext{font-size:16px;line-height:1.95;color:var(--ink);margin-bottom:14px;white-space:pre-wrap}
+.card{border:1px solid var(--oat);border-left:3px solid var(--sand);border-radius:6px;
+  background:var(--card);padding:13px 15px;margin:10px 0;color:var(--ink-80)}
+.card.prov-model{border-left-color:var(--blue)}
+.card.prov-rule-music{border-left-color:var(--red)}
+.card.prov-rule{border-left-color:var(--green)}
+.card.prov-tone{border-left-color:var(--pink)}
+.card.prov-unknown{border-left-color:var(--sand)}
+.ctext{background:var(--hover);border:1px solid var(--hair-2);border-radius:6px;font-size:15.5px;
+  font-weight:500;line-height:1.9;color:var(--ink);padding:11px 13px;margin:5px 0 13px;
+  white-space:pre-wrap}
+.card-head{display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:9px;
+  flex-wrap:wrap;color:var(--ink-60)}
+.card-head .k{font-weight:600;color:var(--ink);font-size:14px}
+.card-head .p{border-radius:3px;padding:3px 9px;font-size:12.5px;font-weight:500;
+  color:var(--ink-60);background:var(--cream)}
+.card-head .p.prov-model{background:var(--p-prov-model-bg);color:var(--p-prov-model-fg)}
+.card-head .p.prov-rule-music{background:var(--p-prov-music-bg);color:var(--p-prov-music-fg)}
+.card-head .p.prov-rule{background:var(--p-prov-rule-bg);color:var(--p-prov-rule-fg)}
+.card-head .p.prov-tone{background:var(--p-prov-tone-bg);color:var(--p-prov-tone-fg)}
+.card-head .p.prov-unknown{background:var(--p-prov-none-bg);color:var(--p-prov-none-fg)}
+.card-head .b{background:var(--paper);border:1px solid var(--oat);padding:3px 9px;
+  border-radius:3px;font-size:12.5px;color:var(--ink-60)}
+.acts{display:flex;flex-wrap:wrap;gap:4px 4px;align-items:center;font-size:14px;
+  margin-bottom:9px}
+.acts-label{font-weight:600;color:var(--ink);margin-right:0}
+.acts label{display:inline-flex;align-items:center;gap:5px;padding:5px 4px;
+  border-radius:var(--r-nav);color:var(--ink-80);font-weight:400;cursor:pointer}
+.acts label:hover{background:var(--cream)}
+.acts input[type=radio]{accent-color:var(--fin);width:14px;height:14px;margin:0}
+.acts select{font-family:inherit;font-size:14px;padding:5px 9px;border:1px solid var(--oat);
+  border-radius:var(--r-btn);background:var(--paper);color:var(--ink)}
+.prop{display:inline-flex;gap:6px;align-items:center;background:var(--paper);padding:5px 11px;
+  border-radius:var(--r-btn);border:1px solid var(--oat);color:var(--ink);font-weight:500;
+  font-size:14px;cursor:pointer}
+.prop:hover{border-color:var(--fin);color:var(--fin)}
+.matlink,.matlink2{color:var(--ink);font-weight:500;text-decoration:underline;
+  text-decoration-color:var(--sand);text-underline-offset:3px;cursor:pointer}
+.matlink2{font-size:14px}
+.matlink:hover,.matlink2:hover{color:var(--fin);text-decoration-color:var(--fin)}
+.addbtn{background:var(--ink);color:var(--on-ink);border:0;padding:7px 13px;
+  border-radius:var(--r-btn);font-size:14px;margin:4px 0}
+.addform,.subpanel{background:var(--cream);border:1px dashed var(--oat);border-radius:6px;
+  padding:11px 13px;font-size:13.5px;line-height:1.9;color:var(--ink-80);margin:6px 0}
+.addform{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.subpanel{display:block}
+.addform select,.subpanel select{font-size:13.5px;padding:5px 9px;color:var(--ink)}
+.addinput{font-size:13.5px;padding:6px 9px;border:1px solid var(--oat);border-radius:var(--r-btn);
+  min-width:220px;background:var(--paper);color:var(--ink);font-family:inherit}
+.addcard{border-left-color:var(--ink-30);border-left-style:dashed}
+.addcard .k{color:var(--ink)}
+.subpanel label{color:var(--ink-80);font-weight:500;cursor:pointer;margin-right:12px}
+.hint-inline{display:block;color:var(--ink-60);font-size:13px;margin-top:6px;line-height:1.8}
+.delhint{background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn-ink);
+  padding:9px 11px;border-radius:6px;line-height:1.9;font-size:13.5px}
+.delhint b{color:var(--warn-ink-2)}
+.note-label{font-size:13px;color:var(--ink-60);margin-bottom:6px;line-height:1.8}
+.note-block textarea{width:100%;min-height:60px;box-sizing:border-box;font-size:13.5px;
+  padding:8px 10px;border:1px solid var(--oat);border-radius:var(--r-btn);resize:vertical;
+  background:var(--paper);color:var(--ink);font-family:inherit;line-height:1.75}
+
+/* ===== 每行「+」：任意行都能手工新建一条建议（含音乐、含原本没有建议的行） ===== */
+.ms-l{position:relative}
+.ms-add{position:absolute;left:-27px;top:9px;width:22px;height:22px;padding:0;
+  border:1px solid var(--oat);border-radius:50%;background:var(--paper);color:var(--ink-60);
+  font-size:16px;line-height:19px;text-align:center;cursor:pointer;z-index:2;
+  opacity:.55;transition:opacity .12s,border-color .12s,background .12s}
+.ms-l:hover .ms-add,.ms-add:focus-visible{opacity:1;border-color:var(--fin);color:var(--fin)}
+.ms-add:hover{background:var(--fin-soft)}
+.msb-add{cursor:pointer}
+.msb-rm{margin-left:auto;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-btn);
+  background:transparent;color:var(--ink-60);font-size:17px;line-height:20px;cursor:pointer}
+.msb-rm:hover{background:var(--fin-soft);color:var(--fin)}
+
+/* ===== 右侧刻度轨：WorkBuddy 式缩略滚动条（每条建议一个刻度） ===== */
+.ms-rail{position:absolute;right:0;top:0;bottom:0;width:30px;z-index:6;cursor:pointer}
+.ms-rail .tick{position:absolute;right:10px;width:10px;height:2px;border-radius:1px;
+  background:var(--sand);transition:width .12s,right .12s,background .12s}
+.ms-rail .tick.k-mus{background:var(--mus-bar);opacity:.5}
+.ms-rail .tick.k-sfx{background:var(--sfx-bar);opacity:.5}
+.ms-rail .tick.k-scn{background:var(--scn-bar);opacity:.5}
+.ms-rail .tick.k-trn{background:var(--trn-bar);opacity:.5}
+.ms-rail .tick.has{width:16px;right:7px;height:3px;opacity:.9}
+.ms-rail .tick:hover{width:18px;right:5px;background:var(--fin);opacity:1}
+.ms-rail .tick.on{width:16px;right:6px;opacity:1}
+.ms-rail .view{position:absolute;right:2px;width:3px;min-height:10px;border-radius:2px;
+  background:var(--fin);opacity:.75;pointer-events:none}
+.ms-rail .tip{position:absolute;right:34px;display:none;width:290px;z-index:30;
+  background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
+  padding:11px 13px;box-shadow:var(--shadow-tip);pointer-events:none}
+.ms-rail .tip.on{display:block}
+.ms-rail .tip b{display:block;font-family:var(--mono);font-size:12.5px;letter-spacing:.04em;
+  color:var(--ink-60);margin-bottom:5px;font-weight:500}
+.ms-rail .tip span{display:block;font-size:13.5px;color:var(--ink-80);line-height:1.8;
+  max-height:5.4em;overflow:hidden}
+
+/* ===== 手工新增弹窗 ===== */
+.modal .new-card{width:600px;max-width:calc(100vw - 56px);text-align:left;padding:0;
+  display:flex;flex-direction:column;overflow:hidden}
+.nm-body{padding:18px 20px 6px;overflow:auto}
+.nm-row{margin-bottom:14px}
+.nm-row label{display:block;font-size:13.5px;font-weight:600;color:var(--ink);margin-bottom:6px}
+.nm-row select,.nm-row textarea{width:100%;box-sizing:border-box;font-family:inherit;
+  font-size:14.5px;color:var(--ink);background:var(--paper);border:1px solid var(--oat);
+  border-radius:var(--r-btn);padding:8px 10px}
+.nm-row textarea{min-height:82px;resize:vertical;line-height:1.8}
+.nm-hint{font-size:13px;color:var(--ink-60);line-height:1.85;background:var(--cream);
+  border:1px solid var(--hair-2);border-radius:var(--r-card);padding:10px 12px}
+.nm-err{margin-top:10px;font-size:13.5px;color:var(--bad)}
+
+/* ===== 评审弹窗：一条建议一个面板（卡片本体从隐藏容器搬进来） ===== */
+.modal .rv-card{width:860px;max-width:calc(100vw - 64px);max-height:calc(100vh - 72px);text-align:left;
+  padding:0;display:flex;flex-direction:column;overflow:hidden}
+.rv-head{display:flex;align-items:center;gap:12px;padding:14px 20px;
+  border-bottom:1px solid var(--oat)}
+.rv-line{font-size:14.5px;font-weight:600;color:var(--ink)}
+.rv-nav{margin-left:auto;display:flex;align-items:center;gap:8px}
+.rv-nav button{border:1px solid var(--oat);background:var(--paper);color:var(--ink-80);
+  border-radius:var(--r-btn);padding:5px 11px;font-size:13.5px}
+.rv-nav button:hover{border-color:var(--ink);color:var(--ink)}
+.rv-pos{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);min-width:54px;
+  text-align:center;font-variant-numeric:tabular-nums}
+.rv-x{border:0;background:transparent;color:var(--ink-50);font-size:22px;line-height:1;
+  padding:0 4px;border-radius:var(--r-btn)}
+.rv-x:hover{color:var(--fin)}
+.rv-body{flex:1;min-height:0;overflow:auto;padding:16px 20px 4px}
+.rv-body .card{margin:0}
+.rv-foot{display:flex;gap:10px;justify-content:flex-end;padding:12px 20px 16px;
+  border-top:1px solid var(--oat);background:var(--paper)}
+.rv-foot button{border:1px solid var(--oat);background:var(--paper);color:var(--ink);
+  border-radius:var(--r-btn);padding:8px 15px;font-size:14px}
+.rv-foot button:hover{border-color:var(--ink)}
+.rv-foot button.rv-ok{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+
+/* ===== 「下一步」弹窗：每一步做完都得把人送到下一步，不能停在「已保存」 ===== */
+.modal .next-card{width:760px;max-width:calc(100vw - 56px);max-height:88vh;overflow:auto;
+  text-align:left;padding:26px 28px 22px}
+.next-t{font-size:20px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+.next-d{font-size:14px;color:var(--ink-60);line-height:1.9;margin-top:8px}
+.next-sum{margin-top:16px;font-size:13.5px;color:var(--ink-80);line-height:1.95;
+  background:var(--cream);border:1px solid var(--oat);border-radius:var(--r-card);padding:12px 14px}
+.next-sum b{color:var(--ink)}
+.next-sum .ns-f{font-family:var(--mono);font-size:12.5px;color:var(--ink-60);word-break:break-all}
+.next-label{margin-top:16px;font-size:13px;color:var(--ink-60)}
+.next-card .cmd-box{user-select:all;line-height:1.85}
+.next-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.next-wait{margin-top:12px;font-size:13px;color:var(--ink-50);line-height:1.8;min-height:18px}
+/* ===== 生成进度（保存基调 / 确认修改完毕 之后自动跑）===== */
+.modal .job-card{width:720px;max-width:calc(100vw - 56px);max-height:88vh;overflow:auto;
+  padding:22px 24px 18px;text-align:left}
+.job-t{font-size:20px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+.job-d{font-size:14px;color:var(--ink-60);line-height:1.9;margin-top:8px}
+.job-sum{margin-top:12px;font-size:13.5px;color:var(--ink-80);line-height:1.9}
+.job-bar{margin-top:16px;height:6px;border-radius:3px;background:var(--oat);overflow:hidden}
+.job-bar i{display:block;height:100%;width:2%;border-radius:3px;background:var(--fin);
+  transition:width .35s ease}
+.job-line{display:flex;justify-content:space-between;gap:12px;margin-top:9px;
+  font-size:13px;color:var(--ink-60)}
+.job-line #jobPct{font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+.job-log{margin-top:12px;max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-all;
+  font-family:var(--mono);font-size:12.5px;line-height:1.7;color:var(--ink-60);
+  background:var(--cream);border:1px solid var(--oat);border-radius:8px;padding:10px 12px}
+.job-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.job-wait{margin-top:12px;font-size:13px;color:var(--ink-50);line-height:1.8;
+  word-break:break-all;min-height:18px}
+/* ===== 报告问题（帮助 → 报告问题 / F2）===== */
+.modal .fb-card{width:840px;max-width:calc(100vw - 56px);max-height:88vh;overflow:auto;
+  padding:22px 24px 18px;text-align:left}
+.fb-t{font-size:20px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+.fb-d{font-size:13.5px;color:var(--ink-60);line-height:1.9;margin-top:8px}
+.fb-d b{color:var(--ink);font-weight:500}
+.fb-err{margin-top:14px;background:var(--cream);border:1px solid var(--oat);
+  border-left:3px solid var(--warn);border-radius:8px;padding:11px 14px}
+.fb-err-h{font-size:13px;color:var(--ink-80);font-weight:500;line-height:1.7}
+.fb-err-h b{color:var(--ink);font-weight:600}
+.fb-err-b{margin-top:7px;font-family:var(--mono);font-size:12.5px;line-height:1.75;
+  color:var(--ink-80);max-height:104px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.fb-err-b .fb-e{display:block;padding:2px 0}
+.fb-env{margin-top:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px 20px;font-size:13px;color:var(--ink-80);background:var(--cream);
+  border:1px solid var(--oat);border-radius:8px;padding:12px 14px}
+.fb-env .fb-k{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);
+  letter-spacing:.04em;margin-right:6px}
+#fbText{margin-top:14px;width:100%;height:286px;resize:vertical;box-sizing:border-box;
+  font-family:var(--mono);font-size:12.5px;line-height:1.75;color:var(--ink);
+  background:var(--paper);border:1px solid var(--oat);border-radius:8px;padding:12px 14px}
+#fbText:focus{outline:none;border-color:var(--ink)}
+.fb-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center}
+.fb-hint{margin-top:10px;font-size:13px;color:var(--ink-50);line-height:1.8;min-height:18px}
+.review-empty{max-width:460px;margin:130px auto;text-align:center;color:var(--ink-50);
+  font-size:14.5px;line-height:1.95;padding:0 24px}
+.review-empty b{display:block;font-size:22px;font-weight:600;color:var(--ink);
+  letter-spacing:-.01em;margin-bottom:10px}
+.review-empty .re-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:18px 0 10px}
+.review-empty .re-hint{font-size:13px;color:var(--ink-50);line-height:1.85}
+.review-empty .re-hint code{font-family:var(--mono);font-size:12.5px;background:var(--cream);
+  border:1px solid var(--oat);border-radius:3px;padding:1px 5px}
+.review-note{font-size:13.5px;color:var(--warn-ink);background:var(--warn-bg);
+  border-bottom:1px solid var(--warn-line);padding:11px 24px;line-height:1.85}
+
+/* ===== 项目文件 ===== */
+.pane-head{max-width:712px;margin:42px auto 10px;padding:0;font-size:14px;
+  color:var(--ink-60);line-height:1.9}
+.pane-head.em{color:var(--warn-ink);border-left:2px solid var(--warn-line);padding-left:12px}
+.file-list{list-style:none;max-width:712px;margin:16px auto;padding:0}
+.file-item{display:flex;align-items:center;gap:14px;padding:16px 18px;border:1px solid var(--oat);
+  border-radius:var(--r-card);background:var(--paper);margin-bottom:10px}
+.file-item.primary{border-color:var(--ink)}
+.file-ord{flex:0 0 18px;text-align:right;font-family:var(--mono);font-size:12.5px;
+  color:var(--ink-50);user-select:none}
+.file-empty{list-style:none;padding:22px;color:var(--ink-60);font-size:14px;line-height:1.9;
+  border:1px dashed var(--oat);border-radius:var(--r-card);background:var(--paper)}
+.file-main{flex:1;min-width:0}
+.file-name{font-weight:600;color:var(--ink);font-size:15.5px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.file-meta{font-family:var(--mono);font-size:13px;color:var(--ink-60);margin-top:4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-meta + .file-meta{color:var(--ink-50)}
+.file-badge{font-size:12.5px;padding:3px 9px;border-radius:3px;border:1px solid var(--oat);
+  background:var(--cream);color:var(--ink-60);white-space:nowrap}
+.file-badge.gen{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.file-act{display:flex;gap:6px;flex:0 0 auto}
+.mini{border:1px solid var(--oat);background:var(--paper);color:var(--ink-80);
+  border-radius:var(--r-btn);padding:6px 10px;font-size:13.5px;transition:border-color .15s}
+.mini:hover{border-color:var(--ink);color:var(--ink)}
+.mini.danger{color:var(--bad);border-color:var(--warn-line)}
+.mini.danger:hover{border-color:var(--red);background:var(--warn-bg)}
+.mini:disabled{opacity:.35}
+.mini.primary{border-color:var(--ink);color:var(--ink);font-weight:500}
+.mini.primary:hover{background:var(--ink);color:var(--on-ink)}
+.add-file{display:block;max-width:712px;margin:6px auto 28px;padding:0}
+.add-file button{width:100%;padding:16px;border:1px dashed var(--sand);background:var(--paper);
+  color:var(--ink-60);border-radius:var(--r-card);font-size:14px;transition:border-color .15s,
+  color .15s}
+.add-file button:hover{border-color:var(--ink);color:var(--ink)}
+
+/* ===== 风格基调编辑 ===== */
+.tone-note{max-width:712px;margin:0 auto 22px;padding:18px 20px;background:var(--paper);
+  border:1px solid var(--oat);border-radius:var(--r-card);font-size:13.5px;color:var(--ink-60);
+  line-height:1.95}
+.tone-note b{color:var(--ink)}
+.tone-note code{font-family:var(--mono);font-size:12.5px;background:var(--cream);
+  border:1px solid var(--oat);border-radius:3px;padding:1px 5px}
+.tone-grid{max-width:712px;margin:0 auto;padding:0;display:grid;
+  grid-template-columns:1fr 1fr;gap:18px 20px}
+.tone-grid label{display:block;font-size:13.5px;color:var(--ink-80);font-weight:500}
+.tone-grid .full{grid-column:1 / -1}
+.tone-grid select,.tone-grid input{width:100%;margin-top:6px;padding:9px 11px;font-size:14px;
+  border:1px solid var(--oat);border-radius:var(--r-btn);background:var(--paper);
+  color:var(--ink);font-family:inherit}
+.tone-grid textarea{font-family:inherit}
+.tone-btns{max-width:712px;margin:26px auto 0;padding:0;display:flex;gap:10px;flex-wrap:wrap}
+.tone-btns button{flex:0 0 auto;padding:9px 16px;border-radius:var(--r-btn);
+  border:1px solid var(--oat);background:var(--paper);color:var(--ink);font-size:14px}
+.tone-btns button:hover{border-color:var(--ink)}
+.tone-btns button.primary{background:var(--ink);border-color:var(--ink);color:var(--on-ink);
+  font-weight:500}
+.tone-btns button.ghost{border-color:transparent;color:var(--ink-50)}
+.tone-btns button.ghost:hover{color:var(--ink)}
+.tone-stat{max-width:712px;margin:16px auto 0;padding:0;font-size:13.5px;color:var(--ink-60);
+  min-height:18px;line-height:1.8}
+.tone-stat.ok{color:var(--ok)}
+.tone-stat.err{color:var(--bad)}
+
+/* ===== 使用手册 ===== */
+.manual{max-width:712px;margin:44px auto;padding:0;font-size:15px;line-height:1.95;
+  color:var(--ink-80)}
+.manual h3{color:var(--ink);font-size:19px;font-weight:600;letter-spacing:-.01em;
+  margin:44px 0 14px}
+.manual h3:first-child{margin-top:0}
+.manual ol,.manual ul{padding-left:22px;margin:10px 0}
+.manual code{background:var(--cream);border:1px solid var(--oat);border-radius:3px;
+  padding:1px 5px;font-family:var(--mono);font-size:12.5px}
+.manual .step{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
+  padding:18px 20px;margin-bottom:12px;font-size:14px;color:var(--ink-80);line-height:1.95}
+.manual .step b{color:var(--ink)}
+.flow-card{background:var(--paper);border:1px solid var(--oat);border-left:3px solid var(--sand);
+  border-radius:var(--r-card);padding:15px 17px;margin-bottom:10px}
+.flow-card.done{border-left-color:var(--green)}
+.flow-card.here{border-left-color:var(--fin)}
+.flow-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.flow-n{width:22px;height:22px;border-radius:50%;border:1px solid var(--oat);
+  background:var(--cream);color:var(--ink-60);font-family:var(--mono);font-size:12.5px;
+  display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+.flow-card.done .flow-n{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+.flow-t{font-size:15px;font-weight:600;color:var(--ink)}
+.flow-b{font-size:12.5px;padding:3px 9px;border-radius:3px;background:var(--cream);
+  border:1px solid var(--oat);color:var(--ink-60)}
+.flow-b.ok{background:#e9fbef;border-color:#c7ecd5;color:#146c33}
+.flow-d{font-size:13.5px;color:var(--ink-80);line-height:1.9;margin-top:8px}
+.flow-p{font-family:var(--mono);font-size:12.5px;color:var(--ink-60);background:var(--cream);
+  border:1px solid var(--oat);border-radius:var(--r-btn);padding:6px 9px;margin-top:8px;
+  word-break:break-all;line-height:1.75}
+.cmd-box{font-family:var(--mono);font-size:12.5px;color:var(--ink);background:var(--cream);
+  border:1px solid var(--oat);border-radius:var(--r-btn);padding:9px 11px;margin-top:8px;
+  word-break:break-all;line-height:1.75}
+.flow-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.flow-btns button{border:1px solid var(--oat);background:var(--paper);color:var(--ink-80);
+  border-radius:var(--r-btn);padding:7px 12px;font-size:13.5px}
+.flow-btns button:hover{border-color:var(--ink);color:var(--ink)}
+.flow-btns button.pri{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
+
+/* ===== 弹窗 ===== */
+.modal{position:fixed;inset:0;background:var(--scrim);z-index:60;display:flex;
+  align-items:center;justify-content:center;padding:24px}
+.modal-card{background:var(--paper);border:1px solid var(--oat);border-radius:12px;
+  padding:32px 34px 28px;width:400px;text-align:center;box-shadow:var(--shadow-modal)}
+.about-logo{width:148px;height:auto;display:block;margin:0 auto 14px}
+.about-name{font-size:19px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+.about-sub{font-size:13.5px;color:var(--ink-60);margin-top:6px}
+.about-meta{margin:20px 0;font-size:13.5px;color:var(--ink-80);line-height:2;
+  border-top:1px solid var(--oat);padding-top:16px}
+.about-meta b{color:var(--ink);font-weight:600}
+.about-meta span{font-family:var(--mono);font-size:12.5px;color:var(--ink-60);word-break:break-all}
+.proj-card{width:640px;max-width:calc(100vw - 48px);text-align:left;max-height:86vh;overflow:auto}
+.proj-grid{display:grid;grid-template-columns:100px 1fr;gap:13px 15px;font-size:13.5px;
+  align-items:center;margin:18px 0}
+.proj-grid .k{color:var(--ink-60);font-size:13px}
+.proj-grid .v{color:var(--ink);word-break:break-all;font-family:var(--mono);font-size:12.5px}
+.proj-grid input,.proj-grid select{width:100%;padding:8px 10px;font-size:13.5px;
+  border:1px solid var(--oat);border-radius:var(--r-btn);background:var(--paper);
+  color:var(--ink);font-family:inherit}
+
+/* ===== 状态栏 ===== */
+.statusbar{flex:0 0 34px;height:34px;display:flex;align-items:center;gap:18px;padding:0 22px;
+  background:var(--paper);border-top:1px solid var(--oat);font-size:13px;
+  color:var(--ink-60);white-space:nowrap;overflow:hidden}
+.statusbar #stat{overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.statusbar .sp{flex:1}
+.statusbar .proj-path{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);
+  overflow:hidden;text-overflow:ellipsis;max-width:340px}
+.statusbar .buildtag{font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+.find-hit{outline:2px solid var(--fin);outline-offset:2px;background:var(--fin-soft)}
+.help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
+body.help-off .help-hint{display:none!important}
+[hidden]{display:none!important}
+"""
+
+SHELL = """
+<div class="app">
+<!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
+<header class="topbar">
+  <div class="brand"><span class="dot"></span><span><b>音效工作台</b><small>米糕声音坊</small></span></div>
+  <div class="sep"></div>
+  <div class="docname" id="docname">&nbsp;</div>
+  <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
+  <div class="tb-actions" id="tbActions">
+    <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
+    <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
+  </div>
+</header>
+<div class="appbody">
+<aside class="sidebar">
+  <div class="nav-label">工作区</div>
+  <button class="nav" data-pane="files">项目文件<span class="n" id="navFiles">0</span></button>
+  <button class="nav" data-pane="tone">风格基调编辑</button>
+  <button class="nav" data-pane="review">样章检查修改<span class="n" id="navCount">0</span></button>
+  <button class="nav" data-pane="manual">使用手册</button>
+  <div class="side-note">
+    <div class="help-hint">所有过程材料都挂在原稿子目录里，成品放在原稿同级。</div>
+    <div class="side-foot">
+      <button class="studio-btn" id="aboutBtn" title="关于 米糕声音坊 · 音效工作台">
+        <img class="lg-l" src="__MARK_DARK__" alt="米糕声音坊">
+        <img class="lg-d" src="__MARK_LIGHT__" alt="">
+      </button>
+      <button class="theme-btn" id="themeBtn" title="切换浅色 / 深色">
+        <span class="ti" id="themeIcon"><svg viewBox="0 0 24 24" width="14" height="14"
+          fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+          stroke-linejoin="round"><path d="M20.4 14.6A8.6 8.6 0 1 1 9.4 3.6a6.9 6.9 0 0 0 11 11Z"/></svg></span><span id="themeLabel">深色</span>
+      </button>
+    </div>
+  </div>
+</aside>
+<main class="content">
+<section id="pane-review" class="pane">
+  <div class="statsbar" id="statsbar"></div>
+  <div class="review-empty" id="reviewEmpty" hidden>
+    <b>还没有打开项目</b>
+    用「文件 → 新建项目…」选一份原稿开始，评审会显示在这里。
+  </div>
+  <div class="ms-area">
+    <div class="ms-wrap" id="reviewWrap">
+      <div class="ms-doc" id="manuscript"></div>
+    </div>
+    <div class="ms-rail" id="msRail" title="刻度：每一条建议；悬停看摘要，点击跳到那一行，也可以按住拖动"></div>
+  </div>
+  <div class="review-cards" id="reviewCards" hidden>
+"""
+
+MIDPANES = """  </div>
+</section>
+<section id="pane-welcome" class="pane">
+  <div class="welcome">
+    <div class="eyebrow">米糕声音坊 · 音效工作台</div>
+    <h2>从一份原稿开始</h2>
+    <p>选一份原稿（txt / md / docx / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
+       建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
+    <div class="wbtns">
+      <button class="btn btn-primary" id="wlNew">新建项目</button>
+      <button class="btn btn-outline" id="wlOpen">打开项目</button>
+    </div>
+    <div class="recent-box">
+      <div class="recent-head"><b>最近打开</b><span>最多 10 个 · 按修改日期排序</span></div>
+      <div class="recent-rows" id="recentList"></div>
+    </div>
+  </div>
+</section>
+<section id="pane-files" class="pane">
+  <div class="pane-head">项目文件（只列原稿，顺序即生成顺序；原文被拆成多份时把每一份都加进来，按统一风格处理，不用重复选基调）</div>
+  <ul class="file-list" id="fileList"></ul>
+  <div class="add-file"><button id="addFileBtn">＋ 打开新文件（可多选，加入原稿）</button></div>
+  <div class="pane-head em" style="margin-top:0">★ 主文稿决定全书基调与成品；切到主文稿后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动；至少要保留一份。</div>
+</section>
+<section id="pane-tone" class="pane">
+  <div class="pane-head">风格基调编辑：本书风格是很重要的一环，导入时先选，之后可随时回来改。选择写进项目「风格基调.json」（带原稿哈希与行号基准）。</div>
+  <div class="tone-note">
+    选择写进<b>当前项目的 风格基调.json</b>（带原稿内容哈希与行号基准），样章数量一并保存；
+    没选原稿时退回程序所在目录的 <code>我的基调选择.json</code>。<br>
+    桌面版<b>不含计算引擎</b>：生成类步骤在「使用手册」面板给出本机可跑的命令，不在这里假装当场重算全书。
+  </div>
+  <div class="tone-grid">
+    <label class="full">书名<input id="tnBook" type="text" placeholder="《书名》"></label>
+    <label>频道<select id="tnCh"></select></label>
+    <label>作品类型<select id="tnCat"></select></label>
+    <label>主基调<select id="tnMood"></select></label>
+    <label>第二基调（可不选）<select id="tnMood2"></select></label>
+    <label>主风格<select id="tnSt1"></select></label>
+    <label>搭配风格 1（可不选）<select id="tnSt2"></select></label>
+    <label>搭配风格 2（可不选）<select id="tnSt3"></select></label>
+    <label>音效用量<select id="tnSfx"></select></label>
+    <label>样章数量<select id="tnSample">
+      <option value="1">第一章</option><option value="3">头三章</option>
+    </select></label>
+    <label class="full">补充说明<textarea id="tnNote" rows="2" placeholder="例如：少用凯旋式铜管、偏冷、参考曲目…"
+      style="width:100%;margin-top:6px;padding:8px 10px;font-size:14px;border:1px solid #dedbd6;
+             border-radius:4px;font-family:inherit;line-height:1.8;resize:vertical"></textarea></label>
+  </div>
+  <div class="tone-btns">
+    <button class="primary" id="tnSave">保存这次选择</button>
+    <button id="tnSkip">跳过，按书名自动匹配</button>
+    <button class="ghost" id="tnClose">关闭</button>
+  </div>
+  <div class="tone-stat" id="tnStat"></div>
+</section>
+<section id="pane-manual" class="pane">
+  <div class="manual" id="manualBox"></div>
+</section>
+</main>
+</div>
+</div>
+"""
+
+FOOTER = """<footer class="statusbar">
+  <span id="stat">就绪</span>
+  <span class="sp"></span>
+  <span class="proj-path" id="projPath" title="项目目录（过程材料都在这里）"></span>
+  <span id="chapinfo"></span>
+  <span id="progress"></span>
+  <span id="buildtag" class="buildtag"
+        title="页面版本指纹：改动页面会变；和 版本.json 对不上就是旧版"></span>
+</footer>
+<div class="modal" id="aboutModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-label="关于本应用">
+    <img class="about-logo lg-l" src="branding/mark-dark.png" alt="米糕声音坊">
+    <img class="about-logo lg-d" src="branding/mark-light.png" alt="">
+    <div class="about-name">音效工作台</div>
+    <div class="about-sub">有声书音效 / 音乐建议工具</div>
+    <div class="about-meta">
+      <div>出品　<b>米糕声音坊</b></div>
+      <div>版本　<span id="aboutVersion">0.1.0</span></div>
+      <div>页面　<span id="aboutBuild">—</span></div>
+      <div>处置　<span id="aboutFeedback">项目目录\\评审\\我的处置.json</span></div>
+      <div>项目　<span id="aboutProject">未选原稿</span></div>
+    </div>
+    <button class="btn btn-primary" id="aboutClose">关闭</button>
+  </div>
+</div>
+<div class="modal" id="rvModal" hidden>
+  <div class="modal-card rv-card" role="dialog" aria-modal="true" aria-label="这一条的评审">
+    <div class="rv-head">
+      <span class="rv-line" id="rvLine">—</span>
+      <span class="rv-nav">
+        <button id="rvPrev" title="上一条（←）">上一条</button>
+        <span class="rv-pos" id="rvPos">—</span>
+        <button id="rvNext" title="下一条（→）">下一条</button>
+      </span>
+      <button class="rv-x" id="rvClose" title="收起（Esc）">×</button>
+    </div>
+    <div class="rv-body" id="rvBody"></div>
+    <div class="rv-foot">
+      <button id="rvBack">收起</button>
+      <button class="rv-ok" id="rvKeepNext">保留，看下一条</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="newModal" hidden>
+  <div class="modal-card new-card" role="dialog" aria-modal="true" aria-label="手工新增建议">
+    <div class="rv-head">
+      <span class="rv-line" id="nmTitle">手工新增建议</span>
+      <button class="rv-x" id="nmClose" title="关闭（Esc）">×</button>
+    </div>
+    <div class="nm-body">
+      <div class="nm-row"><label for="nmKind">建议类型</label>
+        <select id="nmKind"></select></div>
+      <div class="nm-row"><label for="nmText">描述</label>
+        <textarea id="nmText" rows="3" placeholder="例如：低沉的弦乐铺底，压住这一段的情绪"></textarea></div>
+      <div class="nm-hint">这一行原本没有建议也能建。写「（音乐止）」可以标一段音乐的结束；
+        描述自带「（xx）：」前缀时不会重复添加。新建的建议会随「确认修改完毕」写进交付稿，
+        也可以点样章里这条建议右上角的 × 移除。</div>
+      <div class="nm-err" id="nmErr" hidden></div>
+    </div>
+    <div class="rv-foot">
+      <button id="nmRemove" hidden>移除这条新增</button>
+      <button id="nmCancel">取消</button>
+      <button class="rv-ok" id="nmSave">添加这条建议</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="jobModal" hidden>
+  <div class="modal-card job-card" role="dialog" aria-modal="true" aria-label="正在生成">
+    <div class="job-t" id="jobTitle">正在生成</div>
+    <div class="job-d" id="jobDesc"></div>
+    <div class="job-sum" id="jobSum"></div>
+    <div class="job-bar"><i id="jobBar"></i></div>
+    <div class="job-line"><span id="jobStage">准备中…</span><span id="jobTime"></span><span id="jobPct"></span></div>
+    <pre class="job-log" id="jobLog" hidden></pre>
+    <div class="job-btns">
+      <button class="btn btn-outline" id="jobLogToggle">看日志</button>
+      <button class="btn btn-outline" id="jobBg">放到后台</button>
+      <button class="btn btn-outline" id="jobReveal" hidden>打开所在文件夹</button>
+      <button class="btn btn-primary" id="jobReport" hidden>报告问题</button>
+    </div>
+    <div class="job-wait" id="jobWait"></div>
+  </div>
+</div>
+<div class="modal" id="fbModal" hidden>
+  <div class="modal-card fb-card" role="dialog" aria-modal="true" aria-label="报告问题">
+    <div class="fb-t">报告问题</div>
+    <div class="fb-d">下面这段会自动带上<b>出错信息</b>和<b>运行环境</b>，不含书名、正文和文件路径。
+      你可以在最上面补一句当时在做什么，然后选一种方式发给我。</div>
+    <div class="fb-err" id="fbErr" hidden>
+      <div class="fb-err-h">这次会带上 <b id="fbErrN">0</b> 条出错记录（已脱敏：不含书名、正文、路径）</div>
+      <div class="fb-err-b" id="fbErrB"></div>
+    </div>
+    <div class="fb-env" id="fbEnv"></div>
+    <textarea id="fbText" spellcheck="false" aria-label="反馈内容（可编辑）"></textarea>
+    <div class="fb-btns">
+      <button class="btn btn-primary" id="fbIssue">用 GitHub 提交</button>
+      <button class="btn btn-outline" id="fbMail">用邮件发送</button>
+      <button class="btn btn-outline" id="fbCopy">复制</button>
+      <button class="btn btn-outline" id="fbSave">存成文件</button>
+      <button class="btn btn-outline" id="fbClose">关闭</button>
+    </div>
+    <div class="fb-hint" id="fbHint"></div>
+  </div>
+</div>
+<div class="modal" id="projModal" hidden>
+  <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="项目设置">
+    <div class="about-name">项目设置</div>
+    <div class="about-sub">原稿是项目主体；成品放原稿同级文件夹</div>
+    <div class="proj-grid">
+      <div class="k">项目名</div><input id="pmName" type="text" placeholder="默认取原稿名，可改">
+      <div class="k">原稿</div><div class="v" id="pmSource">—</div>
+      <div class="k">项目目录</div><div class="v" id="pmDir">—</div>
+      <div class="k">成品目录</div><div class="v" id="pmOut">—</div>
+      <div class="k">项目 ID</div><div class="v" id="pmId">—</div>
+      <div class="k">内容哈希</div><div class="v" id="pmSha">—</div>
+      <div class="k">行号基准</div><div class="v" id="pmLine">—</div>
+      <div class="k">当前阶段</div><div class="v" id="pmStage">—</div>
+      <div class="k">样章数量</div>
+      <select id="pmSample"><option value="1">第一章</option><option value="3">头三章</option></select>
+      <div class="k">成品文件名</div><input id="pmOutName" type="text">
+    </div>
+    <div class="flow-btns">
+      <button class="pri" id="pmSave">保存设置</button>
+      <button id="pmReveal">在资源管理器中显示</button>
+      <button id="pmClose">关闭</button>
+    </div>
+    <div class="tone-stat" id="pmStat"></div>
+  </div>
+</div>
+"""
+
+JS = """
+// ===== 桌面壳交互 =====
+(function(){
+  var NATIVE = !!(window.zero && typeof window.zero.invoke==='function');
+  function native(cmd,payload){
+    if(!NATIVE) return Promise.reject(new Error('no-native'));
+    return window.zero.invoke(cmd,payload||{}).catch(function(err){
+      // 桥接命令失败常常就是「点了没反应」的真因，留痕给「报告问题」用。
+      // 轮询类调用会反复失败，pushErr 内部按命令做了去重。
+      if(typeof pushErr==='function')pushErr('bridge',cmd+'：'+((err&&err.message)||err));
+      throw err;
+    });
+  }
+  var ENGINE_STEPS = __ENGINE_STEPS__;
+  var SCHEMA = 'migao.project/1';
+  var BS = String.fromCharCode(92);
+  function pjoin(a,b){
+    a=String(a||''); b=String(b||'');
+    while(a.length&&(a.slice(-1)===BS||a.slice(-1)==='/'))a=a.slice(0,-1);
+    while(b.length&&(b.charAt(0)===BS||b.charAt(0)==='/'))b=b.slice(1);
+    return a+BS+b;
+  }
+  function esc(s){
+    return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+  // 素材搜索地址（彩色块里、评审框里都可能出现）统一交给壳的 ShellExecuteW 出口，
+  // 不走 WebView 的编译期外链导航策略；捕获阶段截断，免得点链接顺带弹出处置卡。
+  document.addEventListener('click',function(e){
+    var t=e.target;
+    if(!t||!t.closest)return;
+    var a=t.closest('a.matlink,a.matlink2');
+    if(!a)return;
+    var u=a.getAttribute('href')||'';
+    if(!u)return;
+    e.preventDefault();e.stopPropagation();
+    openUrl(u).catch(function(){try{window.open(u,'_blank');}catch(err){}});
+  },true);
+  // 只取文件名主干：反斜杠用 fromCharCode 取，避免在 Python 模板串里转义
+  function stemOf(p){
+    var s=String(p||''),i=Math.max(s.lastIndexOf('/'),s.lastIndexOf(String.fromCharCode(92)));
+    if(i>=0)s=s.slice(i+1);
+    return s.replace(/[.][A-Za-z0-9]+$/,'');
+  }
+  function stat(t,c){
+    var s=document.getElementById('stat');
+    if(s){s.textContent=t;s.style.color=c||'var(--ink-60)';}
+  }
+  function nowSec(){return Math.floor(Date.now()/1000);}
+  function primarySource(){
+    if(PROJ&&PROJ.sources&&PROJ.sources.length){
+      var i=(PROJ.primary|0)%PROJ.sources.length;
+      return PROJ.sources[i]||PROJ.sources[0];
+    }
+    return null;
+  }
+  // 原稿记录自愈。早先「兼容单 source 老项目」那段分支把整个 source 对象当成路径塞进 path，
+  // 于是 path 是对象、stem 是 "[object Object]"、sha256 是空 —— 引擎侧 os.path.exists 收到
+  // dict 直接 TypeError，用户看到的就是「这一步没跑完」。这里理平，坏数据不再往下传。
+  function fixSources(p){
+    var src0=Array.isArray(p.sources)?p.sources:[],fixed=false;
+    function flat(s){
+      if(!s||typeof s!=='object')return null;
+      var inner=(s.path&&typeof s.path==='object')?s.path:null;
+      var path=(typeof s.path==='string'&&s.path)?s.path:((inner&&typeof inner.path==='string')?inner.path:'');
+      if(!path)return null;
+      var o={},k;
+      if(inner){for(k in inner)o[k]=inner[k];fixed=true;}
+      for(k in s){if(k!=='path')o[k]=s[k];}
+      o.path=path;
+      if(typeof o.stem!=='string'||!o.stem||o.stem==='[object Object]'){o.stem=stemOf(path);fixed=true;}
+      if(!o.sha256){o.sha256=(inner&&inner.sha256)||p.source_sha256||'';fixed=true;}
+      if(!o.line_base||typeof o.line_base!=='object'){o.line_base=p.line_base||{};fixed=true;}
+      return o;
+    }
+    var list=src0.map(flat).filter(function(x){return !!x;});
+    if(list.length!==src0.length)fixed=true;
+    if(!list.length&&p.source){
+      var one=flat((typeof p.source==='string')?{path:p.source,sha256:p.source_sha256||''}:p.source);
+      if(one){list=[one];fixed=true;}
+    }
+    return {list:list,fixed:fixed};
+  }
+  function attach(o){
+    var x={},k;for(k in o)x[k]=o[k];
+    var ps=primarySource();
+    if(PROJ){x.project_id=PROJ.id;
+      if(ps){x.source=ps.path;x.source_sha256=ps.sha256;x.line_base=ps.line_base;}}
+    return x;
+  }
+  function projFile(p){return pjoin(PROJ.project_dir,p);}
+  function writeJson(path,obj){
+    return native('migao.fs.writeText',{path:path,text:JSON.stringify(obj,null,2)});
+  }
+  function readJson(path){
+    return native('migao.fs.readText',{path:path}).then(function(r){
+      if(!r||!r.ok)throw new Error('read-failed');
+      return JSON.parse(r.text);
+    });
+  }
+  function ensureDir(path){return native('migao.fs.ensureDir',{path:path});}
+
+  var PROJ=null,PROJ_PATH='',APPDATA=null,RECENT=[],FOCUS_STEP='';
+  // 本项目评审数据：ready=已载入本项目自己的数据；stale=有数据但不是这份原稿算的
+  var REVIEW={ready:false,count:0,meta:null,sample:null,path:'',stale:false};
+  // 书名只取文件名第一段，不把「_完整改稿_对白标注.docx」这类工程后缀显示给用户
+  var rawBook=(META.book||'').replace(/\\.[A-Za-z0-9]+$/,'');
+  var bookName=rawBook.split('_')[0]||rawBook;
+
+  // ===== 工作流程（目标七步；状态来自真实落盘文件，不假装已生成）=====
+  var FLOW_STEPS=[
+    {k:'source',n:'选择原稿',d:'选 txt / md / docx / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
+    {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
+    {k:'toned',n:'选种类 / 基调 / 倾向音乐风格',d:'不选就是通用基调；随时可以回来改。样章数量也在这页定（第一章 / 头三章）。',file:'风格基调.json',cmd:'tone'},
+    {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
+    {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
+    {k:'delivered',n:'生成全书音效与音乐推荐（成品）',d:'成品放原稿同级文件夹；逐行推荐表只留项目内部，随时准备给后续 Reaper / VST3 调用。',file:'成品',cmd:'deliver'},
+    {k:'rebuild',n:'回退重改与版本关联',d:'不满意就回来改基调、改评审再生成。所有过程文档都带 project_id / source_sha256 / line_base，保证还能读回来继续改。',file:null,cmd:'rebuild'}
+  ];
+  // 流程卡上的按钮 → 由程序直接执行的作业（不再给命令）
+  var STEPRUN={identify:'analyze',sample:'review',reviewed:'review',delivered:'deliver'};
+  var STEPRUN_LABEL={analyze:'开始基础识别',review:'生成样章评审',deliver:'生成全书成品'};
+  function commandFor(key, src){
+    if(!PROJ)return '（先用「文件 → 新建项目…」选一份原稿）';
+    if(key==='rebuild')return '改完基调与评审后，重跑第 4、6 步命令；项目 ID 不变，产物登记会更新。';
+    var ps=src||primarySource();
+    if(!ps)return '（还没选主文稿）';
+    var t=ENGINE_STEPS[key]||'';
+    t=t.replace('<原稿>',ps.path).replace('<书名>',PROJ.name);
+    if(key==='reviewed'){
+      // 评审数据必须落进本项目：桌面打开项目时只认 评审/评审数据.json
+      // 建议文档也指到项目目录，命令里不留 <占位符>——复制就能跑
+      var md=pjoin(PROJ.project_dir,'建议文档.md');
+      t=(ENGINE_STEPS.review||'python review_harness.py --script <原稿>')
+        .replace('<原稿>',ps.path).replace('<建议文档.md>',md);
+      var sc=(PROJ.settings&&PROJ.settings.sample_chapters)||1;
+      return t+' --tone auto'
+        +' --chapters '+sc
+        +' --out "'+pjoin(projFile('评审'),'样章评审.html')+'"'
+        +' --data-out "'+pjoin(projFile('评审'),'评审数据.json')+'"';
+    }
+    if(key==='deliver')t+=' --out '+pjoin(PROJ.output_dir,
+      (PROJ.settings&&PROJ.settings.output_name)||(PROJ.name+'.docx'));
+    if(key==='sample')t+=' --out '+pjoin(projFile('评审'),'样章评审.html');
+    return t;
+  }
+  function copyText(t){
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        return navigator.clipboard.writeText(t).then(function(){stat('命令已复制','var(--ok)');},
+          function(){stat('复制失败，请手动选中命令框文字','var(--warn)');});
+      }
+    }catch(e){}
+    var ta=document.createElement('textarea');ta.value=t;
+    ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy');stat('命令已复制','var(--ok)');}
+    catch(e){stat('复制失败，请手动选中命令框文字','var(--warn)');}
+    document.body.removeChild(ta);return Promise.resolve();
+  }
+  function reveal(path){
+    if(!NATIVE){stat('打开目录需要桌面应用','var(--warn)');return;}
+    native('native-sdk.os.revealPath',{path:path}).catch(function(){
+      stat('打不开目录：'+path,'var(--warn)');
+    });
+  }
+  function registerArtifact(key){
+    if(!PROJ){stat('先新建项目，才能登记产物','var(--warn)');return;}
+    native('native-sdk.dialog.openFile',{title:'登记已有产物：'+key,allowMultiple:false}).then(function(files){
+      var p=files&&files[0];if(!p)return;
+      var idxPath=projFile('产物登记.json');
+      return readJson(idxPath).catch(function(){return {};}).then(function(idx){
+        idx[key]=attach({key:key,path:p,kind:key,registered_at:nowSec()});
+        return writeJson(idxPath,idx);
+      }).then(function(){
+        PROJ.files=PROJ.files||{};PROJ.files[key]=p;
+        return writeProjectFile();
+      }).then(function(){stat('已登记产物 → '+p,'var(--ok)');renderFlow();});
+    }).catch(function(e){stat('登记失败：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  // ===== 生成：由程序自己跑完，用户只填信息、点按钮 =====
+  // 桌面壳 spawn 打包在 exe 同级的引擎（engine/python + engine/app），页面轮询状态文件显示进度。
+  // 页面上**不出现任何命令**：让用户去终端跑代码＝这个流程没做完。
+  var JOBDEF={
+    review:{t:'正在生成样章评审',
+      d:'按你刚保存的风格与基调铺音乐与音效。跑完自动载入评审页，不用回来点按钮。'},
+    deliver:{t:'正在生成全书成品',
+      d:'按你确认过的处置重算全书，Word 成品放到原稿同一级文件夹。'},
+    analyze:{t:'正在做基础识别',
+      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'}
+  };
+  var JOB={step:'',token:'',status:'',log:'',timer:null,busy:false,bg:false};
+  // ===== 生成锁：生成窗口弹出/进行期间，锁住确认类控件 + 隐藏评审区 =====
+  // 防止用户没反应过来多点几次「确认修改完毕／全部保留」，或在评审区误触。
+  // 原生菜单对应项（保留 / 生成*）在 onNativeMenu 里被拦截；评审区强制切到
+  // 「项目文件」并禁止切回，直到生成结束解锁。
+  var GEN_LOCK=false;
+  function setGenLock(on){
+    GEN_LOCK=!!on;
+    var keep=document.getElementById('tbKeep'),conf=document.getElementById('tbConfirm');
+    if(keep)keep.disabled=GEN_LOCK;
+    if(conf)conf.disabled=GEN_LOCK;
+    var rnav=document.querySelector('.nav[data-pane="review"]');
+    if(rnav)rnav.classList.toggle('gen-locked',GEN_LOCK);
+    if(GEN_LOCK){
+      if(currentPane()!=='files')showPane('files');
+      stat('正在生成，评审区已锁定；完成后会自动解锁','var(--ink-60)');
+    }
+  }
+  function currentPane(){
+    var s=document.querySelector('main.content > section.pane.active');
+    return s?String(s.id||'').replace('pane-',''):'';
+  }
+  function toneLabel(group,key){
+    var a=(typeof TONEOPTS!=='undefined'&&TONEOPTS&&TONEOPTS[group])||[];
+    for(var i=0;i<a.length;i++){if(String(a[i].k)===String(key))return a[i].label;}
+    return String(key||'');
+  }
+  function toneSummary(){
+    if(!PROJ)return Promise.resolve('');
+    return readJson(toneFilePath()).then(function(o){
+      if(!o||typeof o!=='object')return '（这一页还没存过风格基调）';
+      var p=[],ms=(o.moods||[]).filter(Boolean),ss=(o.styles||[]).filter(Boolean);
+      if(o.channel)p.push(toneLabel('channels',o.channel));
+      if(o.category)p.push(toneLabel('categories',o.category));
+      if(ms.length)p.push(ms.map(function(k){return toneLabel('moods',k);}).join(' / '));
+      if(ss.length)p.push(ss.map(function(k){return toneLabel('styles',k);}).join(' / '));
+      if(o.skip)p.push('按书名自动匹配');
+      p.push('样章 '+(o.sample_chapters||1)+' 章');
+      return p.join(' · ');
+    }).catch(function(){return '（风格基调.json 没读到，点「打开项目文件夹」看一眼）';});
+  }
+  // ----- 生成作业：跑起来 → 轮询状态文件 → 跑完自动进下一步 -----
+  function jobEl(id){return document.getElementById(id);}
+  function stopJobPoll(){if(JOB.timer){clearInterval(JOB.timer);JOB.timer=null;}}
+  function setJobPct(p){
+    var b=jobEl('jobBar');if(b)b.style.width=Math.max(2,Math.min(100,p||0))+'%';
+    var t=jobEl('jobPct');if(t)t.textContent=(p?Math.round(p)+'%':'');
+  }
+  function openJobModal(step){
+    var d=JOBDEF[step]||{},m=jobEl('jobModal');if(!m)return;
+    jobEl('jobTitle').textContent=d.t||'正在生成';
+    jobEl('jobDesc').textContent=d.d||'';
+    jobEl('jobSum').textContent=PROJ?PROJ.name:'';
+    jobEl('jobStage').textContent='准备中…';
+    jobEl('jobWait').textContent='';
+    jobEl('jobLog').textContent='';jobEl('jobLog').hidden=true;
+    jobEl('jobLogToggle').textContent='看日志';
+    jobEl('jobBg').textContent='放到后台';
+    jobEl('jobBg').hidden=false;
+    jobEl('jobReveal').hidden=true;
+    jobEl('jobReport').hidden=true;
+    setJobPct(2);
+    JOB.bg=false;m.hidden=false;
+  }
+  function paintJob(s){
+    setJobPct(s.pct||0);
+    jobEl('jobStage').textContent=s.stage||'生成中…';
+    jobEl('jobWait').textContent=s.detail||'';
+    if(s.log)jobEl('jobLog').textContent=s.log;
+    // 已用时长要走起来：整本书要跑几分钟，进度条在某个阶段会到顶，
+    // 如果连秒数都不动，看着就像卡死了。
+    jobEl('jobTime').textContent=fmtElapsed(s.elapsed);
+  }
+  function fmtElapsed(sec){
+    if(sec==null||isNaN(sec))return '';
+    sec=Math.max(0,Math.floor(sec));
+    var m=Math.floor(sec/60),r=sec%60;
+    return '已用 '+(m?(m+' 分 '):'')+r+' 秒';
+  }
+  // 启动一次生成。opts.quiet=true 时不弹窗（重活放后台）
+  function runJob(step,opts){
+    opts=opts||{};
+    if(!PROJ){stat('先新建项目，选一份原稿','var(--warn)');return Promise.resolve(false);}
+    if(!NATIVE){stat('自动生成需要桌面版；浏览器预览没有引擎通道','var(--warn)');return Promise.resolve(false);}
+    if(JOB.busy){stat('正在生成中，等这一步跑完','var(--warn)');return Promise.resolve(false);}
+    var token=String(Date.now())+'-'+Math.random().toString(36).slice(2,7);
+    JOB.step=step;JOB.token=token;JOB.status='';JOB.log='';JOB.busy=true;
+    if(!opts.quiet)openJobModal(step);
+    setGenLock(true);
+    stat((JOBDEF[step]||{}).t||'正在生成…','var(--ink-60)');
+    return native('migao.engine.run',{step:step,project:PROJ.project_dir,token:token}).then(function(r){
+      if(!r||r.ok!==true)throw new Error('engine-not-started');
+      JOB.status=r.status||'';JOB.log=r.log||'';
+      startJobPoll();
+      return true;
+    }).catch(function(e){
+      JOB.busy=false;
+      var msg=String((e&&e.message)||e||'');
+      if(/EngineMissing|engine-not-started/i.test(msg))
+        failJob('这份安装包不完整：缺少 engine 目录（引擎没随包放进来）。请用完整安装包重新解压。');
+      else failJob('没能启动生成引擎：'+msg);
+      return false;
+    });
+  }
+  function startJobPoll(){
+    stopJobPoll();
+    if(!JOB.status)return;
+    JOB.timer=setInterval(function(){
+      native('migao.fs.readText',{path:JOB.status}).then(function(r){
+        if(!r||r.ok!==true||!r.text)return;
+        var s;
+        try{s=JSON.parse(r.text);}catch(e){return;}
+        // 状态文件是「按步骤」命名的，上一轮的 done 会一直留着。
+        // 必须严格按作业号比对（空号也算不符）：否则刚点开始就会读到上次的结果，秒「完成」。
+        if(String(s.token||'')!==JOB.token)return;
+        if(s.state==='running'){paintJob(s);}
+        else if(s.state==='done'){stopJobPoll();finishJob(s);}
+        else if(s.state==='error'){stopJobPoll();failJob(s.error||'未知错误',s);}
+      }).catch(function(){});
+    },700);
+  }
+  function finishJob(s){
+    JOB.busy=false;
+    setGenLock(false);
+    var step=JOB.step,res=s.result||{};
+    jobEl('jobBg').textContent='关闭';
+    jobEl('jobReport').hidden=true;
+    setJobPct(100);
+    jobEl('jobStage').textContent='完成';
+    if(step==='review'){
+      var n=res.recs||0;
+      jobEl('jobTitle').textContent='样章评审已生成';
+      jobEl('jobDesc').textContent='共 '+n+' 条建议，正在载入评审页…';
+      jobEl('jobWait').textContent=res.data||'';
+      loadReviewForProject().then(function(ok){
+        if(JOB.bg)closeJobModal();
+        if(!ok){jobEl('jobWait').textContent='评审数据读不出来：'+(res.data||'');return;}
+        if(!JOB.bg)setTimeout(closeJobModal,600);
+        paintProject();showPane('review');renderManuscript();
+        stat('已生成并载入样章评审：'+REVIEW.count+' 条','var(--ok)');
+      });
+    }else if(step==='deliver'){
+      var out=res.docx||'';
+      jobEl('jobTitle').textContent='全书成品已生成';
+      jobEl('jobDesc').textContent='Word 已经放到原稿同级的文件夹，可以直接打开看。';
+      jobEl('jobWait').textContent=out;
+      jobEl('jobReveal').hidden=false;
+      jobEl('jobReveal').onclick=function(){if(out)reveal(out);};
+      PROJ.stage='delivered';
+      PROJ.files=PROJ.files||{};if(out)PROJ.files['成品']=out;
+      writeProjectFile().catch(function(){});
+      renderFlow();paintProject();
+      stat('全书成品已生成 → '+out,'var(--ok)');
+    }else{
+      jobEl('jobTitle').textContent='基础识别已完成';
+      jobEl('jobDesc').textContent='原稿已经通读、分章，音效点也标好了。';
+      jobEl('jobWait').textContent=res.md||'';
+      renderFlow();
+      stat('基础识别完成 → '+(res.md||''),'var(--ok)');
+    }
+  }
+  function failJob(msg,s){
+    JOB.busy=false;
+    setGenLock(false);
+    openJobModal(JOB.step||'review');
+    jobEl('jobTitle').textContent='这一步没跑完';
+    jobEl('jobDesc').textContent='下面是原因。修不了就把现场发给我（会带上出错信息）。';
+    jobEl('jobStage').textContent='出错';
+    jobEl('jobWait').textContent=msg;
+    if(s&&s.log)jobEl('jobLog').textContent=s.log;
+    jobEl('jobLog').hidden=false;
+    jobEl('jobLogToggle').textContent='收起日志';
+    jobEl('jobBg').textContent='关闭';
+    jobEl('jobReveal').hidden=false;
+    jobEl('jobReveal').onclick=function(){if(PROJ)reveal(PROJ.project_dir);};
+    jobEl('jobReport').hidden=false;
+    setJobPct(100);
+    jobEl('jobBar').style.background='var(--warn)';
+    stat(msg,'var(--warn)');
+    // 引擎是子进程，它报的错页面 error 事件根本捕不到 → 「报告问题」里只剩
+    // 「没有捕获到异常」，用户看到的正是「点了没带上出错信息」。这里主动记一笔。
+    if(typeof pushErr==='function')pushErr('engine',msg,String((s&&s.log)||'').slice(-1600));
+  }
+  function closeJobModal(){var m=jobEl('jobModal');if(m)m.hidden=true;}
+  // 页面重载 / 切回来：上一次还在跑就接着看，别让进度凭空消失
+  function resumeJob(){
+    if(!PROJ||!NATIVE||JOB.busy)return;
+    var steps=['review','deliver','analyze'];
+    (function next(i){
+      if(i>=steps.length)return;
+      var p=pjoin(PROJ.project_dir,'评审/_运行状态_'+steps[i]+'.json');
+      native('migao.fs.readText',{path:p}).then(function(r){
+        if(!r||r.ok!==true||!r.text)return next(i+1);
+        var s;
+        try{s=JSON.parse(r.text);}catch(e){return next(i+1);}
+        if(s.state!=='running')return next(i+1);
+        if(!s.updated_at||(Date.now()/1000-s.updated_at)>600)return next(i+1);
+        JOB.step=steps[i];JOB.token=s.token||'';JOB.status=p;JOB.busy=true;
+        openJobModal(steps[i]);setGenLock(true);paintJob(s);startJobPoll();
+      }).catch(function(){next(i+1);});
+    })(0);
+  }
+  (function bindJob(){
+    var t=jobEl('jobLogToggle');
+    if(t)t.onclick=function(){
+      var lg=jobEl('jobLog');if(!lg)return;
+      lg.hidden=!lg.hidden;
+      t.textContent=lg.hidden?'看日志':'收起日志';
+    };
+    var b=jobEl('jobBg');
+    if(b)b.onclick=function(){
+      // 跑着的时候是「放到后台」：窗口关掉但作业继续，跑完在状态栏报结果
+      if(JOB.busy){JOB.bg=true;closeJobModal();stat('生成继续在后台跑，跑完会提示你','var(--ink-60)');}
+      else closeJobModal();
+    };
+    var rp=jobEl('jobReport');
+    if(rp)rp.onclick=function(){openFeedback();};
+    var rv=jobEl('jobReveal');
+    if(rv&&!rv.onclick)rv.onclick=function(){if(PROJ)reveal(PROJ.project_dir);};
+  })();
+
+  // 旧名字保留：其它地方还在调 openNextStep('sample'|'deliver')
+  function openNextStep(k){
+    if(k==='sample')return runJob('review');
+    if(k==='deliver')return runJob('deliver');
+  }
+
+  function renderFlow(){
+    var box=document.getElementById('flowSteps');if(!box)return;
+    var note=document.getElementById('flowNote');
+    if(note)note.innerHTML='<b>这些步骤由软件自己跑</b>：你只管选文稿、定基调、看样章、点确认，'
+      +'生成与写盘都在后台完成（点上面的按钮就行，不用打开终端）。<br>'
+      +'项目材料放原稿子目录，成品放原稿同级文件夹；每个产物都带项目 ID 与原稿哈希，随时能读回来接着改。';
+    box.innerHTML='';
+    FLOW_STEPS.forEach(function(s,i){
+      var has = s.k==='source' ? !!PROJ : (PROJ&&PROJ.files&&PROJ.files[s.file]);
+      var card=document.createElement('div');
+      card.className='flow-card'+(has?' done':'')+(FOCUS_STEP===s.k?' here':'');
+      card.setAttribute('data-step',s.k);
+      var ps=primarySource();
+      var h='<div class="flow-h"><span class="flow-n">'+(i+1)+'</span>'
+        +'<span class="flow-t">'+esc(s.n)+'</span>'
+        +'<span class="flow-b'+(has?' ok':'')+'">'+(has?'已有产物':'待生成')+'</span></div>'
+        +'<div class="flow-d">'+esc(s.d)+'</div>';
+      if(PROJ&&s.k==='source'&&ps)h+='<div class="flow-p">'+esc(ps.path)+'</div>';
+      if(PROJ&&has&&PROJ.files[s.file])h+='<div class="flow-p">'+esc(PROJ.files[s.file])+'</div>';
+      // 每一步只给「点一下就跑」的按钮，不给命令：用户不该知道、也不该去跑脚本
+      var runStep=STEPRUN[s.k];
+      if(s.cmd){
+        h+='<div class="flow-btns">';
+        if(runStep)h+='<button data-fa="run" data-run="'+runStep+'" data-step="'+s.k+'">'+STEPRUN_LABEL[runStep]+'</button>';
+        if(s.k==='toned')h+='<button data-fa="pane" data-pane="tone" data-step="'+s.k+'">去选风格与基调</button>';
+        h+='</div>';
+      }else if(s.file&&PROJ){
+        h+='<div class="flow-btns">'
+          +(PROJ.files&&PROJ.files[s.file]?'<button data-fa="open" data-step="'+s.k+'" data-file="'+esc(s.file)+'">在资源管理器中显示</button>':'')
+          +'</div>';
+      }
+      card.innerHTML=h;box.appendChild(card);
+    });
+  }
+  boxFlowEvents();
+  function boxFlowEvents(){
+    var box=document.getElementById('flowSteps');if(!box||box.__wired)return;
+    box.__wired=true;
+    box.addEventListener('click',function(e){
+      var b=e.target.closest?e.target.closest('button[data-fa]'):null;
+      if(!b)return;
+      var fa=b.getAttribute('data-fa'),step=b.getAttribute('data-step'),file=b.getAttribute('data-file');
+      if(fa==='run'){
+        runJob(b.getAttribute('data-run'));
+      }else if(fa==='pane'){
+        showPane(b.getAttribute('data-pane')||'tone');
+      }else if(fa==='register'){
+        registerArtifact(file||step);
+      }else if(fa==='open'&&PROJ&&PROJ.files[file]){
+        reveal(PROJ.files[file]);
+      }
+    });
+  }
+
+  // ===== 本项目评审数据 =====
+  // 每一份评审都属于某个项目：生成样章时落一份 json 到 项目目录/评审/评审数据.json（带原稿哈希），
+  // 打开项目时按它装载。页面自身不带任何一本书的内容——否则换一本书会看到上一本的稿子。
+  function reviewDataPath(){return PROJ?pjoin(PROJ.project_dir,'评审/评审数据.json'):'';}
+  function clearReview(){
+    REVIEW.ready=false;REVIEW.count=0;REVIEW.meta=null;REVIEW.sample=null;REVIEW.stale=false;
+    if(window.__loadReview)window.__loadReview({recs:[],meta:{},sample:null});
+  }
+  function loadReviewForProject(){
+    clearReview();
+    if(!PROJ)return Promise.resolve(false);
+    var p=reviewDataPath();REVIEW.path=p;
+    return native('migao.fs.exists',{path:p}).then(function(r){
+      if(!(r&&r.ok&&r.exists))return false;
+      return readJson(p).then(function(d){
+        if(!d||d.schema!=='migao.review/1'||!Array.isArray(d.recs))return false;
+        // 这份数据得是这份原稿算出来的：先比内容哈希，再退回路径
+        var ps=primarySource()||{};
+        var sameSha=!!(d.source&&d.source.sha256&&ps.sha256&&d.source.sha256===ps.sha256);
+        var samePath=!!(d.meta&&d.meta.script&&ps.path&&normPath(d.meta.script)===normPath(ps.path));
+        if(!sameSha&&!samePath){REVIEW.stale=true;return false;}
+        var n=window.__loadReview?window.__loadReview({recs:d.recs,meta:d.meta,sample:d.sample}):0;
+        REVIEW.ready=true;REVIEW.count=n||0;REVIEW.meta=d.meta||{};REVIEW.sample=d.sample||null;
+        return true;
+      });
+    }).catch(function(){return false;});
+  }
+  // ===== 项目状态显示 =====
+  function normPath(s){
+    s=String(s||'').toLowerCase();
+    var bs=String.fromCharCode(92),out='';
+    for(var i=0;i<s.length;i++){out+=(s.charAt(i)===bs?'/':s.charAt(i));}
+    while(out.indexOf('//')>=0)out=out.split('//').join('/');
+    return out;
+  }
+  function reviewMatchesProject(){
+    var ps=primarySource();
+    return !!(PROJ&&ps&&META&&META.script&&normPath(ps.path)===normPath(META.script));
+  }
+  function activePane(){
+    var s=document.querySelector('main.content > section.pane.active');
+    return s?String(s.id||'').replace('pane-',''):'';
+  }
+  function paintReviewGate(){
+    var rv=document.getElementById('reviewWrap'),re=document.getElementById('reviewEmpty');
+    var sb=document.getElementById('statsbar'),note=document.getElementById('reviewNote');
+    var has=!!PROJ&&REVIEW.ready;
+    if(rv)rv.hidden=!has;
+    if(re)re.hidden=has;
+    if(sb)sb.hidden=!has;
+    if(re&&!has)renderReviewEmpty(re);
+    else if(has&&rv&&!rv.querySelector('.ms-l'))renderManuscript();
+  }
+  // 空状态分两种：没项目 / 有项目但本项目还没出样章。后者要能把人推回流程里。
+  function renderReviewEmpty(re){
+    if(!PROJ){
+      re.innerHTML='<b>还没有打开项目</b>用「文件 → 新建项目…」选一份原稿开始，评审会显示在这里。';
+      return;
+    }
+    var bk=PROJ.book_name||PROJ.name;
+    var why=REVIEW.stale?'（找到的评审数据不是按这份原稿算的，已忽略）':'';
+    var toned=!!(PROJ.files&&PROJ.files['风格基调.json']);
+    re.innerHTML='<b>本书还没有样章评审</b>'
+      +'《'+esc(bk)+'》这个项目里还没有本项目的评审数据'+why+'。'
+      +(toned?'风格与基调已经存好了，下一步是按它出样章。':'还没定风格与基调——先选，再出样章。')
+      +'<div class="re-actions">'
+      +(toned?'<button class="btn btn-primary" id="reGen">下一步：生成样章评审</button>'
+             :'<button class="btn btn-primary" id="reTone">先定风格与基调</button>')
+      +'<button class="btn btn-outline" id="reReload">已生成，重新载入</button>'
+      +'<button class="btn btn-outline" id="reManual">怎么生成样章</button></div>'
+      +'<div class="re-hint">样章评审会写进本项目的 <code>评审/评审数据.json</code>，打开项目时自动读取；'
+      +'换一本书不会看到上一本的稿子。</div>';
+    var b1=document.getElementById('reTone');
+    if(b1)b1.onclick=function(){showPane('tone');stat('先定风格与基调，再生成样章','var(--ink-60)');};
+    var b1b=document.getElementById('reGen');
+    if(b1b)b1b.onclick=function(){openNextStep('sample');};
+    var b2=document.getElementById('reReload');
+    if(b2)b2.onclick=function(){
+      stat('正在重新读取本项目的评审数据…','var(--ink-60)');
+      loadReviewForProject().then(function(ok){
+        paintProject();
+        if(ok){showPane('review');stat('已载入本项目的样章评审（'+REVIEW.count+' 条）','var(--ok)');}
+        else stat('还是没找到本项目的评审数据：'+reviewDataPath(),'var(--warn)');
+      });
+    };
+    var b3=document.getElementById('reManual');
+    if(b3)b3.onclick=function(){showPane('manual');};
+  }
+  function paintProject(){
+    var chip=document.getElementById('projChip'),pp=document.getElementById('projPath');
+    var dn=document.getElementById('docname'),tb=document.getElementById('tbActions');
+    if(PROJ){
+      if(chip){chip.textContent='项目：'+PROJ.name;chip.className='proj-chip on';chip.title=(primarySource()||{}).path||'';}
+      // 左上角显示的是「书名」，不是项目名：书名可在风格基调编辑里改，改完这里跟着变
+      if(dn)dn.textContent='《'+(PROJ.book_name||PROJ.name)+'》';
+      if(pp){pp.textContent='项目 '+PROJ.project_dir;pp.title=PROJ.project_dir;}
+      var af=document.getElementById('aboutFeedback');if(af)af.textContent='项目目录 / 评审 / 我的处置.json';
+      var ap=document.getElementById('aboutProject');if(ap)ap.textContent=PROJ.id;
+    }else{
+      if(chip){chip.textContent='未选原稿';chip.className='proj-chip';chip.title='文件 → 新建项目…';}
+      // 还没建项目就不该有书名，也不该有处置按钮（它们属于评审界面）
+      if(dn)dn.textContent='';
+      if(pp){pp.textContent='';pp.title='';}
+      var af2=document.getElementById('aboutFeedback');if(af2)af2.textContent='我的处置.json（程序所在目录）';
+      var ap2=document.getElementById('aboutProject');if(ap2)ap2.textContent='未选原稿';
+    }
+    // 处置按钮属于「本项目的评审」：没有本项目评审数据时不该出现
+    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&activePane()==='review');
+    paintReviewGate();
+    applyHelp();
+    renderFlow();
+    var nf=document.getElementById('navFiles');
+    if(nf)nf.textContent=(PROJ&&PROJ.sources)?PROJ.sources.length:0;
+    var nc=document.getElementById('navCount');
+    if(nc)nc.textContent=(PROJ&&REVIEW.ready)?REVIEW.count:0;
+  }
+
+  // ===== 最近项目索引（放在应用数据目录，跨项目）=====
+  function loadIndex(){
+    if(!APPDATA||!APPDATA.index)return Promise.resolve([]);
+    return readJson(APPDATA.index).catch(function(){return {projects:[]};}).then(function(d){
+      RECENT=(d&&d.projects)||[];return RECENT;
+    });
+  }
+  function touchIndex(){
+    if(!PROJ||!APPDATA||!APPDATA.index)return Promise.resolve();
+    RECENT=RECENT.filter(function(x){return x.id!==PROJ.id;});
+    RECENT.unshift({id:PROJ.id,name:PROJ.name,book_name:PROJ.book_name||'',
+      source:(primarySource()||{}).path||'',
+      project_dir:PROJ.project_dir,output_dir:PROJ.output_dir,
+      files:(PROJ.sources||[]).length,stage:PROJ.stage||'opened',
+      updated_at:PROJ.updated_at||nowSec(),opened_at:nowSec()});
+    RECENT=RECENT.slice(0,20);
+    return ensureDir(APPDATA.projects).catch(function(){}).then(function(){
+      return writeJson(APPDATA.index,{schema:SCHEMA,projects:RECENT});
+    }).catch(function(){});
+  }
+  function writeProjectFile(){
+    if(!PROJ||!PROJ_PATH)return Promise.resolve();
+    PROJ.updated_at=nowSec();
+    return writeJson(PROJ_PATH,PROJ);
+  }
+  function openProjectAt(path){
+    return readJson(path).then(function(p){
+      if(p.schema!==SCHEMA)throw new Error('不是本项目格式');
+      p.settings=p.settings||{};
+      // 兼容早先只有单个 source 的项目：补成 sources[]，否则「项目文件」看不到已有原稿
+      // fixSources 负责理平坏记录（path 被写成整个 source 对象那种），修过就回写
+      var fx=fixSources(p);
+      p.sources=fx.list;
+      if(typeof p.primary!=='number'||p.primary<0||p.primary>=p.sources.length)p.primary=0;
+      p.book_name=p.book_name||'';   // 书名与项目名分开：书名只在风格基调编辑里改
+      PROJ=p;PROJ_PATH=path;
+      return (fx.fixed?writeProjectFile():Promise.resolve()).then(function(){
+        return touchIndex();
+      });
+    }).then(function(){
+      return loadReviewForProject();
+    }).then(function(ok){
+      paintProject();
+      paintReviewMeta();
+      showPane(ok?'review':'tone');
+      if(ok)stat('已打开项目 '+PROJ.name+'，载入本项目样章评审 '+REVIEW.count+' 条','var(--ok)');
+      else stat('已打开项目 '+PROJ.name+'：还没有本项目的样章评审，先定风格与基调','var(--ink-60)');
+      resumeJob();   // 上次生成还没跑完就接着显示，别让进度凭空消失
+    });
+  }
+
+  // ===== 文件 / 项目菜单动作 =====
+  function newProject(){
+    if(!NATIVE){stat('选原稿需要桌面应用（浏览器预览没有原生文件对话框）','var(--warn)');return;}
+    native('native-sdk.dialog.openFile',{title:'选择原稿（txt / md / docx / odt）',
+      allowMultiple:false,allowDirectories:false}).then(function(files){
+      var p=files&&files[0];
+      if(!p){stat('已取消选择原稿','var(--ink-50)');return;}
+      if(!/\\.(txt|md|markdown|docx|odt)$/i.test(p)){stat('不支持的文稿格式：'+p,'var(--warn)');return;}
+      stat('正在建立项目…','var(--ink-50)');
+      return native('migao.project.create',{source:p}).then(function(r){
+        if(!r||!r.ok)throw new Error('project-create-failed');
+        return openProjectAt(r.path);
+      }).then(function(){
+        // 新建完就去定风格与基调（这是流程第 3 步）；项目名可在「项目 → 项目设置」里改
+        showPane('tone');
+        stat('项目已建立：先定风格与基调，再生成样章评审','var(--ok)');
+      });
+    }).catch(function(e){stat('新建项目失败：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  function openProjectDialog(){
+    if(!NATIVE){stat('打开项目需要桌面应用','var(--warn)');return Promise.resolve();}
+    return native('native-sdk.dialog.openFile',
+      {title:'打开项目：选项目文件夹里的 项目.json',allowMultiple:false})
+      .then(function(files){
+        var p=files&&files[0];
+        if(!p){stat('已取消打开项目','var(--ink-50)');return;}
+        if(!/[.]json$/i.test(p)){stat('请选项目文件夹里的 项目.json（这次选的是 '+p+'）','var(--warn)');return;}
+        return openProjectAt(p);
+      }).catch(function(e){
+        stat('打开失败：'+((e&&e.message)||e)+'；请确认选的是项目目录里的 项目.json','var(--warn)');
+      });
+  }
+  function recentProjects(){
+    showPane('welcome');
+    refreshRecent();
+    stat('从「最近打开」里点一个项目即可继续','var(--ink-50)');
+  }
+  // ===== 「最近打开」列表：Word 式启动列表，最多 10 个，带路径与修改日期 =====
+  function fmtWhen(ts){
+    ts=Number(ts||0);if(!ts)return '';
+    var d=new Date(ts*1000),now=new Date();
+    var pad=function(n){return (n<10?'0':'')+n;};
+    var hm=pad(d.getHours())+':'+pad(d.getMinutes());
+    if(d.toDateString()===now.toDateString())return '今天 '+hm;
+    var y=new Date(now.getTime()-86400000);
+    if(d.toDateString()===y.toDateString())return '昨天 '+hm;
+    var days=Math.floor((now.getTime()-d.getTime())/86400000);
+    if(days<7)return '周'+'日一二三四五六'.charAt(d.getDay())+' '+hm;
+    if(d.getFullYear()===now.getFullYear())return (d.getMonth()+1)+'月'+d.getDate()+'日';
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+  }
+  function renderRecent(rows){
+    var box=document.getElementById('recentList');if(!box)return;
+    box.innerHTML='';
+    if(!rows.length){
+      box.innerHTML='<div class="rr-empty">还没有打开过项目。点上面的「新建项目」选一份原稿就能开始。</div>';
+      return;
+    }
+    rows.forEach(function(r){
+      var row=document.createElement('div');
+      row.className='recent-row'+(r.ok?'':' missing');
+      row.setAttribute('data-id',r.id||'');
+      var title=r.name||'(未命名项目)';
+      var meta=r.ok?((r.source||r.dir)+(r.files?' · '+r.files+' 份原稿':''))
+        :('找不到 项目.json（可能被移动或删除）：'+r.dir);
+      row.innerHTML='<div class="rr-ic">文</div><div class="rr-main">'
+        +'<div class="rr-name">'+esc(title)
+        +(r.book&&r.book!==title?'<span class="rr-book">《'+esc(r.book)+'》</span>':'')+'</div>'
+        +'<div class="rr-path">'+esc(meta)+'</div></div>'
+        +'<div class="rr-date">'+esc(fmtWhen(r.updated))+'</div>'
+        +'<button class="rr-x" title="从列表移除（磁盘上的项目文件不动）">\u00d7</button>';
+      row.addEventListener('click',function(){
+        if(!r.ok){stat('这个项目的 项目.json 读不到：'+r.dir,'var(--warn)');return;}
+        openProjectAt(pjoin(r.dir,'项目.json')).catch(function(e){
+          stat('打开失败：'+((e&&e.message)||e),'var(--warn)');
+        });
+      });
+      var x=row.querySelector('.rr-x');
+      if(x)x.addEventListener('click',function(e){e.stopPropagation();removeRecent(r.id);});
+      box.appendChild(row);
+    });
+  }
+  function removeRecent(id){
+    RECENT=RECENT.filter(function(x){return x.id!==id;});
+    if(APPDATA&&APPDATA.index){
+      writeJson(APPDATA.index,{schema:SCHEMA,projects:RECENT}).catch(function(){});
+    }
+    var box=document.getElementById('recentList');
+    if(box){
+      var row=box.querySelector('.recent-row[data-id="'+id+'"]');
+      if(row&&row.parentNode)row.parentNode.removeChild(row);
+      if(!box.querySelector('.recent-row')){
+        box.innerHTML='<div class="rr-empty">还没有打开过项目。点上面的「新建项目」选一份原稿就能开始。</div>';
+      }
+    }
+    stat('已从「最近打开」里移除（磁盘上的项目文件不动）','var(--ink-50)');
+  }
+  // 索引只记「上次打开过谁」；真正的修改日期与书名从各自的 项目.json 读，
+  // 这样外面改过项目、搬过目录都能反映出来（读不到就标成「找不到」）。
+  function refreshRecent(){
+    var box=document.getElementById('recentList');
+    if(!box)return Promise.resolve([]);
+    if(!NATIVE){
+      box.innerHTML='<div class="rr-empty">桌面应用才会记录「最近打开」；浏览器预览请从「文件 → 打开项目…」进入。</div>';
+      return Promise.resolve([]);
+    }
+    return loadIndex().then(function(list){
+      var top=list.filter(function(x){return x&&x.project_dir;}).slice(0,10);
+      if(!top.length){
+        box.innerHTML='<div class="rr-empty">还没有打开过项目。点上面的「新建项目」选一份原稿就能开始。</div>';
+        return [];
+      }
+      box.innerHTML='<div class="rr-empty">正在读取最近打开的 '+top.length+' 个项目…</div>';
+      return Promise.all(top.map(function(x){
+        return readJson(pjoin(x.project_dir,'项目.json')).then(function(p){
+          var arr=(p.sources||[]).slice();
+          var ps=arr.length?arr[((p.primary|0)%arr.length)]:null;
+          return {id:p.id||x.id,name:p.name||x.name||'',book:p.book_name||x.book_name||'',
+            dir:p.project_dir||x.project_dir,source:(ps&&ps.path)||x.source||'',
+            files:arr.length,updated:p.updated_at||x.updated_at||x.opened_at,ok:true};
+        }).catch(function(){
+          return {id:x.id,name:x.name||'',book:x.book_name||'',dir:x.project_dir,
+            source:x.source||'',files:x.files||0,updated:x.updated_at||x.opened_at,ok:false};
+        });
+      })).then(function(rows){
+        rows.sort(function(a,b){return (b.updated||0)-(a.updated||0);});
+        renderRecent(rows);
+        // 顺手把最新读到的书名 / 修改日期写回索引，下次启动直接用
+        if(APPDATA&&APPDATA.index){
+          var byId={};rows.forEach(function(r){byId[r.id]=r;});
+          RECENT=RECENT.map(function(x){
+            var r=byId[x.id];if(!r)return x;
+            x.name=r.name||x.name;x.book_name=r.book||x.book_name;
+            x.files=r.files||x.files;x.source=r.source||x.source;
+            if(r.updated)x.updated_at=r.updated;
+            return x;
+          });
+          writeJson(APPDATA.index,{schema:SCHEMA,projects:RECENT}).catch(function(){});
+        }
+        return rows;
+      });
+    }).catch(function(){
+      box.innerHTML='<div class="rr-empty">项目索引读不到；可以用上面的「打开项目」直接选 项目.json。</div>';
+      return [];
+    });
+  }
+  function openProjModal(focusSample){
+    if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」选原稿','var(--warn)');return;}
+    var s=PROJ.settings||{},ps=primarySource();
+    document.getElementById('pmName').value=PROJ.name||'';
+    document.getElementById('pmSource').textContent=ps?ps.path:'(未选原稿)';
+    document.getElementById('pmDir').textContent=PROJ.project_dir;
+    document.getElementById('pmOut').textContent=PROJ.output_dir;
+    document.getElementById('pmId').textContent=PROJ.id;
+    document.getElementById('pmSha').textContent=ps?ps.sha256:'';
+    document.getElementById('pmLine').textContent=ps&&ps.line_base?(ps.line_base.count+' 行，从 '
+      +ps.line_base.origin+' 起算 · '+ps.line_base.status):'';
+    document.getElementById('pmStage').textContent=PROJ.stage||'opened';
+    document.getElementById('pmSample').value=String(s.sample_chapters||1);
+    document.getElementById('pmOutName').value=s.output_name||'';
+    document.getElementById('pmStat').textContent='';
+    document.getElementById('projModal').hidden=false;
+    if(focusSample)document.getElementById('pmSample').focus();
+  }
+  function saveProjectSettings(){
+    if(!PROJ)return;
+    PROJ.settings=PROJ.settings||{};
+    var nm=(document.getElementById('pmName').value||'').trim();
+    if(nm&&nm!==PROJ.name)PROJ.name=nm;
+    PROJ.settings.sample_chapters=parseInt(document.getElementById('pmSample').value,10)||1;
+    PROJ.settings.output_name=document.getElementById('pmOutName').value||PROJ.settings.output_name;
+    writeProjectFile().then(function(){
+      document.getElementById('projModal').hidden=true;
+      stat('项目设置已保存','var(--ok)');paintProject();
+      touchIndex();
+    }).catch(function(){stat('设置未保存','var(--warn)');});
+  }
+  function saveProjectAs(){
+    if(!PROJ){stat('先新建项目，才能另存项目清单','var(--warn)');return;}
+    native('native-sdk.dialog.saveFile',{title:'导出项目清单副本',
+      defaultName:PROJ.name+'_项目清单.json'}).then(function(p){
+      if(!p)return null;
+      return writeJson(p,PROJ);
+    }).then(function(r){
+      if(r)stat('已导出项目清单副本（项目本体仍在原目录）','var(--ok)');
+    }).catch(function(){stat('另存失败','var(--warn)');});
+  }
+  function closeProject(){
+    PROJ=null;PROJ_PATH='';paintProject();showPane('welcome');refreshRecent();
+    stat('已关闭项目；文件都保留在磁盘上，可从「最近打开」再进来','var(--ink-50)');
+  }
+  function flowStep(key){
+    FOCUS_STEP=key;goPane('manual');renderFlow();
+    var el=document.querySelector('.flow-card[data-step="'+key+'"]');
+    if(el)el.scrollIntoView({block:'center'});
+  }
+  function boot(){
+    // 启动空白：不自动恢复上次项目，让用户自己选打开（用户 2026-11-12 明确要求）。
+    paintProject();applyHelp();
+    // 启动空白：还没有项目就停在引导页（新建 / 打开 / 最近打开列表）；有项目才进评审
+    showPane(PROJ?'review':'welcome');
+    // 若已有项目（将来恢复上次项目 / 内外调用传入），同样要按项目装载评审数据
+    if(PROJ)loadReviewForProject().then(function(ok){
+      paintProject();paintReviewMeta();showPane(ok?'review':'tone');
+    });
+    if(NATIVE){
+      native('migao.fs.appData',{}).then(function(d){
+        if(d&&d.ok)APPDATA={appdata:d.appdata,projects:d.projects,index:d.index};
+        return loadIndex();
+      }).then(function(){return refreshRecent();})
+        .catch(function(){/* 索引读不到不影响启动 */});
+    }else{
+      refreshRecent();
+    }
+  }
+
+  // ===== 本书风格与基调：菜单里可随时回头改，选择真落盘 =====
+  var TONEOPTS = __TONE_OPTS__;
+  function fillSel(id,list,blank){
+    var s=document.getElementById(id); if(!s)return;
+    s.innerHTML='';
+    if(blank){var o=document.createElement('option');o.value='';o.textContent=blank;s.appendChild(o);}
+    list.forEach(function(x){var o=document.createElement('option');o.value=x.k;o.textContent=x.label;s.appendChild(o);});
+  }
+  function val(id){var e=document.getElementById(id);return e?e.value:'';}
+  var toneModal=document.getElementById('toneModal'), tnStat=document.getElementById('tnStat');
+  function setToneStat(t,cls){if(tnStat){tnStat.textContent=t||'';tnStat.className='tone-stat'+(cls?' '+cls:'');}}
+  // 打开这一页就把已经存过的配置读出来（用户 2026-11-13：每次都空着，容易让人疑惑）
+  function setSel(id,v){
+    var e=document.getElementById(id);
+    if(!e||v==null||v==='')return false;
+    for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
+    return false;
+  }
+  function applyTone(o){
+    if(!o||typeof o!=='object')return 0;
+    var n=0;
+    var bk=document.getElementById('tnBook');
+    if(bk&&o.book){bk.value=o.book;n++;}
+    if(setSel('tnCh',o.channel))n++;
+    if(setSel('tnCat',o.category))n++;
+    var ms=(o.moods||[]).filter(Boolean);
+    if(ms.length){setSel('tnMood',ms[0]);if(ms[1])setSel('tnMood2',ms[1]);n++;}
+    var ss=(o.styles||[]).filter(Boolean);
+    if(ss.length){setSel('tnSt1',ss[0]);if(ss[1])setSel('tnSt2',ss[1]);if(ss[2])setSel('tnSt3',ss[2]);n++;}
+    if(setSel('tnSfx',o.sfx_override))n++;
+    var nt=document.getElementById('tnNote');if(nt&&o.note){nt.value=o.note;n++;}
+    if(setSel('tnSample',String(o.sample_chapters||'')))n++;
+    return n;
+  }
+  function toneFilePath(){return PROJ?projFile('风格基调.json'):'我的基调选择.json';}
+  function loadTone(){
+    var f=toneFilePath();
+    if(!NATIVE){
+      setToneStat('浏览器预览读不到本机配置；桌面应用打开这个面板会自动带出已保存的风格基调。');
+      return Promise.resolve(false);
+    }
+    setToneStat('正在读取已保存的风格基调…');
+    return readJson(f).then(function(o){
+      var n=applyTone(o);
+      if(n)setToneStat('已带入存过的配置：'+f+'　（要改就改完点「保存这次选择」）','ok');
+      else setToneStat('读到了 '+f+'，但里面没有这一页能带入的选项（可能是别的版本写的）：选完点「保存这次选择」覆盖。');
+      return true;
+    }).catch(function(){
+      setToneStat('这个项目还没存过风格基调（'+f+' 不存在）：选完点「保存这次选择」就会写下第一份。');
+      return false;
+    });
+  }
+  function initTone(){
+    fillSel('tnCh',TONEOPTS.channels,'不限');
+    fillSel('tnCat',TONEOPTS.categories,'未选（点「跳过」按书名自动匹配）');
+    fillSel('tnMood',TONEOPTS.moods,'未选');
+    fillSel('tnMood2',TONEOPTS.moods,'不填');
+    fillSel('tnSt1',TONEOPTS.styles,'按类型默认');
+    fillSel('tnSt2',TONEOPTS.styles,'不填');
+    fillSel('tnSt3',TONEOPTS.styles,'不填');
+    fillSel('tnSfx',TONEOPTS.sfx,'跟随类型（推荐）');
+    var b=document.getElementById('tnBook');
+    if(b)b.value=(PROJ&&PROJ.book_name)||bookName||'';
+    var nt=document.getElementById('tnNote');if(nt)nt.value='';
+    loadTone();
+  }
+  function openTone(){goPane('tone');}
+  function saveTone(payload){
+    setToneStat('正在保存…');
+    payload.sample_chapters=parseInt(val('tnSample')||'1',10)||1;
+    var finish=function(t,ok,color){
+      setToneStat(t,ok?'ok':'err');
+      stat(t,color||(ok?'var(--ok)':'var(--warn)'));
+    };
+    // 已选原稿：写进项目目录的 风格基调.json，带原稿坐标；样章数量一并落到项目设置。
+    if(NATIVE&&PROJ){
+      var p=projFile('风格基调.json');
+      return ensureDir(PROJ.project_dir).catch(function(){}).then(function(){
+        return writeJson(p,attach(payload));
+      }).then(function(r){
+        if(!r||!r.ok)throw new Error('write-failed');
+        PROJ.settings=PROJ.settings||{};
+        PROJ.settings.sample_chapters=payload.sample_chapters;
+        // 书名与项目名分开存：这里改的是书名，左上角《…》跟着变（项目名仍在「项目设置」里改）
+        if(payload.book)PROJ.book_name=payload.book;
+        PROJ.stage='toned';PROJ.files=PROJ.files||{};PROJ.files['风格基调.json']=p;
+        return writeProjectFile();
+      }).then(function(){
+        paintProject();
+        finish('已保存基调选择 → '+p+'（样章 '+payload.sample_chapters+' 章）',true);
+        renderFlow();
+        openNextStep('sample');   // 流程不能停在「已保存」：接着出样章、读回评审
+      }).catch(function(){finish('未保存：项目目录不可写，请重试',false);});
+    }
+    if(NATIVE){
+      return native('migao.saveTone',payload).then(function(r){
+        if(!r||r.ok!==true)throw new Error('save-failed');
+        finish('已保存基调选择 → '+(r.path||'我的基调选择.json')+'（未选原稿）',true);
+      }).catch(function(){
+        finish('未保存：基调选择只在内存里，请重试或用本机 style_picker',false);
+      });
+    }
+    // 浏览器 / --serve 没有原生写盘通道：下载兜底，并如实说明放哪
+    var blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+    var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download='我的基调选择.json';a.click();
+    finish('已下载 我的基调选择.json；请放到程序所在目录，下次出稿生效',true);
+  }
+  function skipTone(){saveTone({book:val('tnBook')||bookName,skip:true,tone_mode:'auto'});}
+  var tnSave=document.getElementById('tnSave');
+  if(tnSave)tnSave.addEventListener('click',function(){
+    var cat=val('tnCat');
+    if(!cat){setToneStat('还没选「作品类型」。不想选就点「跳过，按书名自动匹配」。','err');return;}
+    saveTone({book:val('tnBook')||bookName,channel:val('tnCh'),category:cat,
+      moods:[val('tnMood'),val('tnMood2')].filter(Boolean),
+      styles:[val('tnSt1'),val('tnSt2'),val('tnSt3')].filter(Boolean),
+      sfx_override:val('tnSfx'),note:(document.getElementById('tnNote')||{}).value||'',
+      skip:false,tone_mode:'choice'});
+  });
+  var tnSkip=document.getElementById('tnSkip');
+  if(tnSkip)tnSkip.addEventListener('click',skipTone);
+  var tnClose=document.getElementById('tnClose');
+  if(tnClose)tnClose.addEventListener('click',function(){goPane('review');});
+  paintReviewMeta();
+
+  var navs=[].slice.call(document.querySelectorAll('.nav[data-pane]'));
+  // ===== 逐条评审：样章原文直接排版，建议做成彩色块；点色块＝打开这一条的评审 =====
+  // 数据全部来自本项目 评审/评审数据.json：sample 是正文，recs 是建议。
+  // 卡片本体仍由源评审页脚本生成（处置 / 问题类型 / 新增 / 备注都在里面），这里只在点击时把它
+  // 搬进弹窗、关掉再放回原位 —— buildPayload() 永远在同一份 DOM 里取答案，不改源页逻辑。
+  var MSORD=[],rvUid=null,rvHome=null;
+  function recList(){
+    // 与源页同一口径：音乐「结束」这类用户不敏感的不列；
+    // 「每行 +」手工新增的条目也要画进样章，否则用户看不见自己刚建的东西。
+    var base=(window.SEED||[]).filter(function(r){return !(r.kind==='music'&&r.after);});
+    var adds=(window.__reviewAdds?window.__reviewAdds():[]).map(function(e){
+      return {uid:e.uid,line:e.line,after:false,kind:e.kind,text:e.text,
+        bucket:e.type||e.bucket,provenance:'用户新增',added:true};
+    });
+    return base.concat(adds);
+  }
+  function recOf(uid){
+    var a=recList();
+    for(var i=0;i<a.length;i++){if(String(a[i].uid)===String(uid))return a[i];}
+    return null;
+  }
+  function kindMeta(k){
+    var m={music:['mus','音乐'],transition:['trn','转场'],sfx_scene:['scn','场景'],
+      sfx_combo:['scn','音效组合'],sfx:['sfx','音效']}[k];
+    return {c:m?m[0]:'sfx',n:m?m[1]:'建议'};
+  }
+  // 纯文本兜底（源页脚本整段缺失时用），正常路径一律走下面的 msHTML。
+  // 这里的尾注剥离与 render_docx.TAIL_NOTE_PATTERN 同源；源页脚本在时直接用注入版。
+  // 书级基调说明是用户自己选的、系统暂定/兜底标了也没意义，一律不展示。
+  var msTailRE=/[（〔](?:本书风格|本书基调|本书整体风格|全书基调|全书禁用|本书避用|基调兜底|基调：|少用：|规则层配乐|系统暂定|系统兜底)[^）〕]*[）〕]/g;
+  function msText(s){
+    var t=String(s||'');
+    t=window.__stripTailNotes?window.__stripTailNotes(t):t.replace(msTailRE,'');
+    return t.replace(/｜找素材：/g,'｜推荐素材：')
+      .replace(/全书基调：/g,'本书整体风格：').replace(/全书禁用：/g,'本书避用：')
+      .replace(/（参考：[^）]*）/g,'');
+  }
+  // 彩色块与评审框共用源页注入的 __materialHTML：同一套词汇 + 尾注剥离 + 两个搜索地址。
+  // 以前块里只留「推荐素材：英文关键词」，和评审框、成品 Word 三处信息对不上。
+  function msHTML(s){
+    if(typeof window.__materialHTML==='function')return window.__materialHTML(s);
+    return esc(msText(s));
+  }
+  function blockHTML(r){
+    var m=kindMeta(r.kind);
+    if(r.added){
+      // 手工新增：不是处置卡，点开是「编辑这条新增」，右上角 × 直接移除。
+      return '<div class="msb k-'+m.c+' msb-add" data-uid="'+esc(r.uid)+'" data-line="'+r.line+'">'
+        +'<span class="msb-h"><span class="msb-k">'+m.n+' · 手工新增</span>'
+        +'<span class="msb-q">'+esc(r.bucket||'')+'</span>'
+        +'<button type="button" class="msb-rm" data-rm="'+esc(r.uid)+'" title="移除这条新增">×</button></span>'
+        +'<span class="msb-t">'+msHTML(r.text)+'</span></div>';
+    }
+    // 用 div + role=button：<button> 里再嵌两个 <a> 是非法 HTML，链接会点不动。
+    return '<div class="msb k-'+m.c+'" role="button" tabindex="0" data-uid="'+r.uid+'">'
+      +'<span class="msb-h"><span class="msb-k">'+m.n+'</span>'
+      +'<span class="msb-q">'+esc(r.bucket||'')+'</span><span class="msb-d"></span></span>'
+      +'<span class="msb-t">'+msHTML(r.text)+'</span></div>';
+  }
+  function hex6(v){
+    var s=String(v||'').trim().replace(/^#/,'');
+    return /^[0-9A-Fa-f]{6}$/.test(s)?'#'+s.toUpperCase():'';
+  }
+  // 源稿配色 1:1 还原：按 run 上色，色值就是 docx 里的 w:shd/w:color。
+  // 安全：色值只认 6 位十六进制；文字一律 esc。
+  // 兜底：runs 拼不回原句就退回纯文本 —— 宁可没颜色，绝不能让样章缺字。
+  function msLineHTML(l){
+    var runs=(l&&l.runs)||[],plain=String((l&&l.text)||'');
+    if(!runs.length)return esc(plain);
+    var out='',joined='';
+    runs.forEach(function(r){
+      var t=String((r&&r.text)||'');
+      if(!t)return;
+      joined+=t;
+      var bg=hex6(r&&r.bg),fg=hex6(r&&r.fg),st='';
+      if(bg)st+='background:'+bg+';';
+      if(fg)st+='color:'+fg+';';
+      out+=st?('<span class="ms-run" style="'+st+'">'+esc(t)+'</span>'):esc(t);
+    });
+    if(joined.replace(/\\s/g,'')!==plain.replace(/\\s/g,''))return esc(plain);
+    return out;
+  }
+  function renderManuscript(){
+    var box=document.getElementById('manuscript');
+    if(!box)return;
+    MSORD=[];
+    var recs=recList();
+    var S=window.SAMPLE||null;
+    var lines=(S&&S.lines)?S.lines:[];
+    // 没有建议但有正文时也要排版：每行的「+」就是用户手工插入建议的入口。
+    if(!lines.length&&!recs.length){box.innerHTML='';buildRail();return;}
+    var textOf={},runsOf={},nums={},by={},sepOf={};
+    lines.forEach(function(l){var k=String(l.line);textOf[k]=l.text||'';
+      runsOf[k]=l.runs||[];nums[k]=1;if(l.sep)sepOf[k]=true;});
+    recs.forEach(function(r){var k=String(r.line);(by[k]=by[k]||[]).push(r);nums[k]=1;});
+    var sorted=Object.keys(nums).map(Number).sort(function(a,b){return a-b;});
+    var plines=lines.filter(function(l){return !l.sep;}).length;
+    var M=REVIEW.meta||{},bk=(S&&S.book)||M.book||'';
+    bk=String(bk).replace(/[.](docx|txt|md|odt)$/i,'');
+    var h='<div class="ms-head"><div class="ms-h1">'+esc(M.chapter||'样章')+'</div>'
+      +'<div class="ms-h2">'+(bk?('《'+esc(bk)+'》 · '):'')+(plines||sorted.length)+' 段 · '
+      +recs.length+' 条建议 · 已处置 <b id="msDone">0</b> 条</div>'
+      +'<div class="ms-h3">彩色的块就是这一行的音效 / 音乐建议，点一下打开评审；'
+      +'处置完按「下一条」继续。默认全部「保留」，不动它也算确认。</div></div>';
+    sorted.forEach(function(n){
+      var k=String(n),tx=textOf[k],rs=by[k]||[];
+      if(sepOf[k]){
+        h+='<div class="ms-ch" data-line="'+n+'">'+esc(tx||'')+'</div>';
+        return;
+      }
+      if(!tx&&!rs.length)return;
+      h+='<div class="ms-l" data-line="'+n+'">'
+        +'<button type="button" class="ms-add" data-add="'+n+'" '
+        +'title="在第 '+n+' 行手工新增一条建议（含音乐）" aria-label="在第 '+n+' 行新增建议">+</button>'
+        +'<div class="ms-num">'+n+'</div><div class="ms-body">';
+      rs.forEach(function(r){if(!r.after){
+        if(!r.added)MSORD.push(String(r.uid));   // 手工新增没有处置卡，不进「上一条/下一条」
+        h+=blockHTML(r);
+      }});
+      if(tx)h+='<p class="ms-t">'+msLineHTML({text:tx,runs:runsOf[k]})+'</p>';
+      rs.forEach(function(r){if(r.after){MSORD.push(String(r.uid));h+=blockHTML(r);}});
+      h+='</div></div>';
+    });
+    box.innerHTML=h;
+    if(!box.__bound){
+      box.__bound=true;
+      box.addEventListener('click',function(e){
+        var t=e.target;
+        // ① 手工新增块右上角的 ×
+        var rm=t;
+        while(rm&&rm!==box&&!(rm.getAttribute&&rm.getAttribute('data-rm')))rm=rm.parentNode;
+        if(rm&&rm!==box&&rm.getAttribute('data-rm')){
+          e.preventDefault();
+          if(window.__removeSuggestion)window.__removeSuggestion(rm.getAttribute('data-rm'));
+          stat('已移除这条新增','var(--ok)');
+          return;
+        }
+        // ② 每行前面的浮动 +
+        var add=t;
+        while(add&&add!==box&&!(add.getAttribute&&add.getAttribute('data-add')))add=add.parentNode;
+        if(add&&add!==box&&add.getAttribute('data-add')){
+          e.preventDefault();openNew(add.getAttribute('data-add'),null);return;
+        }
+        // ③ 建议块：原有的打开处置卡；手工新增的打开编辑弹窗
+        while(t&&t!==box&&!(t.getAttribute&&t.getAttribute('data-uid')))t=t.parentNode;
+        if(!t||t===box)return;
+        e.preventDefault();
+        if(t.classList&&t.classList.contains('msb-add')){
+          openNew(t.getAttribute('data-line'),t.getAttribute('data-uid'));return;
+        }
+        openCard(t.getAttribute('data-uid'));
+      });
+      // 彩色块改成 div[role=button] 后补键盘可达（Enter / 空格），链接上不触发。
+      box.addEventListener('keydown',function(e){
+        if(e.key!=='Enter'&&e.key!==' ')return;
+        if(e.target&&e.target.closest&&e.target.closest('a'))return;
+        var t=e.target;
+        while(t&&t!==box&&!(t.getAttribute&&t.getAttribute('data-uid')))t=t.parentNode;
+        if(!t||t===box||t.getAttribute('role')!=='button')return;
+        e.preventDefault();openCard(t.getAttribute('data-uid'));
+      });
+    }
+    syncBlocks();
+    buildRail();
+  }
+  // ===== 右侧刻度轨：WorkBuddy 式缩略滚动条 =====
+  // 一条建议一个刻度；悬停出「第N行 + 摘要」，点击/拖动跳转，滚动时高亮视口内刻度。
+  // 旧版两列评审有过 #revRail，02:0x 改单列时一并删了；这里按新的 #reviewWrap 重建。
+  var RAIL=[],railDragging=false;
+  function buildRail(){
+    var rail=document.getElementById('msRail'),wrap=document.getElementById('reviewWrap');
+    if(!rail||!wrap)return;
+    var lines=[].slice.call(wrap.querySelectorAll('.ms-l'));
+    if(!lines.length){RAIL=[];rail.innerHTML='';return;}
+    var H=rail.clientHeight||400,pad=8,span=Math.max(1,H-pad*2),h='';
+    RAIL=lines.map(function(el,i){
+      var ln=el.getAttribute('data-line')||String(i+1);
+      var blocks=[].slice.call(el.querySelectorAll('.msb'));
+      var kind='',sum='';
+      if(blocks.length){
+        var k=blocks[0].querySelector('.msb-k'),t=blocks[0].querySelector('.msb-t');
+        kind=k?(k.textContent||'').trim():'';
+        sum=t?(t.textContent||'').trim():'';
+      }
+      var p=el.querySelector('.ms-t');
+      if(p){
+        var tx=(p.textContent||'').replace(/\\s+/g,' ').trim();
+        sum=(sum?sum+'　｜　':'')+tx.slice(0,60)+(tx.length>60?'…':'');
+      }
+      var km=/k-(mus|sfx|scn|trn)/.exec(blocks.length?blocks[0].className:'');
+      return {line:ln,kind:kind,sum:sum,k:km?km[1]:'',el:el};
+    });
+    RAIL.forEach(function(d,i){
+      var top=pad+span*(RAIL.length>1?i/(RAIL.length-1):0);
+      h+='<div class="tick'+(d.k?' k-'+d.k+' has':'')+'" data-i="'+i+'" data-line="'+d.line+'" '
+        +'style="top:'+Math.round(top)+'px"></div>';
+    });
+    h+='<div class="view" id="railView"></div><div class="tip" id="railTip"><b></b><span></span></div>';
+    rail.innerHTML=h;
+    if(!rail.__bound){
+      rail.__bound=true;
+      rail.addEventListener('mouseover',function(e){
+        var t=e.target;
+        if(!t||!t.classList||!t.classList.contains('tick'))return;
+        var d=RAIL[Number(t.getAttribute('data-i'))]||{};
+        var tip=rail.querySelector('.tip');if(!tip)return;
+        tip.querySelector('b').textContent='第 '+d.line+' 行'+(d.kind?(' · '+d.kind):'');
+        tip.querySelector('span').textContent=d.sum||'（这一行有建议）';
+        var top=parseFloat(t.style.top)||0;
+        tip.style.top=Math.max(4,Math.min(top-14,(rail.clientHeight||400)-92))+'px';
+        tip.classList.add('on');
+      });
+      rail.addEventListener('mouseout',function(e){
+        if(e.target&&e.target.classList&&e.target.classList.contains('tick')){
+          var tip=rail.querySelector('.tip');if(tip)tip.classList.remove('on');
+        }
+      });
+      rail.addEventListener('click',function(e){
+        var t=e.target;
+        if(!t||!t.classList||!t.classList.contains('tick'))return;
+        var d=RAIL[Number(t.getAttribute('data-i'))];
+        if(d&&d.el&&wrap){
+          var y=d.el.offsetTop;
+          wrap.scrollTop=Math.max(0,y-46);
+        }
+        railSync();
+      });
+      rail.addEventListener('mousedown',function(e){
+        if(e.target&&e.target.classList&&e.target.classList.contains('tick'))return;
+        railDragging=true;railDrag(e);e.preventDefault();
+      });
+      document.addEventListener('mousemove',function(e){if(railDragging)railDrag(e);});
+      document.addEventListener('mouseup',function(){railDragging=false;});
+    }
+    if(!wrap.__railBound){
+      wrap.__railBound=true;
+      wrap.addEventListener('scroll',function(){railSync();},{passive:true});
+    }
+    railSync();
+  }
+  function railDrag(e){
+    var rail=document.getElementById('msRail'),wrap=document.getElementById('reviewWrap');
+    if(!rail||!wrap)return;
+    var r=rail.getBoundingClientRect(),pad=8;
+    var f=Math.max(0,Math.min(1,(e.clientY-r.top-pad)/Math.max(1,r.height-pad*2)));
+    wrap.scrollTop=f*Math.max(0,wrap.scrollHeight-wrap.clientHeight);
+  }
+  function railSync(){
+    var rail=document.getElementById('msRail'),wrap=document.getElementById('reviewWrap');
+    if(!rail||!wrap)return;
+    var H=rail.clientHeight||400,pad=8,span=Math.max(1,H-pad*2);
+    var total=Math.max(1,wrap.scrollHeight),vh=wrap.clientHeight||1,st=wrap.scrollTop;
+    var view=rail.querySelector('.view');
+    if(view){
+      view.style.top=(pad+span*st/total)+'px';
+      view.style.height=Math.max(10,span*Math.min(1,vh/total))+'px';
+    }
+    [].slice.call(rail.querySelectorAll('.tick')).forEach(function(t){
+      var d=RAIL[Number(t.getAttribute('data-i'))];
+      if(!d||!d.el)return;
+      var y=d.el.offsetTop;
+      t.classList.toggle('on',y>=st-16&&y<st+vh);
+    });
+  }
+  window.addEventListener('resize',function(){buildRail();});
+
+  // ===== 手工新增弹窗：任意行（含没有建议的行）都能建一条，类型含「音乐」 =====
+  var nmModal=document.getElementById('newModal'),nmLine=0,nmUid=null;
+  function nmErr(msg){
+    var e=document.getElementById('nmErr');
+    if(e){e.textContent=msg||'';e.hidden=!msg;}
+  }
+  function closeNew(){if(nmModal)nmModal.hidden=true;nmUid=null;}
+  function openNew(line,uid){
+    nmLine=Number(line)||0;nmUid=uid||null;
+    var title=document.getElementById('nmTitle'),kind=document.getElementById('nmKind'),
+        text=document.getElementById('nmText'),save=document.getElementById('nmSave'),
+        rm=document.getElementById('nmRemove');
+    if(!title||!kind||!text||!save)return;
+    title.textContent='第 '+nmLine+' 行 · '+(nmUid?'编辑这条新增':'手工新增建议');
+    save.textContent=nmUid?'保存修改':'添加这条建议';
+    if(rm)rm.hidden=!nmUid;
+    var types=window.__addTypes?window.__addTypes():
+      ['单独音效','音效组合','场景氛围搭建','转场','音乐'];
+    kind.innerHTML=types.map(function(t){return '<option>'+esc(t)+'</option>';}).join('');
+    if(nmUid){
+      var list=window.__reviewAdds?window.__reviewAdds():[],e=null;
+      for(var i=0;i<list.length;i++)if(String(list[i].uid)===String(nmUid))e=list[i];
+      if(!e){stat('这条新增已经不在了','var(--warn)');return;}
+      kind.value=e.type||types[0];
+      text.value=String(e.text||'').replace(/^（[^）]{1,8}）：/,'');
+    }else{
+      kind.value='音乐';   // 默认给最缺的能力：插一段配乐
+      text.value='';
+    }
+    nmErr('');
+    if(nmModal)nmModal.hidden=false;
+    setTimeout(function(){text.focus();},0);
+  }
+  (function bindNewModal(){
+    var x=document.getElementById('nmClose'),c=document.getElementById('nmCancel'),
+        s=document.getElementById('nmSave'),r=document.getElementById('nmRemove');
+    if(x)x.onclick=closeNew;
+    if(c)c.onclick=closeNew;
+    if(nmModal)nmModal.addEventListener('click',function(e){if(e.target===nmModal)closeNew();});
+    if(s)s.onclick=function(){
+      var kind=document.getElementById('nmKind'),text=document.getElementById('nmText');
+      var wasEdit=!!nmUid;
+      var res=wasEdit
+        ? window.__updateSuggestion(nmUid,kind.value,text.value)
+        : window.__addSuggestion(nmLine,kind.value,text.value);
+      if(!res||!res.ok){nmErr((res&&res.msg)||'没能添加，请再试一次');return;}
+      closeNew();
+      stat(wasEdit?'已保存这条新增':('已在第 '+nmLine+' 行新增一条'+kind.value+'建议'),'var(--ok)');
+    };
+    if(r)r.onclick=function(){
+      if(!nmUid)return;
+      if(window.__removeSuggestion)window.__removeSuggestion(nmUid);
+      closeNew();stat('已移除这条新增','var(--ok)');
+    };
+  })();
+  // 手工新增（源页 ADDS）变化后，样章和刻度轨都要重画
+  window.__onAddChange=function(){renderManuscript();};
+  function dispOf(uid){
+    var el=document.querySelector('input[name="d'+uid+'"]:checked');
+    var nt=document.querySelector('textarea[data-note="'+uid+'"]');
+    return {v:el?el.value:'keep',note:nt?(nt.value||'').trim():''};
+  }
+  function syncBlocks(){
+    var done=0;
+    [].slice.call(document.querySelectorAll('.msb')).forEach(function(b){
+      var d=dispOf(b.getAttribute('data-uid'));
+      var on=!!((d.v&&d.v!=='keep')||d.note);
+      b.classList.toggle('done',on);
+      if(on)done++;
+    });
+    var el=document.getElementById('msDone');if(el)el.textContent=done;
+    return done;
+  }
+  // ===== 评审弹窗：一次只看一条，处置控件原样搬进来 =====
+  var rvModal=document.getElementById('rvModal'),rvBody=document.getElementById('rvBody');
+  function detachCard(){
+    if(!rvUid)return;
+    var c=document.querySelector('#rvBody .card[data-uid="'+rvUid+'"]');
+    if(c&&rvHome&&rvHome.appendChild)rvHome.appendChild(c);
+    // 「新增其他类型」产生的卡片没有原位置，收回隐藏容器（buildPayload 仍读得到）
+    [].slice.call(rvBody.querySelectorAll('.addcard')).forEach(function(x){
+      var holder=document.getElementById('reviewCards');if(holder)holder.appendChild(x);
+    });
+    rvUid=null;rvHome=null;rvBody.innerHTML='';
+    syncBlocks();
+  }
+  function closeCard(){detachCard();if(rvModal)rvModal.hidden=true;}
+  function openCard(uid){
+    var c=document.querySelector('#reviewCards .card[data-uid="'+uid+'"]');
+    if(!c){stat('这一条没有可处置的卡片','var(--warn)');return;}
+    detachCard();
+    rvUid=String(uid);rvHome=c.parentNode;
+    rvBody.appendChild(c);rvBody.scrollTop=0;
+    var r=recOf(uid)||{},i=MSORD.indexOf(String(uid));
+    var ln=document.getElementById('rvLine');
+    if(ln)ln.textContent='第 '+(r.line||'?')+' 行 · '+kindMeta(r.kind).n;
+    var ps=document.getElementById('rvPos');
+    if(ps)ps.textContent=(i>=0?(i+1):'?')+' / '+MSORD.length;
+    if(rvModal)rvModal.hidden=false;
+  }
+  function stepCard(d){
+    if(!MSORD.length)return;
+    var i=MSORD.indexOf(rvUid);
+    if(i<0)i=0;
+    var j=i+d;
+    if(j<0){stat('已经是第一条');return;}
+    if(j>=MSORD.length){stat('已经是最后一条');return;}
+    openCard(MSORD[j]);
+  }
+  (function bindReviewModal(){
+    var x=document.getElementById('rvClose');if(x)x.onclick=closeCard;
+    var b=document.getElementById('rvBack');if(b)b.onclick=closeCard;
+    var pv=document.getElementById('rvPrev');if(pv)pv.onclick=function(){stepCard(-1);};
+    var nx=document.getElementById('rvNext');if(nx)nx.onclick=function(){stepCard(1);};
+    var kp=document.getElementById('rvKeepNext');
+    if(kp)kp.onclick=function(){
+      var e=document.querySelector('input[name="d'+rvUid+'"][value="keep"]');
+      if(e){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}
+      syncBlocks();stepCard(1);
+    };
+    if(rvModal)rvModal.addEventListener('click',function(e){if(e.target===rvModal)closeCard();});
+    document.addEventListener('keydown',function(e){
+      if(nmModal&&!nmModal.hidden){
+        if(e.key==='Escape'){e.preventDefault();closeNew();}
+        return;
+      }
+      if(!rvModal||rvModal.hidden)return;
+      var tg=e.target||{},typing=/^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName||'');
+      if(e.key==='Escape'){e.preventDefault();closeCard();}
+      else if(!typing&&e.key==='ArrowLeft'){e.preventDefault();stepCard(-1);}
+      else if(!typing&&e.key==='ArrowRight'){e.preventDefault();stepCard(1);}
+    });
+    // 弹窗里点「新增其他类型」：新卡片要出现在眼前，否则用户以为没加上
+    var ra=window.renderAddCard;
+    if(typeof ra==='function'){
+      window.renderAddCard=function(ln,entry){
+        ra(ln,entry);
+        if(rvModal&&!rvModal.hidden&&rvBody){
+          var c=document.getElementById('addcard'+entry.uid);
+          if(c)rvBody.appendChild(c);
+        }
+      };
+    }
+  })();
+  // 顶部「本次统计」：往下滚收起，往上滚再出现
+  (function bindStatsHeadroom(){
+    var bar=document.getElementById('statsbar'),el=document.getElementById('reviewWrap');
+    if(!bar||!el)return;
+    var last=0;
+    el.addEventListener('scroll',function(){
+      var y=el.scrollTop||0;
+      if(y<=6){bar.classList.remove('hide');last=y;return;}
+      var d=y-last;
+      if(d>10){bar.classList.add('hide');last=y;}
+      else if(d<-10){bar.classList.remove('hide');last=y;}
+    },{passive:true});
+  })();
+
+  function showPane(p){
+    // 生成锁：进行期间禁止切回评审区（只暴露「项目文件」），避免误触确认
+    if(GEN_LOCK&&p==='review')return;
+    var sec=document.getElementById('pane-'+p);
+    if(!sec)return;
+    [].slice.call(document.querySelectorAll('main.content > section.pane')).forEach(function(s){
+      s.classList.toggle('active', s.id==='pane-'+p);
+    });
+    var ct=document.querySelector('main.content');
+    if(ct)ct.classList.toggle('pr-review', p==='review');
+    navs.forEach(function(n){n.classList.toggle('active', n.dataset.pane===p);});
+    // 处置按钮属于评审界面：只有「有项目 + 正在看评审」时才出现
+    var tb=document.getElementById('tbActions');
+    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&p==='review');
+    var sb=document.getElementById('statsbar');
+    if(sb)sb.classList.remove('hide');
+    paintReviewGate();
+    if(p!=='review')closeCard();
+    if(p==='review')renderManuscript();
+    else if(p==='files')renderFiles();
+    else if(p==='manual')renderManual();
+    else if(p==='tone')initTone();
+  }
+  // goPane 给菜单 / 快捷键用：找到对应 nav 并触发（统一走 showPane）
+  function goPane(p){
+    var n=document.querySelector('.nav[data-pane="'+p+'"]');
+    if(n)n.click();else showPane(p);
+  }
+  navs.forEach(function(n){
+    n.addEventListener('click',function(){showPane(n.dataset.pane);});
+  });
+
+  // 统计条的数字来自当前项目的评审数据，不能是打包时的常量
+  function renderStatsBar(){
+    var bar=document.getElementById('statsbar');
+    if(!bar)return;
+    if(!REVIEW.ready){bar.innerHTML='';return;}
+    var M=REVIEW.meta||{},SC=M.counts||{};
+    var items=[['建议总数',REVIEW.count,'条'],
+      ['单独音效',SC.sfx_lines||0,'条'],
+      ['音效组合',SC.combo_sets||0,'组'],
+      ['场景搭建',SC.scene_builds||0,'处'],
+      ['音乐',SC.music_tracks||0,'段'],
+      ['转场',SC.transitions||0,'处'],
+      ['音乐覆盖',Math.round((SC.music_coverage||0)*100),'%']];
+    var h='<div class="sb-t">本次统计</div>';
+    items.forEach(function(c){
+      h+='<div class="sb-i"><span>'+c[0]+'</span><b>'+c[1]+'</b><span>'+c[2]+'</span></div>';
+    });
+    bar.innerHTML=h;
+  }
+  // 章节名 / 条数只在本项目有数据时才写，避免把别的书的名字留在标题栏
+  function paintReviewMeta(){
+    var M=REVIEW.meta||{},n=REVIEW.ready?REVIEW.count:0;
+    var chap=M.chapter||'';
+    document.title='米糕声音坊 · 音效工作台'+(chap?(' · '+chap):'');
+    var nc=document.getElementById('navCount');if(nc)nc.textContent=n;
+    var ci=document.getElementById('chapinfo');
+    if(ci)ci.textContent=chap?(chap+' · '+(M.grade||'')+' · '+n+' 条建议'):'';
+    renderStatsBar();
+  }
+
+  function refresh(){
+    var done=0;
+    SEED.forEach(function(r){
+      var el=document.querySelector('input[name="d'+r.uid+'"]:checked');
+      if(el&&el.value!=='keep')done++;
+    });
+    var pg=document.getElementById('progress');
+    if(pg)pg.textContent='已调整 '+done+' / '+SEED.length;
+    syncBlocks();
+  }
+  refresh();
+
+  var bt=document.getElementById('buildtag');
+  var bm=document.querySelector('meta[name="app-build"]');
+  if(bt&&bm)bt.textContent=bm.getAttribute('content');
+
+  // ===== 浅色 / 深色模式：只切 <html data-theme>，颜色全在 CSS 变量里 =====
+  // 记忆写在 localStorage['migao.theme']，WebView2 的用户数据目录随包走，重启还记得。
+  var THEME_KEY='migao.theme';
+  function themeNow(){
+    return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light';
+  }
+  function paintTheme(t){
+    var dark=(t==='dark');
+    if(dark)document.documentElement.setAttribute('data-theme','dark');
+    else document.documentElement.removeAttribute('data-theme');
+    var ic=document.getElementById('themeIcon');
+    var lb=document.getElementById('themeLabel');
+    var MOON='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
+      +' stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+      +'<path d="M20.4 14.6A8.6 8.6 0 1 1 9.4 3.6a6.9 6.9 0 0 0 11 11Z"/></svg>';
+    var SUN='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"'
+      +' stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+      +'<circle cx="12" cy="12" r="4.1"/>'
+      +'<path d="M12 2.6v2.1M12 19.3v2.1M2.6 12h2.1M19.3 12h2.1'
+      +'M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M18.7 5.3l-1.5 1.5M6.8 17.2l-1.5 1.5"/></svg>';
+    if(ic)ic.innerHTML=dark?SUN:MOON;
+    if(lb)lb.textContent=dark?'浅色':'深色';
+    var b=document.getElementById('themeBtn');
+    if(b)b.title=dark?'切回浅色模式':'切到深色模式';
+  }
+  function initTheme(){
+    var t='light';
+    try{t=localStorage.getItem(THEME_KEY)||'light';}catch(e){}
+    paintTheme(t);
+    var b=document.getElementById('themeBtn');
+    if(b)b.onclick=function(){
+      var nxt=themeNow()==='dark'?'light':'dark';
+      paintTheme(nxt);
+      try{localStorage.setItem(THEME_KEY,nxt);}catch(e){}
+      stat(nxt==='dark'?'已切到深色模式':'已切回浅色模式');
+    };
+  }
+  initTheme();
+
+  var modal=document.getElementById('aboutModal');
+  var ab=document.getElementById('aboutBtn');
+  var ac=document.getElementById('aboutClose');
+  var abBuild=document.getElementById('aboutBuild');
+  if(abBuild&&bm)abBuild.textContent=bm.getAttribute('content');
+  if(ab&&modal){
+    ab.addEventListener('click',function(){modal.hidden=false;});
+    if(ac)ac.addEventListener('click',function(){modal.hidden=true;});
+    modal.addEventListener('click',function(e){if(e.target===modal)modal.hidden=true;});
+    document.addEventListener('keydown',function(e){
+      if(e.key==='Escape'){modal.hidden=true;if(toneModal)toneModal.hidden=true;}
+    });
+  }
+
+  // ===== 确认按钮：优先写进项目目录，失败才回落旧通道 =====
+  // 已选原稿 → 项目目录/评审/我的处置.json（带 project_id / source_sha256 / line_base）；
+  // 未选原稿 → 桌面壳写 exe 同级 我的处置.json；浏览器 / --serve 沿用同源 POST /submit。
+  // 只有真保存成功才显示绿色；任何失败都如实显示琥珀色「未保存」。
+  function saveLegacy(payload,n,prefix){
+    var body=JSON.stringify(payload,null,2);
+    stat('正在提交…','var(--ink-50)');
+    var job;
+    try{
+      if(NATIVE){
+        job=native('migao.saveFeedback',payload).then(function(r){
+          if(!r||r.ok!==true)throw new Error('save-failed');
+          return '已保存 '+n+' 条'+(r.path?' → '+r.path:'');
+        });
+      }else{
+        job=fetch('submit',{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:body})
+          .then(function(r){ if(!r.ok) throw new Error('bad'); return r.text(); })
+          .then(function(t){
+            // 只有真服务会回「已保存 N 条」；静态资源回的是 HTML，不能只看状态码。
+            if(t.indexOf('已保存')!==0) throw new Error('no-server');
+            return t;
+          });
+      }
+    }catch(e){ job=Promise.reject(e); }
+    return job.then(function(t){
+      stat((prefix?prefix+'；':'')+'已确认 ✓ '+t+'，可以继续推进','var(--ok)');
+    }).catch(function(){
+      window.__lastPayload=body;
+      stat('未保存：保存通道没回应（'+n+' 条只在内存里）','var(--warn)');
+    });
+  }
+  function saveProject(){
+    var payload=buildPayload();
+    var n=payload.entries.length;
+    if(!PROJ||!NATIVE)return saveLegacy(payload,n);
+    var p=pjoin(projFile('评审'),'我的处置.json');
+    stat('正在保存项目…','var(--ink-50)');
+    return ensureDir(projFile('评审')).catch(function(){}).then(function(){
+      return writeJson(p,attach(payload));
+    }).then(function(r){
+      if(!r||!r.ok)throw new Error('write-failed');
+      PROJ.stage='reviewed';PROJ.files=PROJ.files||{};PROJ.files['我的处置.json']=p;
+      return writeProjectFile();
+    }).then(function(){
+      stat('已确认 ✓ 保存 '+n+' 条 → '+p,'var(--ok)');
+      renderFlow();
+      // 确认处置＝要出成品：直接开跑，不让用户再点第二次
+      openNextStep('deliver');
+    }).catch(function(){
+      return saveLegacy(payload,n,'项目目录写入失败，已回落旧通道');
+    });
+  }
+  window.submitFeedback=function(){saveProject();};
+
+  var zoomLevel=1;
+  function applyZoom(silent){
+    var app=document.querySelector('.app');
+    if(app){
+      app.style.zoom=zoomLevel;
+      // zoom 只按倍率放大绘制，不会把「可用宽度」同步缩小 —— 结果 150% 时右侧一截直接跑到窗口外，
+      // 「未选原稿」「确认修改完毕」点不到，下边状态栏也看不见。
+      // 把逻辑尺寸按 1/倍率 反算回去，缩放后再乘回来正好铺满视口。
+      var w=document.documentElement.clientWidth;
+      var h=document.documentElement.clientHeight;
+      if(w>0)app.style.width=(w/zoomLevel)+'px';
+      if(h>0)app.style.height=(h/zoomLevel)+'px';
+    }
+    if(!silent)stat('缩放 '+Math.round(zoomLevel*100)+'%');
+  }
+  // 拖动窗口 / 最大化都要重算，否则固定 px 会留下白边
+  window.addEventListener('resize',function(){applyZoom(true);});
+  applyZoom(true);
+  // 打开项目时自愈旧数据：早期「头三章合并」每章都从 uid=0 重新编号，
+  // 同一份评审数据里会有多个同 uid 的条目。uid 是卡片 DOM id / 单选组名 /
+  // 备注框索引的唯一键，重名时 onDisp 会去改隐藏容器里另一张同名卡片，
+  // 弹窗里点「修改 / 新增 / 删除」界面毫无变化。只在 uid 重复或非法时按
+  // 数组顺序重编，本来合法的数据原样保留；这样旧 评审数据.json 不用重新生成。
+  (function(){
+    var orig=window.__loadReview;
+    if(typeof orig!=='function')return;
+    window.__loadReview=function(data){
+      var rs=data&&data.recs;
+      if(Object.prototype.toString.call(rs)==='[object Array]'){
+        var seen={},bad=false;
+        rs.forEach(function(r){
+          var u=r.uid,k=String(u);
+          if(typeof u!=='number'||!isFinite(u)||u<0||u!==Math.floor(u)||seen[k])bad=true;
+          seen[k]=1;
+        });
+        if(bad)rs.forEach(function(r,i){r.uid=i;});
+      }
+      return orig(data);
+    };
+  })();
+  function resetAll(){
+    SEED.forEach(function(r){
+      var k=document.querySelector('input[name="d'+r.uid+'"][value="keep"]');
+      if(k)k.checked=true;
+      var note=document.querySelector('textarea[data-note="'+r.uid+'"]');
+      if(note)note.value='';
+    });
+    HIST.push(CUR);CUR=snap();HFUT=[];refresh();
+    stat('已清除所有处置');
+  }
+  // ===== 撤销 / 重做：按处置快照，程序回写不会触发 change，不会自我循环 =====
+  var HIST=[],HFUT=[],CUR=null;
+  function snap(){
+    var a=[];SEED.forEach(function(r){
+      var el=document.querySelector('input[name="d'+r.uid+'"]:checked');
+      var note=document.querySelector('textarea[data-note="'+r.uid+'"]');
+      a.push([r.uid,el?el.value:'keep',note?note.value:'']);
+    });return a;
+  }
+  function restore(a){
+    a.forEach(function(x){
+      var k=document.querySelector('input[name="d'+x[0]+'"][value="'+x[1]+'"]');
+      if(k)k.checked=true;
+      var note=document.querySelector('textarea[data-note="'+x[0]+'"]');
+      if(note)note.value=x[2];
+    });
+    refresh();
+  }
+  function undo(){if(!HIST.length){stat('没有可撤销的操作');return;}
+    HFUT.push(CUR);CUR=HIST.pop();restore(CUR);stat('已撤销');}
+  function redo(){if(!HFUT.length){stat('没有可重做的操作');return;}
+    HIST.push(CUR);CUR=HFUT.pop();restore(CUR);stat('已重做');}
+  // ===== 查找：定位到含关键字的原文 / 建议卡片 =====
+  var findQ='',findIdx=0;
+  function clearHits(){
+    [].slice.call(document.querySelectorAll('.find-hit')).forEach(function(x){x.classList.remove('find-hit');});
+  }
+  function doFind(next){
+    if(!next){
+      var q=window.prompt('查找原文或建议中的文字：',findQ||'');
+      if(q===null)return;
+      findQ=String(q).trim();findIdx=0;
+    }
+    if(!findQ){stat('没有输入查找内容');return;}
+    clearHits();
+    var cards=[].slice.call(document.querySelectorAll('.ms-l'));
+    var hits=cards.filter(function(x){return (x.textContent||'').indexOf(findQ)>=0;});
+    if(!hits.length){stat('没有找到「'+findQ+'」','var(--warn)');return;}
+    var el=hits[findIdx%hits.length];findIdx=(findIdx+1)%hits.length;
+    el.classList.add('find-hit');el.scrollIntoView({block:'center'});
+    stat('找到 '+hits.length+' 处，当前第 '+(hits.indexOf(el)+1)+' 处');
+  }
+  var LAST_ACT={};
+  function doAct(a){
+    // 生成锁：进行期间拦截确认类动作（保留 / 生成 / 切回评审 / 清除处置），
+    // 与 onNativeMenu 的菜单拦截保持一致，键盘快捷键也一并挡住。
+    if(GEN_LOCK&&(a==='keepall'||a==='reset'||a==='pane:review'||
+        a.indexOf('generate:')===0)){
+      stat('正在生成，请等这一步跑完（评审区已锁定）','var(--warn)');
+      return;
+    }
+    // 宿主快捷键与页面 keydown 可能同时触发同一个动作；合并窗口防保存两次。
+    // 缩放类用 60ms：同一毫秒级的双触发照样合并，但人手连按（>80ms）不会被吞掉。
+    var t=Date.now(), win=/^zoom/.test(a)?60:220;
+    if(LAST_ACT[a]&&t-LAST_ACT[a]<win)return;
+    LAST_ACT[a]=t;
+    act(a);
+    if(a==='export'){saveProject();}
+    else if(a==='project-new'){newProject();}
+    else if(a==='project-open'){openProjectDialog();}
+    else if(a==='project-recent'){recentProjects();}
+    else if(a==='project-addfile'){addSource();}
+    else if(a==='project-removefile'){goPane('files');stat('在「项目文件」里点某份的「移除」即可','var(--ok)');}
+    else if(a==='project-saveas'){saveProjectAs();}
+    else if(a==='project-reveal'){
+      if(PROJ)reveal(PROJ.project_dir);else stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');
+    }
+    else if(a==='project-settings'){openProjModal();}
+    else if(a==='project-info'){openProjModal();}
+    else if(a==='project-close'){closeProject();}
+    else if(a==='app-quit'){native('migao.app.quit',{}).catch(function(){});}
+    else if(a==='undo'){undo();}
+    else if(a==='redo'){redo();}
+    else if(a==='find'){doFind(false);}
+    else if(a==='findnext'){doFind(true);}
+    else if(a==='reload'){location.reload();}
+    else if(a==='keepall'){
+      if(typeof markAllKeep==='function')markAllKeep();
+      HIST.push(CUR);CUR=snap();HFUT=[];refresh();
+      stat('已全部按「保留」处理');
+    }
+    else if(a==='reset'){resetAll();}
+    else if(a==='about'){if(modal)modal.hidden=false;}
+    else if(a==='feedback'){openFeedback();}
+    else if(a==='tone'){openTone();}
+    else if(a==='tone-skip'){skipTone();}
+    else if(a==='help-tips'){toggleHelp();}
+    else if(a==='generate:one'){generateOne();}
+    else if(a==='generate:new'){generateNew();}
+    else if(a==='generate:all'){generateAll();}
+    else if(a.indexOf('pane:')===0){goPane(a.slice(5));}
+    else if(a==='zoomin'){zoomLevel=Math.min(2,zoomLevel+0.1);applyZoom();}
+    else if(a==='zoomout'){zoomLevel=Math.max(0.7,zoomLevel-0.1);applyZoom();}
+    else if(a==='zoomreset'){zoomLevel=1;applyZoom();}
+    else if(a==='flow:identify'){flowStep('identify');}
+    else if(a==='flow:sampleCount'){openProjModal(true);}
+    else if(a==='flow:outputDir'){
+      if(!PROJ)stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');
+      else ensureDir(PROJ.output_dir).catch(function(){}).then(function(){reveal(PROJ.output_dir);});
+    }
+    else if(a==='flow:sample'){flowStep('sample');}
+    else if(a==='flow:sampleView'){
+      if(PROJ&&PROJ.files&&PROJ.files['样章评审.html'])reveal(PROJ.files['样章评审.html']);
+      else {flowStep('sample');stat('还没有生成样章评审；点「生成样章评审」出样章','var(--warn)');}
+    }
+    else if(a==='flow:deliver'){flowStep('delivered');}
+    else if(a==='flow:rebuild'){flowStep('rebuild');openTone();}
+  }
+  CUR=snap();
+  document.addEventListener('change',function(e){
+    if(e.target&&e.target.name&&e.target.name.charAt(0)==='d'){
+      HIST.push(CUR);if(HIST.length>60)HIST.shift();HFUT=[];CUR=snap();refresh();
+    }
+  });
+  // 快捷键（与原生菜单并列；桌面里两者可能同时触发，由 doAct 去重）
+  document.addEventListener('keydown',function(e){
+    var k=e.key;
+    if(e.ctrlKey&&!e.shiftKey&&!e.altKey){
+      if(k==='s'){e.preventDefault();doAct('export');}
+      else if(k==='r'){e.preventDefault();doAct('reload');}
+      else if(k==='z'){e.preventDefault();doAct('undo');}
+      else if(k==='y'){e.preventDefault();doAct('redo');}
+      else if(k==='f'){e.preventDefault();doAct('find');}
+      else if(k==='1'){e.preventDefault();doAct('pane:files');}
+      else if(k==='2'){e.preventDefault();doAct('pane:tone');}
+      else if(k==='3'){e.preventDefault();doAct('pane:review');}
+      else if(k==='4'){e.preventDefault();doAct('pane:manual');}
+      else if(k==='='||k==='+'){e.preventDefault();doAct('zoomin');}
+      else if(k==='-'){e.preventDefault();doAct('zoomout');}
+      else if(k==='0'){e.preventDefault();doAct('zoomreset');}
+    }else if(e.ctrlKey&&e.shiftKey&&(k==='K'||k==='k')){
+      e.preventDefault();doAct('keepall');
+    }else if(k==='F1'){e.preventDefault();doAct('pane:manual');}
+    else if(k==='F2'){e.preventDefault();doAct('feedback');}
+    else if(k==='F3'){e.preventDefault();doAct('findnext');}
+  });
+
+  // ===== 原生菜单栏（app.json menus）→ Zig event_fn → migao.menu 事件 =====
+  // 每个菜单项都必须映射到上面真实存在的动作，不允许「点了没反应」。
+  var NATIVE_MENU={
+    'migao.project.new':'project-new','migao.project.open':'project-open',
+    'migao.project.recent':'project-recent','migao.project.addFile':'project-addfile',
+    'migao.project.removeFile':'project-removefile','migao.project.save':'export',
+    'migao.project.saveas':'project-saveas','migao.project.reveal':'project-reveal',
+    'migao.project.settings':'project-settings','migao.project.info':'project-info',
+    'migao.project.close':'project-close','migao.app.quit':'app-quit',
+    'migao.edit.undo':'undo','migao.edit.redo':'redo',
+    'migao.edit.find':'find','migao.edit.findnext':'findnext',
+    'migao.pane.files':'pane:files','migao.pane.tone':'pane:tone',
+    'migao.pane.review':'pane:review',
+    'migao.pane.manual':'pane:manual','migao.pane.help':'pane:manual',
+    'migao.zoom.in':'zoomin','migao.zoom.out':'zoomout','migao.zoom.reset':'zoomreset',
+    'migao.reload':'reload',
+    'migao.tone':'pane:tone','migao.tone.skip':'tone-skip','migao.about':'about',
+    'migao.keepall':'keepall','migao.reset':'reset',
+    'migao.generate.one':'generate:one','migao.generate.new':'generate:new','migao.generate.all':'generate:all',
+    'migao.help.tips':'help-tips','migao.save':'export','migao.feedback':'feedback'
+  };
+  function onNativeMenu(x){
+    var d=(x&&x.detail)?x.detail:x;
+    var c=d&&d.command;
+    // 生成锁：进行期间，保留 / 生成* 这类确认类命令全部拦截（等效禁用），
+    // 防止用户在评审区反复点确认或在菜单里误触发重复生成。
+    if(GEN_LOCK&&(c==='migao.keepall'||c==='migao.reset'||
+        (c&&c.indexOf('migao.generate.')===0))){
+      stat('正在生成，请等这一步跑完（评审区已锁定）','var(--warn)');
+      return;
+    }
+    if(NATIVE_MENU[c])doAct(NATIVE_MENU[c]);
+  }
+  // 只监听 CustomEvent，不要同时用 window.zero.on：
+  // 宿主 window.zero._emit(name,detail) 内部既回调 on() 注册的监听、又派发 CustomEvent，
+  // 两个都监听会让一次菜单点击执行两遍动作（保存写两次、提示弹两遍）。
+  window.addEventListener('native-sdk:migao.menu',function(e){onNativeMenu(e);});
+
+  // ===== 新增：文件管理 / 帮助提示 / 生成 / 两列样章 / 使用手册 =====
+  function helpOn(){return PROJ?PROJ.settings.help_tips!==false:true;}
+  function applyHelp(){document.body.classList.toggle('help-off',!helpOn());}
+  function setHelp(on){
+    if(PROJ){PROJ.settings=PROJ.settings||{};PROJ.settings.help_tips=on;writeProjectFile();}
+    applyHelp();
+  }
+  function toggleHelp(){var on=!helpOn();setHelp(on);stat('功能说明提示：'+(on?'开':'关'),'var(--ok)');}
+  function addSource(){
+    // 没有项目时这一步等价于新建项目：用户允许跳过引导，就不能让「打开新文件」变成死按钮
+    if(!PROJ)return newProject();
+    if(!NATIVE){stat('加入新文稿需要桌面应用（浏览器预览没有原生文件对话框）','var(--warn)');return Promise.reject();}
+    PROJ.sources=PROJ.sources||[];
+    return native('native-sdk.dialog.openFile',{title:'选择要加入的原稿（可多选：txt / md / docx / odt）',allowMultiple:true})
+      .then(function(files){
+        if(!files||!files.length){stat('已取消加入原稿','var(--ink-50)');return;}
+        var added=[],skipped=[];
+        stat('正在读取 '+files.length+' 份原稿…','var(--ink-50)');
+        return files.reduce(function(chain,f){
+          return chain.then(function(){
+            if(!/[.](txt|md|markdown|docx|odt)$/i.test(f)){skipped.push(stemOf(f)||f);return;}
+            return native('migao.project.describeSource',{source:f}).then(function(r){
+              if(!r||!r.ok||!r.source)throw new Error('describe-failed: '+f);
+              var s=r.source;
+              var dup=PROJ.sources.some(function(x){return x.sha256&&x.sha256===s.sha256;})
+                ||added.some(function(x){return x.sha256===s.sha256;});
+              if(dup){skipped.push(s.stem||s.path);return;}
+              PROJ.sources.push(s);added.push(s);
+            });
+          });
+        },Promise.resolve()).then(function(){
+          return writeProjectFile();
+        }).then(function(){
+          paintProject();
+          var fs=document.getElementById('pane-files');
+          if(fs&&fs.classList.contains('active'))renderFiles();
+          if(!added.length){
+            stat('没有加入新原稿'+(skipped.length?('（已在项目里或不支持：'+skipped.join('、')+'）'):''),'var(--warn)');
+            return;
+          }
+          stat('已加入 '+added.length+' 份原稿'+(skipped.length?('；跳过 '+skipped.length+' 份（重复或不支持）'):''),'var(--ok)');
+        });
+      }).catch(function(e){stat('加入原稿失败：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  function removeSource(idx){
+    if(!PROJ)return;
+    if(PROJ.sources.length<=1){stat('至少要保留一份原稿，否则项目进行不下去','var(--warn)');return;}
+    var s=PROJ.sources[idx];
+    if(!confirm('确定从项目移除「'+(s.stem||s.path)+'」？\\n（只是从项目里去掉，原文件不动）'))return;
+    var wasPrimary=(PROJ.primary===idx);
+    PROJ.sources.splice(idx,1);
+    if(wasPrimary)PROJ.primary=0;
+    else if(idx<PROJ.primary)PROJ.primary--;
+    writeProjectFile().then(function(){
+      paintProject();
+      var fs=document.getElementById('pane-files');
+      if(fs&&fs.classList.contains('active'))renderFiles();
+      stat('已移除 '+(s.stem||s.path),'var(--ok)');
+    });
+  }
+  function setPrimary(idx){
+    if(!PROJ)return;
+    if(idx===PROJ.primary){stat('这份已是主文稿','var(--ink-50)');return;}
+    PROJ.primary=idx;
+    writeProjectFile().then(function(){
+      paintProject();
+      var fs=document.getElementById('pane-files');
+      if(fs&&fs.classList.contains('active'))renderFiles();
+      touchIndex();
+      stat('已设为主文稿 → '+(PROJ.sources[idx].stem||PROJ.sources[idx].path),'var(--ok)');
+    });
+  }
+  function renderFiles(){
+    var box=document.getElementById('fileList');if(!box)return;
+    if(!PROJ){
+      box.innerHTML='<li class="file-empty">还没有项目。点下面的「打开新文件」选一份原稿，就当场建一个新项目；'
+        +'已有项目用「文件 → 打开项目…」。</li>';
+      return;
+    }
+    box.innerHTML='';
+    PROJ.sources.forEach(function(s,i){
+      var lb=s.line_base||{};
+      var meta=(lb.count?lb.count+' 行 · ':'')+(s.sha256?s.sha256.slice(0,8)+'…':'');
+      if(lb.status&&lb.status!=='text-ready')meta+=' · '+lb.status;
+      var li=document.createElement('li');
+      li.className='file-item'+(i===PROJ.primary?' primary':'');
+      li.innerHTML='<div class="file-ord">'+(i+1)+'</div>'
+        +'<div class="file-main"><div class="file-name">'+esc(s.stem||s.path)+'</div>'
+        +'<div class="file-meta">'+esc(s.path||'')+'</div>'
+        +'<div class="file-meta">'+esc(meta)+'</div></div>'
+        +'<div class="file-badge'+(i===PROJ.primary?' gen':'')+'">'+(i===PROJ.primary?'★ 主文稿':'原稿')+'</div>'
+        +'<div class="file-act">'
+        +'<button class="mini" data-act="up" data-i="'+i+'" title="上移"'+(i===0?' disabled':'')+'>↑</button>'
+        +'<button class="mini" data-act="down" data-i="'+i+'" title="下移"'
+        +(i===PROJ.sources.length-1?' disabled':'')+'>↓</button>'
+        +(i===PROJ.primary?'':'<button class="mini primary" data-act="primary" data-i="'+i+'">设为主文稿</button>')
+        +'<button class="mini danger" data-act="remove" data-i="'+i+'"'
+        +(PROJ.sources.length<=1?' disabled title="至少要保留一份原稿"':'')+'>移除</button>'
+        +'</div>';
+      box.appendChild(li);
+    });
+    [].slice.call(box.querySelectorAll('button[data-act]')).forEach(function(b){
+      b.addEventListener('click',function(){
+        if(b.disabled)return;
+        var i=parseInt(b.getAttribute('data-i'),10),a=b.getAttribute('data-act');
+        if(a==='primary')setPrimary(i);
+        else if(a==='up')moveSource(i,-1);
+        else if(a==='down')moveSource(i,1);
+        else removeSource(i);
+      });
+    });
+  }
+  // 调整原稿顺序（顺序即生成顺序）；主文稿跟着那份文稿走，不跟位置走
+  function moveSource(idx,d){
+    if(!PROJ)return;
+    var j=idx+d;
+    if(j<0||j>=PROJ.sources.length)return;
+    var arr=PROJ.sources,t=arr[idx];arr[idx]=arr[j];arr[j]=t;
+    if(PROJ.primary===idx)PROJ.primary=j;
+    else if(PROJ.primary===j)PROJ.primary=idx;
+    writeProjectFile().then(function(){
+      paintProject();renderFiles();
+      stat('已调整顺序：'+(arr[j].stem||arr[j].path)+' → 第 '+(j+1)+' 位','var(--ok)');
+    });
+  }
+  function renderGen(){
+    var box=document.getElementById('genBox');if(!box)return;
+    if(!PROJ){box.innerHTML='<div class="pane-head" style="color:#9c9fa5">还没有项目：先「文件 → 新建项目…」选原稿。</div>';return;}
+    var ps=primarySource();
+    box.innerHTML='<div class="step">生成由软件自己完成，你不用输命令：<br>'
+      +'· <b>生成样章评审</b>：按当前风格与基调出样章（第一章或头三章），跑完自动载入评审页；<br>'
+      +'· <b>生成全书成品</b>：按你确认过的处置重算全书，Word 放在原稿同一级文件夹。</div>'
+      +'<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">'
+      +'<button class="btn btn-primary" id="genReview">生成样章评审</button>'
+      +'<button class="btn btn-outline" id="genDeliver">生成全书成品</button></div>'
+      +(ps?'<div class="flow-p" style="margin-top:10px">当前主文稿：'+esc(ps.path)+'</div>':'');
+    var a=document.getElementById('genReview'),b=document.getElementById('genDeliver');
+    if(a)a.onclick=function(){runJob('review');};
+    if(b)b.onclick=function(){runJob('deliver');};
+  }
+  function renderManual(){
+    var box=document.getElementById('manualBox');if(!box)return;
+    box.innerHTML=''
+      +'<h3>一、工作流程（七步）</h3><div id="flowSteps"></div>'
+      +'<h3>二、怎么用（使用方法）</h3>'
+      +'<div class="step">1. 每段原文下面是系统给的音效 / 音乐建议，颜色只表示「这条是怎么来的」，不是好坏。<br>'
+      +'2. 每条默认「保留」；不要就选处置：改位置 / 改描述 / 新增其他类型 / 删除。<br>'
+      +'3. 拿不准的留着不动，把「问题类型」改一下留给后面判断。<br>'
+      +'4. 想让全书都不出现某种声音，就在备注里写「全文都不需要X」；只删这一条直接选「删除」。<br>'
+      +'5. 全部看完，点右上角「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
+      +'<h3>三、多份文稿 / 拆书</h3>'
+      +'<div class="step">原文特别大、被拆成多份（如《某书-画本【第1章-第100章】》等）时：<b>直接打开项目 → 文件 → 打开新文件</b>把每份加进来。'
+      +'风格基调 / 样章评审按统一设置沿用，<b>不用重复选</b>；切到「主文稿」后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动。</div>'
+      +'<h3>四、生成样章与成品</h3><div id="genBox"></div>'
+      +'<h3>五、遇到问题 / 错误反馈</h3>'
+      +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
+      +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
+      +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
+      +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>';
+    renderFlow();renderGen();
+    var mfb=document.getElementById('manualFeedback');
+    if(mfb)mfb.onclick=openFeedback;
+  }
+  function generateOne(){
+    if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
+    var ps=primarySource();if(!ps){stat('还没选主文稿','var(--warn)');return;}
+    runJob('deliver');
+  }
+  function generateNew(){
+    addSource().then(function(){
+      if(!PROJ||!PROJ.sources.length)return;
+      runJob('deliver');
+    }).catch(function(){});
+  }
+  function generateAll(){
+    if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
+    runJob('deliver');
+  }
+
+  // ===== 弹窗 / 引导页按钮绑定 =====
+  var pmSave=document.getElementById('pmSave');if(pmSave)pmSave.onclick=saveProjectSettings;
+  var pmClose=document.getElementById('pmClose');if(pmClose)pmClose.onclick=function(){document.getElementById('projModal').hidden=true;};
+  var pmReveal=document.getElementById('pmReveal');if(pmReveal)pmReveal.onclick=function(){if(PROJ)reveal(PROJ.project_dir);};
+  // 引导页两个按钮在同一作用域里直接绑，不再走 onclick + typeof 探测
+  // （之前那写法在 IIFE 里拿不到函数，点了没反应——用户 2026-11-13 报的就是这个）
+  var wlNew=document.getElementById('wlNew');if(wlNew)wlNew.onclick=function(){newProject();};
+  var wlOpen=document.getElementById('wlOpen');if(wlOpen)wlOpen.onclick=function(){openProjectDialog();};
+  var addFileBtn=document.getElementById('addFileBtn');if(addFileBtn)addFileBtn.onclick=addSource;
+  ['projModal'].forEach(function(id){
+    var m=document.getElementById(id);
+    if(m)m.addEventListener('click',function(e){if(e.target===m)m.hidden=true;});
+  });
+  // 菜单/快捷键之外，也把动作挂到 window，方便页面内其它入口直接调用
+  window.newProject=newProject;
+  window.openProjectDialog=openProjectDialog;
+  window.recentProjects=recentProjects;
+
+  // ===== 报告问题（帮助 → 报告问题 / F2）=====
+  // 一次点击就把「当时在做什么 + 异常 + 运行环境」送到开发者手上。
+  // 隐私：不带书名、正文、文件路径；项目只带 id 前 8 位。
+  var FB_ISSUE='https://github.com/michaeljeancn/migao-sfx-feedback/issues/new';
+  var FB_MAIL='mailto:michaeljeancn@outlook.com';
+  var FB_MAXURL=7000;
+  var ERRLOG=[],ACTLOG=[],ERRDEDUP={};
+  try{
+    var _el=localStorage.getItem('migao.errlog');
+    if(_el){var _a=JSON.parse(_el);if(_a&&_a.length)ERRLOG=_a.slice(-20);}
+    // 读走就清空：本次会话的记录由 pushErr 重新写，别把旧记录一轮轮累积下去
+    localStorage.removeItem('migao.errlog');
+  }catch(e){}
+  // 上次运行留下的记录：标出来，否则用户会以为是这次出的错。
+  // 旧记录可能是加脱敏之前存的，读回时再过一遍。
+  ERRLOG.forEach(function(r){r.prev=true;r.msg=scrub(r.msg);r.stack=scrub(r.stack);});
+
+  function pad2(n){return n<10?'0'+n:''+n;}
+  // 脱敏：页面自身路径只留文件名+行列；磁盘绝对路径只留盘符。
+  // 书稿目录和文件名都可能含书名，教程式地「只带路径方便定位」会直接把人家的书名发出去。
+  function scrub(s){
+    var t=String(s==null?'':s);
+    t=t.replace(/file:\\/\\/\\/[^\\s"'<>()]+/g,function(m){
+      var seg=m.split('/');
+      return '<应用>/'+seg[seg.length-1];
+    });
+    t=t.replace(/[A-Za-z]:\\\\[^\\s"'，。；）)]*/g,function(m){return m.slice(0,2)+'\\\\…';});
+    return t;
+  }
+  function fmtTime(ms){
+    var d=new Date(ms||Date.now());
+    return pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds());
+  }
+  function stampName(){
+    var d=new Date();
+    return ''+d.getFullYear()+pad2(d.getMonth()+1)+pad2(d.getDate())+'_'+pad2(d.getHours())+pad2(d.getMinutes());
+  }
+  function pushErr(kind,msg,stack){
+    var text=String(msg==null?'':msg);
+    var key=kind+'|'+text.slice(0,120);
+    var t=Date.now();
+    // 轮询类命令会反复失败：同一句话 30 秒内只记一条，免得把真错误挤掉
+    if(ERRDEDUP[key]&&t-ERRDEDUP[key]<30000)return;
+    ERRDEDUP[key]=t;
+    ERRLOG.push({t:t,kind:kind,msg:scrub(text).slice(0,500),stack:scrub(stack).slice(0,1600)});
+    if(ERRLOG.length>20)ERRLOG.shift();
+    try{
+      // 只落盘本次会话的记录，上次运行的已在弹窗里看过
+      localStorage.setItem('migao.errlog',JSON.stringify(ERRLOG.filter(function(r){return !r.prev;})));
+    }catch(e){}
+  }
+  window.__migaoErrors=function(){return ERRLOG.slice();};
+
+  function act(tag){
+    var t=Date.now(),last=ACTLOG[ACTLOG.length-1];
+    if(last&&last.what===tag&&t-last.t<800)return;
+    ACTLOG.push({t:t,what:String(tag)});
+    if(ACTLOG.length>14)ACTLOG.shift();
+  }
+
+  window.addEventListener('error',function(e){
+    if(!e)return;
+    var st=(e.error&&e.error.stack)||((e.filename||'')+':'+(e.lineno||0)+':'+(e.colno||0));
+    pushErr('js',e.message||'脚本错误',st);
+  });
+  window.addEventListener('unhandledrejection',function(e){
+    var r=e&&e.reason;
+    pushErr('promise',(r&&r.message)||r||'未处理的 Promise 拒绝',r&&r.stack);
+  });
+
+  function envPairs(){
+    var ua=navigator.userAgent||'';
+    var mm=ua.match(/Windows NT ([\\d.]+)/);
+    var os=mm?('Windows NT '+mm[1]):'未知系统';
+    var wv=ua.match(/Edg\\/([\\d.]+)/);
+    if(wv)os+=' · WebView2 '+wv[1];
+    var nav=document.querySelector('.nav.active');
+    var pane=nav?String(nav.textContent||'').trim():'—';
+    // 启动页没有高亮导航，按当前显示的 pane 反查名字，别写成「—」
+    var paneNames={review:'样章检查修改',welcome:'启动页',files:'项目文件',tone:'风格基调编辑',manual:'使用手册'};
+    var actEl=document.querySelector('.pane.active');
+    if(actEl){
+      var pid=String(actEl.id||'').replace('pane-','');
+      if(paneNames[pid])pane=paneNames[pid];
+    }
+    var vel=document.getElementById('aboutVersion');
+    var ver=vel&&vel.textContent?vel.textContent.trim():'—';
+    var bel=document.getElementById('buildtag');
+    var build=bel&&bel.textContent?bel.textContent.trim():'—';
+    var theme=document.documentElement.getAttribute('data-theme')==='dark'?'深色':'浅色';
+    var zoom=Math.round((typeof zoomLevel==='number'?zoomLevel:1)*100);
+    var proj='未打开';
+    if(typeof PROJ!=='undefined'&&PROJ){
+      var n=(PROJ.sources&&PROJ.sources.length)||0;
+      proj='已打开（id '+String(PROJ.id||'').slice(0,8)+'，'+n+' 份原稿）';
+    }
+    return [
+      ['应用','音效工作台 '+ver],
+      ['页面版本',build],
+      ['系统',os],
+      ['界面',theme+' · 缩放 '+zoom+'% · 当前面板：'+pane],
+      ['项目',proj],
+      ['时间',new Date().toLocaleString('zh-CN',{hour12:false})]
+    ];
+  }
+
+  function diagText(withLog){
+    var L=[];
+    L.push('## 当时在做什么');
+    L.push('（在这里补一句：点了什么、看到什么，比如「点确认修改完毕之后白屏」）');
+    L.push('');
+    L.push('## 出错信息');
+    if(!ERRLOG.length){
+      L.push('（没有捕获到异常。如果是「点了没反应」这类现象，请在上面写清楚）');
+    }else{
+      ERRLOG.slice(-6).forEach(function(e){
+        L.push('- ['+fmtTime(e.t)+'] '+(e.prev?'上次运行 · ':'')+e.kind+'：'+e.msg);
+        if(e.stack)L.push('```'+'\\n'+e.stack+'\\n'+'```');
+      });
+    }
+    L.push('');
+    L.push('## 运行环境');
+    envPairs().forEach(function(kv){L.push('- '+kv[0]+'：'+kv[1]);});
+    if(withLog&&ACTLOG.length){
+      L.push('');
+      L.push('## 最近操作');
+      ACTLOG.slice(-10).forEach(function(a){L.push('- '+fmtTime(a.t)+' '+a.what);});
+    }
+    return L.join('\\n');
+  }
+
+  function fbTitle(){
+    var last=ERRLOG[ERRLOG.length-1];
+    return ('[错误反馈] '+(last?('['+last.kind+'] '+last.msg):'手动反馈')).slice(0,90);
+  }
+  function issueUrl(){
+    var title=fbTitle(),body=diagText(true);
+    var u=FB_ISSUE+'?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(body);
+    // GitHub 的 query 约 8KB 上限；中文编码后一字约 9 字节，超了先丢操作日志，再截正文
+    if(u.length>FB_MAXURL)u=FB_ISSUE+'?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(diagText(false));
+    var guard=0;
+    while(u.length>FB_MAXURL&&guard<12){
+      body=body.slice(0,Math.floor(body.length*0.75))+'\\n\\n（内容过长已截断，完整版请点「复制」）';
+      u=FB_ISSUE+'?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(body);
+      guard++;
+    }
+    return u;
+  }
+  function mailUrl(){
+    var body=diagText(true);
+    if(body.length>900)body=body.slice(0,900)+'\\n\\n（已截断，完整版可在弹窗里点「复制」）';
+    return FB_MAIL+'?subject='+encodeURIComponent(fbTitle())+'&body='+encodeURIComponent(body);
+  }
+  // 走壳自己的桥命令（Windows 上直接 ShellExecuteW），**不用** native-sdk.os.openUrl：
+  // 那条路要过 security.navigation.external_links 的编译期策略，连白名单里的 GitHub 地址
+  // 都会被判「URL is not allowed by navigation policy」，用户得改注册表或组策略才能发出去。
+  // 这里也刻意不用 native()：发反馈本身失败不该再往错误记录里塞一条，免得越攒越乱。
+  function openUrl(u){
+    if(!NATIVE){try{window.open(u,'_blank');}catch(e){}return Promise.resolve({ok:true});}
+    return window.zero.invoke('migao.feedback.open',{url:u});
+  }
+  function fbHint(t,c){
+    var el=document.getElementById('fbHint');
+    if(el){el.textContent=t||'';el.style.color=c||'var(--ink-50)';}
+  }
+  function fbValue(){
+    var ta=document.getElementById('fbText');
+    return (ta&&ta.value)||diagText(true);
+  }
+
+  function openFeedback(){
+    var m=document.getElementById('fbModal');
+    if(!m)return;
+    var env=document.getElementById('fbEnv');
+    if(env){
+      env.innerHTML=envPairs().map(function(kv){
+        return '<div><span class="fb-k">'+esc(kv[0])+'</span>'+esc(kv[1])+'</div>';
+      }).join('');
+    }
+    // 把「这次到底带上了什么」摆到最上面：以前错误只躺在下面的文本框里，
+    // 用户看不到，就以为没带上（引擎失败的错还根本进不来，见 failJob）。
+    var box=document.getElementById('fbErr');
+    var list=document.getElementById('fbErrB');
+    var num=document.getElementById('fbErrN');
+    if(box&&list&&num){
+      if(ERRLOG.length){
+        box.hidden=false;
+        num.textContent=ERRLOG.length;
+        list.innerHTML=ERRLOG.slice(-3).map(function(e){
+          var when=fmtTime(e.t)+(e.prev?'（上次运行）':'');
+          return '<span class="fb-e">['+esc(when)+'] '+esc(e.kind)+'：'+esc(e.msg)+'</span>';
+        }).join('');
+      }else{
+        box.hidden=true;
+        num.textContent='0';
+        list.innerHTML='';
+      }
+    }
+    var ta=document.getElementById('fbText');
+    if(ta)ta.value=diagText(true);
+    fbHint(ERRLOG.length?('已带上 '+ERRLOG.length+' 条错误记录，确认无误就选一种方式发出去。')
+                        :'暂时没有捕获到异常，可以把现象写在最上面。');
+    m.hidden=false;
+    if(ta){ta.focus();ta.setSelectionRange(0,0);ta.scrollTop=0;}
+  }
+
+  // 桥命令失败时给的是英文错误码，直接甩给用户没意义，翻成人话。
+  function humanOpenErr(err){
+    var m=String((err&&err.message)||err||'');
+    if(/OpenFailed|open-failed/i.test(m))return '系统里没有能打开它的程序';
+    if(/InvalidUrl/i.test(m))return '地址没通过校验';
+    if(/Unsupported/i.test(m))return '这个平台暂不支持';
+    if(/not allowed by navigation/i.test(m))return '被系统的外链策略拦住了';
+    return m||'未知原因';
+  }
+  function fbIssue(){
+    var u=issueUrl();
+    fbHint('正在打开浏览器…');
+    openUrl(u).then(function(r){
+      if(r&&r.ok===false)throw new Error('open-failed');
+      fbHint('已在浏览器里打开预填好的反馈页，点「Submit new issue」就发出去了。','var(--ok)');
+    }).catch(function(err){
+      fbHint('没能打开浏览器（'+humanOpenErr(err)+'）。改用「用邮件发送」，或者点「复制」把内容直接发给我。','var(--warn)');
+    });
+  }
+  function fbMail(){
+    var u=mailUrl();
+    if(!NATIVE){
+      try{window.open(u,'_blank');}catch(e){}
+      fbHint('已尝试打开邮件程序。','var(--ok)');
+      return;
+    }
+    fbHint('正在打开邮件程序…');
+    native('migao.feedback.mail',{url:u}).then(function(){
+      fbHint('已交给系统邮件程序，确认收件人后点发送就好。','var(--ok)');
+    }).catch(function(err){
+      fbHint('没有可用的邮件程序（'+humanOpenErr(err)+'）。可以用「用 GitHub 提交」或「复制」。','var(--warn)');
+    });
+  }
+  function fbCopy(){
+    copyText(fbValue());
+    fbHint('已复制到剪贴板。','var(--ok)');
+  }
+  function fbSave(){
+    var text=fbValue();
+    if(!NATIVE){fbHint('浏览器模式不能写本地文件，用「复制」吧。','var(--warn)');return;}
+    native('migao.fs.appData',{}).then(function(r){
+      var base=(r&&r.appdata)||'';
+      if(!base)throw new Error('取不到用户目录');
+      var dir=pjoin(pjoin(pjoin(base,'米糕声音坊'),'音效工作台'),'反馈');
+      return native('migao.fs.ensureDir',{path:dir}).then(function(){
+        var f=pjoin(dir,'反馈_'+stampName()+'.txt');
+        return native('migao.fs.writeText',{path:f,text:text}).then(function(){
+          fbHint('已存成文件：'+f,'var(--ok)');
+          reveal(dir);
+        });
+      });
+    }).catch(function(err){
+      fbHint('保存失败：'+((err&&err.message)||err)+'。可以用「复制」。','var(--warn)');
+    });
+  }
+
+  (function bindFeedback(){
+    var m=document.getElementById('fbModal');if(!m)return;
+    var q=function(id){return document.getElementById(id);};
+    if(q('fbIssue'))q('fbIssue').onclick=fbIssue;
+    if(q('fbMail'))q('fbMail').onclick=fbMail;
+    if(q('fbCopy'))q('fbCopy').onclick=fbCopy;
+    if(q('fbSave'))q('fbSave').onclick=fbSave;
+    if(q('fbClose'))q('fbClose').onclick=function(){m.hidden=true;};
+    m.addEventListener('click',function(e){if(e.target===m)m.hidden=true;});
+  })();
+  window.__openFeedback=openFeedback;
+  window.__migaoDiag=function(){return diagText(true);};
+
+  boot();
+})();
+"""
+
+# 0.5) 侧栏标记：原图 640×589 下半是字标，缩到 27px 不可辨；
+#      只取上方均衡器图形，裁净透明边后压成方形，内联成 data URI。
+def _mark_uri(path, px=112):
+    try:
+        from PIL import Image
+        im = Image.open(path).convert("RGBA")
+        w, h = im.size
+        a = im.split()[3]
+        # 从上往下找出第一段连续「有像素」的行：那就是均衡器图形；
+        # 再往下是字标，被一整段空行隔开（固定比例裁会切掉柱脚，所以按 alpha 扫）。
+        row_ink = [a.crop((0, y, w, y + 1)).getbbox() is not None for y in range(h)]
+        top = next(i for i, v in enumerate(row_ink) if v)
+        bot = top
+        while bot < h and row_ink[bot]:
+            bot += 1
+        bars = im.crop((0, top, w, bot))
+        bb = bars.getbbox()
+        if not bb:
+            raise ValueError("empty alpha")
+        bars = bars.crop(bb)
+        scale = px / float(bars.size[1])                     # 按高度缩放，保持原始长宽比
+        bars = bars.resize((max(1, int(round(bars.size[0] * scale))), px), Image.LANCZOS)
+        buf = io.BytesIO()
+        bars.save(buf, "PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception as e:                                    # 装不上 Pillow 就退回原文件引用
+        print("  ! 侧栏标记未能内联（%s），改用原文件" % e)
+        return "branding/" + os.path.basename(path)
+
+SHELL = SHELL.replace("__MARK_DARK__", _mark_uri(os.path.join(BRANDING, "mark-dark.png")))
+SHELL = SHELL.replace("__MARK_LIGHT__", _mark_uri(os.path.join(BRANDING, "mark-light.png")))
+
+# 1) 覆盖 CSS 插到 </style> 前
+i = html.index("</style>")
+html = html[:i] + CSS + html[i:]
+
+# 1.5) 主题预置脚本紧跟在 </style> 之后：首帧就按上次的选择上色，不闪白
+THEME_BOOT = ('<script>try{if(localStorage.getItem("migao.theme")==="dark")'
+              'document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script>')
+_j = html.index("</style>") + len("</style>")
+html = html[: _j] + THEME_BOOT + html[_j:]
+
+# 2) body 开头到 <div id="index"> 换成新壳
+start = html.index("</head><body>") + len("</head><body>")
+end = html.index('<div id="index">')
+html = html[:start] + SHELL + html[end:]
+
+# 3) 评审卡片之后（<div class="bar"> 之前）补上其余四个 pane，并闭合 main/appbody/app；
+#    再把 .bar..<script> 换成 FOOTER（状态栏 + 弹窗），app 已在 MIDPANES 内闭合
+b0 = html.index('<div class="bar">')
+b1 = html.index("<script>", b0)
+html = html[:b0] + MIDPANES + FOOTER + html[b1:]
+
+# 4) JS 追加到最后一个 </script> 前（基调选项在生成时注入，永远跟 tone_layer 同步）
+j = html.rindex("</script>")
+html = html[:j] + JS.replace("__TONE_OPTS__", TONE_OPTS_JSON).replace(
+    "__ENGINE_STEPS__", ENGINE_STEPS_JSON) + html[j:]
+
+# 4.4) 产物不带任何一本书的数据：评审内容由桌面壳按项目读取 项目目录/评审/评审数据.json。
+#      源页自己仍保留内联数据（它作为单页评审工具单独打开时要用），但不能进桌面包——
+#      否则换一本书的用户会看到上一本的稿子（用户 2026-11-13 实测指出）。
+_before = len(html)
+html = re.sub(r"(?m)^var SEED=[^\n]*$", "var SEED=[];", html, count=1)
+html = re.sub(r"(?m)^var META=[^\n]*$", "var META={};", html, count=1)
+html = re.sub(r"(?m)^var SAMPLE=[^\n]*$", "var SAMPLE=null; window.__SAMPLE__=null;", html, count=1)
+html = html.replace("window.__loadReview({recs:SEED,meta:META,sample:SAMPLE});",
+                    "window.__loadReview({recs:[],meta:{},sample:null});")
+
+
+def _blank_review_payload(h):
+    """把内联注入的评审数据换成空对象，保留调用（页面逻辑不变）。
+
+    源页现在把数据以字面量形式塞进 `window.__loadReview({recs:[...],meta:{...},sample:{...}})`，
+    只清 `var SEED/META/SAMPLE` 是不够的——正文和 recs 全在那段字面量里，
+    会被原样带进桌面包（别的用户打开就看见这本书的稿子）。这里按括号配平整段替换。
+    """
+    key = "window.__loadReview({"
+    i = h.find(key)
+    if i < 0:
+        return h
+    start = i + len(key) - 1          # 指向 '{'
+    depth, j, in_str, esc = 0, start, False, False
+    while j < len(h):
+        c = h[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    return h[:start] + "{recs:[],meta:{},sample:null}" + h[j + 1:]
+
+
+html = _blank_review_payload(html)
+assert "var SEED=[];" in html and "var SAMPLE=null;" in html, "内联评审数据未清空"
+assert "__loadReview({recs:[],meta:{},sample:null})" in html, "注入的评审数据未清空"
+assert '"uid":' not in html, "产物里还残留评审条目（会把这本书的稿子发给别的用户）"
+print("  内联评审数据已清空：%d → %d 字节" % (_before, len(html)))
+
+# 4.5) 标题：不再沿用评审页的「样章评审 · 文件名.docx · 章节」
+html = re.sub(r"<title>[\s\S]*?</title>",
+              "<title>米糕声音坊 · 音效工作台</title>", html, count=1)
+
+# 4.6) 已删除：桌面壳判定脚本（2026-11-12）。页面里不再有自绘菜单，
+#      无需区分桌面壳 / 浏览器，也就不必在 <head> 注入判定脚本。
+
+# 5) 版本指纹：先算出正文哈希，再把指纹写进 <head>
+_body_sha = hashlib.sha256(html.encode("utf-8")).hexdigest()[:12]
+_stamp = '%s · %s' % (_body_sha, time.strftime("%Y-%m-%d %H:%M"))
+# 内容没变就沿用原指纹（含原时间），避免每次重生成都产生无意义的 diff
+if os.path.exists(DST):
+    _old = _STAMP_RE.search(io.open(DST, encoding="utf-8").read())
+    if _old and _old.group(1).split(" · ")[0] == _body_sha:
+        _stamp = _old.group(1)
+_full = _STAMP_RE.sub("", html)
+_h = _full.index("</head>")
+html = _full[:_h] + '<meta name="app-build" content="%s">\n' % _stamp + _full[_h:]
+
+assert hashlib.sha256(_STAMP_RE.sub("", html).encode("utf-8")).hexdigest()[:12] == _body_sha, \
+    "指纹自校验失败：注入改变了正文哈希"
+
+io.open(DST, "w", encoding="utf-8", newline="\n").write(html)
+print("written %s  %d bytes  build=%s" % (DST, os.path.getsize(DST), _stamp))

@@ -1,0 +1,118 @@
+# ============================================================================
+# 米糕声音坊 · 音效工作台 —— 仓库内容边界
+#
+# 原则：**源码与文档全入库，二进制与书稿全不入库**。
+#   软件根只有一个：migao-sfx/（2026-11-14 目录收敛）
+#   缺的二进制由 tools/bootstrap.py 按 tools/assets.json 拉取，不靠人记路径。
+# ============================================================================
+
+# ---------------------------------------------------------------- 通用
+__pycache__/
+*.pyc
+*.zip
+
+# ---------------------------------------------------------------- AI 协作的本地状态
+# .workbuddy/ 是本机工作助手的记忆与日志：含本机绝对路径、书稿片段、
+# 协作偏好与未公开的决策过程，属于**个人工作区**而非产品源码。
+# 仓库日后要公开，这里一律不同步；需要留档的结论请写进 migao-sfx/docs/。
+/.workbuddy/
+
+# ---------------------------------------------------------------- 书稿：一律不入库
+# 任何一本书的正文、分块、判定结果、全书建议文档，都留在本机。
+# 规则里**不写书名**（.gitignore 本身会被公开）：仓库根只放书稿，
+# 用通配覆盖即可；需要精确到某个文件名时写进 .git/info/exclude（不入库）。
+/*.txt
+/*.docx
+# 角色分配表：本书完整人物设定（姓名/身份/性格/声线要求），
+# 虽无成段原文，但公开等于交出整本书的角色表。改为不入库；
+# 本机文件留在原处，开发脚本的 _up() 向上查找照常读到。
+/角色分配表.md
+# 早期改稿工程的整目录记录（含书稿分块 + 判定结果 + 清单）
+/备份和记录/
+# 书稿原文的其它形态
+/migao-sfx/engine/*.txt
+/migao-sfx/engine/*.docx
+/migao-sfx/engine/建议文档_*.md
+/migao-sfx/engine/train.jsonl
+/migao-sfx/engine/review.jsonl
+/migao-sfx/engine/模型对照报告.md
+/migao-sfx/engine/评审_画本_第一章.html
+# 本书专属的评审产物：样章全文 + 真实处置记录。公开仓库里一个都不该有。
+# 本机照常使用（文件就在原地），别人 clone 后用自己的书跑 review_harness.py 生成。
+/migao-sfx/engine/script_ch1.json
+/migao-sfx/engine/评审_主书_第一章.html
+/migao-sfx/engine/评审_样章_第一章.html
+/migao-sfx/engine/我的处置.json
+/migao-sfx/engine/feedback.json
+# 本书逐行实测记录：含角色名、行号与剧情细节，属于创作资料不是产品文档。
+# 产品规格与用法说明仍然入库（已把其中的书名/角色名脱敏为「某书」）。
+/migao-sfx/engine/穿插稿规格_v2.md
+/migao-sfx/engine/全书核对报告_v7.md
+
+# 本机数据档：书的条目（基调卡 / 避用专名 / 素材覆盖 / 口味档）
+# 仓库里同名的 .json 只有通用规则，这里放具体某本书的设定，由 datafiles.load 合并。
+/migao-sfx/engine/*.local.json
+/migao-sfx/engine/style_choice.json
+/migao-sfx/engine/tone_draft_*.json
+/migao-sfx/engine/基调卡_候选.json
+
+# ---------------------------------------------------------------- 大件：bootstrap 拉取
+# 运行时与权重共约 430 MB，进 git 会撑坏仓库；但清单（tools/assets.json）
+# 必须入库，否则「模型」这一环又会从版本库里消失。
+/migao-sfx/runtime/
+/migao-sfx/models/
+*.gguf
+# 本机工具链（Zig / Node / npm 依赖）
+/migao-sfx/.toolchain/
+
+# ---------------------------------------------------------------- 构建产物
+/migao-sfx/.build/
+/migao-sfx/shell/zig-out/
+/migao-sfx/shell/.zig-cache/
+/migao-sfx/shell/_trash/
+/migao-sfx/shell/frontend/dist/
+/migao-sfx/shell/frontend/node_modules/
+# 桌面引擎组装产物（嵌入式 Python + 脚本副本），由 build_engine.py 重建
+/migao-sfx/engine/_engine_dist/
+
+# ---------------------------------------------------------------- 本机运行期产物
+# VERSION.json 由 release_app.py 每次发布覆写，内容是**本机绝对路径**
+# （运行入口 / 保存目录），公开仓库里不该出现。需要版本追溯就看指纹与 sha256，
+# 它们在 `git log` 与构建记录里同样可查。
+/migao-sfx/VERSION.json
+/migao-sfx/.local/
+# 引擎自启本地模型服务时的日志（含本机路径）
+/migao-sfx/engine/_llm_server.log
+/migao-sfx/engine/*.log
+# review_harness 每跑一次就覆写的兜底模板：带真实书名与本机路径，是产物不是源码
+/migao-sfx/engine/feedback_template.json
+# 评审数据的落点是「项目目录/评审/」，引擎目录这份是本地试验残留
+/migao-sfx/engine/评审数据.json
+
+# ---------------------------------------------------------------- 测试临时产物
+# 注意必须写前导斜杠：不带斜杠会匹配任意层级的同名目录，白名单永远失效
+/_t_verify/
+_t_verify_fb.json
+/migao-sfx/engine/_t_verify/*
+# 只放行需要长期留着的回归探针
+!/migao-sfx/engine/_t_verify/src_fix_probe.py
+!/migao-sfx/engine/_t_verify/note_probe.py
+!/migao-sfx/engine/_t_verify/color_probe.py
+
+# ---------------------------------------------------------------- 显式放行的例外
+# ch1_reference_profile.json 入库的是**通用空档**（rules 为空），
+# 具体某本书的口味在同名 .local.json 里，已被上面忽略。
+# script_ch1.json（第一章全文）不再放行：公开仓库不放书稿正文。
+
+# 画本工具（多用户 Web 版）的独立咨询稿：不属于本产品范围，且含书名
+/画本工具网站_设计方案.md
+
+# ---------------------------------------------------------------- 杂项
+nul
+*.bak_*
+*_历史产物/
+
+# ---------------------------------------------------------------- 历史残留
+# 2026-11-14 目录收敛：`_tooling/` 与 `_llama_cpp_运行时/` 的内容已全部迁入
+# `migao-sfx/`，两个旧目录已删除，故不再保留忽略规则。
+# 若从旧版本恢复出这两个目录，请直接删除，不要让它们重新混进工作区。
