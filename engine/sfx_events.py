@@ -18,6 +18,8 @@ v2 改为「叙述里出现**发声动作**才出声」，且每个声音都带�
 """
 import re
 
+import scene_map
+
 # ---------------------------------------------------------------------------
 # 1. 语境过滤（按分句，不是整行）
 #    反例：某行「如刀刃切开豆腐般，缓慢又坚定地插入了……」——
@@ -444,34 +446,27 @@ def family_names():
     return sorted(out)
 
 # ---------------------------------------------------------------------------
-# 3. 场景锚点：靠语义而非硬编码行号，其他书也可用
-#    每个场景只在**开头**发一次环境音效，禁止跨场景沿用（v1 的 L3 微风飘到 L141）
+# 3. 场景：由 scene_map 的状态机判定（地点/时间/情绪三类转场）
+#    这里只保留「按书补充锚点」的通道（config["scene_anchors"]，走 .local.json，
+#    不入库），不再有任何写死某本书的锚点——11-14 之前那 4 个锚点是本书专属的，
+#    换成别的书直接 0 场景，环境铺底／转场／音乐起止全部失去依据。
 # ---------------------------------------------------------------------------
-SCENE_ANCHORS = [
-    {"id": "卧室清晨",
-     "re": r"清晨.{0,14}阳光|阳光透过窗户|镂空窗帘|卧室",
-     "sounds": ["室内房间底噪", "清晨远处鸟鸣", "微风掠过窗缝", "窗帘布料轻摆"]},
-    {"id": "空旷别墅大厅",
-     "re": r"占地颇大.{0,12}空旷|死一般的寂静|一楼的大厅|内部十分空旷",
-     "sounds": ["空旷大厅回响", "低频寂静底噪", "远处脚步回声"]},
-    {"id": "地下室石门",
-     "re": r"来到了.{0,12}地下室|地下室中空无一物|怪异的石门|石门上铭刻",
-     "sounds": ["地下空腔回响", "石质环境低鸣", "石门纹路微响"]},
-    {"id": "魔法实验室",
-     "re": r"福尔马林|腐臭|魔法实验室|能量池|玻璃棺材",
-     "sounds": ["实验室低频环境", "能量池低频嗡鸣", "液体翻滚", "远处器皿轻微共振"]},
-]
+def _register_scene_sounds():
+    for spec in scene_map.PLACES.values():
+        for s in spec["sounds"]:
+            SOUND_CLASS.setdefault(s, sound_class(s))
+    for s in scene_map.EXIT_SOUNDS:
+        SOUND_CLASS.setdefault(s, sound_class(s))
 
-# 场景铺底声也入类别表：环境音里的「能量池嗡鸣」是设计声，不是实录
-for _a in SCENE_ANCHORS:
-    for _s in _a["sounds"]:
-        SOUND_CLASS.setdefault(_s, sound_class(_s))
-del _a, _s
 
-# 转场 = 明确的空间跳转句 + 新感官／地点锚点；与「音乐止」完全解耦
+_register_scene_sounds()
+
+# 转场 = 明确的空间跳转句；与「音乐止」完全解耦。
+# 仍然保留是因为它比位移动词更「文学化」（下一瞬／眼前一黑／场地重置），
+# 作为 scene_map 位移动词判据的补充，命中即补一条地点转场。
 TRANSITION_RE = re.compile(
-    r"下一瞬|下一刻|眼前一(?:黑|花)|石门泛起.{0,10}涟漪|穿过.{0,12}(?:门|通道|入口)|"
-    r"黑暗.{0,12}撕破|一道光明.{0,8}袭来|场地重置|场景.{0,6}切换")
+    r"下一瞬|下一刻|眼前一(?:黑|花)|黑暗.{0,12}撕破|一道光明.{0,8}袭来|"
+    r"场地重置|场景.{0,6}切换|天地.{0,6}(?:翻转|变换)")
 
 # ---------------------------------------------------------------------------
 # 4. 角色归属
@@ -592,24 +587,44 @@ def detect_events(paragraphs, cast=None, config=None, dedup_window=3,
 
 
 def detect_scenes(paragraphs, config=None):
-    """返回场景列表：[{id, line, sounds, transition}]，每个场景只在开头发一次。"""
-    anchors = list(SCENE_ANCHORS)
-    for a in (config or {}).get("scene_anchors", []):
-        anchors.append({"id": a["id"], "re": a["re"], "sounds": a["sounds"]})
-    scenes, cur = [], None
-    for p in paragraphs:
-        if not p.get("detectable"):
-            continue
-        t = p["action_text"]
-        for a in anchors:
-            if re.search(a["re"], t):
-                if cur is None or cur["id"] != a["id"]:
-                    cur = {"id": a["id"], "line": p["line"],
-                           "sounds": list(a["sounds"]),
-                           "transition": bool(TRANSITION_RE.search(t))}
-                    scenes.append(cur)
-                break
+    """返回场景列表：[{id, place, line, start, end, sounds, transition, tkind, why}]。
+
+    主判据在 scene_map（地点/时间/情绪三类转场 + 场景区间），
+    config["scene_anchors"] 只作**按书补充**：命中即插一条更强的场景边界
+    （按书声景比通用词表准），但仍不写死任何一本书。
+    """
+    cfg = config or {}
+    scenes, _trs = scene_map.detect(paragraphs, cfg)
+    for a in cfg.get("scene_anchors", []):
+        for p in paragraphs:
+            if not p.get("detectable"):
+                continue
+            if not re.search(a["re"], p.get("action_text") or ""):
+                continue
+            ln = p["line"]
+            if any(s["line"] == ln for s in scenes):
+                continue
+            hit = next((s for s in scenes if s["start"] <= ln <= s["end"]), None)
+            if hit:                      # 切分原区间
+                hit["end"] = ln - 1
+            scenes.append({"id": a["id"], "place": a["id"], "line": ln,
+                           "start": ln, "end": (hit["end"] if hit else ln),
+                           "sounds": list(a["sounds"]), "transition": True,
+                           "tkind": "place", "why": "按书锚点「%s」" % a["id"]})
+    scenes.sort(key=lambda s: s["start"])
+    # 重算 end：每个场景到下一个场景开始为止，末段到章末
+    for i, s in enumerate(scenes):
+        s["end"] = (scenes[i + 1]["start"] - 1) if i + 1 < len(scenes) \
+            else (paragraphs[-1]["line"] if paragraphs else s["start"])
+        if s["end"] < s["start"]:
+            s["end"] = s["start"]
     return scenes
+
+
+def detect_transitions(scenes):
+    """三类转场点（地点/时间/情绪），供（转场）标记与音乐切分用。"""
+    return [{"line": s["line"], "kind": s.get("tkind"), "place": s.get("place"),
+             "why": s.get("why")} for s in scenes if s.get("transition")]
 
 
 def summarize(events, scenes):
