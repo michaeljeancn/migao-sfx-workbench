@@ -43,6 +43,11 @@ import tone_layer
 GRADES = {
     "simple": {
         "name": "简易版（简配）",
+        # short / hint 只给界面与日志用：下拉必须短，解释放下面一行。
+        # 数字是「成品 8–10 分钟」的参考量，不是硬闸门（见 GRADE_NOTE）。
+        "short": "简配",
+        "label": "简配（简易版）",
+        "hint": "场景搭建 0 组 · 音乐 2–3 首（覆盖 40–60%）· 音效 2–4 条 · 无音效组合",
         "scene_builds": (0, 0),
         "sfx_lines": (2, 4), "sfx_target": 3, "sounds_per_line": 1,
         "combos": (0, 0), "combo_min_sounds": 3,
@@ -50,6 +55,9 @@ GRADES = {
     },
     "basic": {
         "name": "基础版（中配）",
+        "short": "中配",
+        "label": "中配（基础版）",
+        "hint": "场景搭建 1–2 组 · 音乐 3–4 首（覆盖 60–80%）· 音效 6–10 条 · 无音效组合",
         "scene_builds": (1, 2),
         "sfx_lines": (6, 10), "sfx_target": 6, "sounds_per_line": 2,
         "combos": (0, 0), "combo_min_sounds": 3,
@@ -57,6 +65,10 @@ GRADES = {
     },
     "advanced": {
         "name": "进阶版（精配／高配）",
+        "short": "精配",
+        "label": "精配（进阶版／高配）",
+        "hint": "场景搭建 2–3 组 · 音乐 5 首左右（覆盖 80% 以上）· 音效 10 条以上 · "
+                "音效组合 1–3 套（每套至少 3 个叠加音效）",
         "scene_builds": (2, 3),
         "sfx_lines": (10, None), "sfx_target": None, "sounds_per_line": None,
         "combos": (1, 3), "combo_min_sounds": 3,
@@ -64,6 +76,10 @@ GRADES = {
     },
     "full": {
         "name": "完整版（人工／影视后期，不强制数量）",
+        "short": "完整版",
+        "label": "完整版（影视后期级）",
+        "hint": "不设数量上限：按剧情实际需要配置，场景贴近现实、角色的每个互动动作都有动效，"
+                "特殊效果主动构思，音乐放在合适的位置。偏影视后期，条数会远多于常规范畴，需人工取舍",
         "unlimited": True,
         "scene_builds": (0, None),
         "sfx_lines": (0, None), "sfx_target": None, "sounds_per_line": None,
@@ -72,9 +88,37 @@ GRADES = {
     },
 }
 
+# 界面与手册共用的一句话：数字是参考量，不是闸门。
+GRADE_NOTE = "数量按成品 8–10 分钟估算，是参考值不是硬限制：单场戏可以铺满，全书均值回到档位区间即可。"
+
 GRADE_ALIASES = {"简配": "simple", "简易版": "simple", "中配": "basic", "基础版": "basic",
                  "精配": "advanced", "高配": "advanced", "进阶版": "advanced",
                  "完整版": "full"}
+
+GRADE_ORDER = ("simple", "basic", "advanced", "full")
+
+
+def grade_short(name):
+    """把档位 key／中文别名／全名都归一成界面用的短名；认不出就回「精配」。"""
+    key = GRADE_ALIASES.get(name, name)
+    if key not in GRADES:
+        return GRADES["advanced"]["short"]
+    return GRADES[key].get("short") or GRADES[key]["name"]
+
+
+def grade_options():
+    """界面下拉的四档：[{k, label, hint}]，顺序固定从简到全。
+
+    label 是显式写的短名，不从 name 里裁字——裁字符串在「进阶版（精配／高配）」
+    这种带两个括号的写法上会拼出错字。
+    """
+    out = []
+    for k in GRADE_ORDER:
+        g = GRADES[k]
+        out.append({"k": k, "label": g.get("label") or g.get("short") or g["name"],
+                    "short": g.get("short") or g["name"],
+                    "hint": g.get("hint", "")})
+    return out
 
 
 def grade_key(name):
