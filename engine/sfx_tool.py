@@ -27,6 +27,7 @@ import zipfile
 from collections import Counter
 from html.parser import HTMLParser
 import local_analyze
+import sound_source
 
 # ----------------------------------------------------------------------------
 # 0. 配置：搜索站点（按国内可访问性分组）
@@ -160,6 +161,7 @@ def segment(lines, limit_lines=None, exclusions=None, place_terms=None):
         if actions or envs:
             cue = {
                 "line": idx,
+                "text": line.strip(),
                 "action": actions,
                 "env": envs,
                 "role": "",
@@ -188,6 +190,10 @@ def chapters_from_cues(cues, lines):
     chapters = []
     for cue in sorted(cues, key=lambda c: c["line"]):
         t = title_at.get(cue["line"], "未分章/前言")
+        # 带上原文：名词不发声的判据要按句子看（sound_source），表格也才能写具体声
+        if cue.get("text") is None:
+            i = cue["line"] - 1
+            cue["text"] = (lines[i] if 0 <= i < len(lines) else "").strip()
         if chapters and chapters[-1]["title"] == t:
             chapters[-1]["cues"].append(cue)
         else:
@@ -328,7 +334,7 @@ def fetch_custom_results(site, query, timeout=6, offline=None):
 
 def custom_links_for_cue(cue, custom_sites, offline=None):
     out = []
-    query = (cue["action"][0] if cue["action"] else (cue["env"][0] if cue["env"] else (cue.get("role_word") or "")))
+    query = cue_query(cue)
     if not query:
         return out
     for site in custom_sites:
@@ -537,10 +543,45 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
     return segs
 
 
+def cue_sounds(cue):
+    """cue 的动作标签 → 这一行真正发出的**具体声**。
+
+    「龙」不是声音，「龙吟／长吼」才是。声源必须有发声行为（sound_source），
+    没有就不出声；本身就是声音的标签（脚步声、碎裂）原样保留。
+    cue 没有 text 时退回标签（老数据兼容）。
+    """
+    text = cue.get("text")
+    out = []
+    for a in cue.get("action") or []:
+        if text is None:
+            if a not in out:
+                out.append(a)
+            continue
+        ss = sound_source.resolve(a, text)
+        if ss is None:                  # 不是声源
+            if not sound_source.blocked_out(a, text) and a not in out:
+                out.append(a)
+            continue
+        for s in ss:
+            if s not in out:
+                out.append(s)
+    return out
+
+
+def cue_query(cue):
+    """检索词：具体声优先，没有具体声才退到环境/作用域描述词。"""
+    ss = cue_sounds(cue)
+    if ss:
+        return sound_source.search_word(ss[0])
+    if cue.get("env"):
+        return cue["env"][0]
+    return cue.get("role_word") or ""
+
+
 def build_sfx_links(cue):
-    """逐行音效线索：仅用动作/环境标签检索音效站（点标注）。"""
+    """逐行音效线索：用具体声检索音效站（点标注）。"""
     links = []
-    q = (cue["action"][0] if cue["action"] else (cue["env"][0] if cue["env"] else ""))
+    q = cue_query(cue)
     if q:
         for s in SITES_A_SFX:
             links.append((s["name"], make_search_url(s["url"], q), s["license"]))
@@ -809,17 +850,17 @@ def render_markdown(chapters, custom_sites, src_path, mode_label="规则预筛�
             continue
         L.append(f"## {ch['title']}")
         L.append("")
-        point_cues = [c for c in cues if c["action"]]
+        point_cues = [c for c in cues if cue_sounds(c)]
         if point_cues:
             L.append("### 逐行音效线索（瞬时声·点）")
-            L.append("| 行号 | 动作 | 音效搜索链接 |")
+            L.append("| 行号 | 声音 | 音效搜索链接 |")
             L.append("|---|---|---|")
             for cue in point_cues:
                 sfx = build_sfx_links(cue)
                 if custom_sites:
                     sfx += custom_links_for_cue(cue, custom_sites, offline=offline)
                 link_md = " · ".join(f"[{n}]({u})" for n, u, _ in sfx) if sfx else "—"
-                L.append("| {} | {} | {} |".format(cue["line"], ",".join(cue["action"]), link_md))
+                L.append("| {} | {} | {} |".format(cue["line"], "、".join(cue_sounds(cue)), link_md))
         env_segs = build_env_segments([ch], gap=35)
         if env_segs:
             L.append("")
