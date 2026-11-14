@@ -170,7 +170,16 @@ fn fsReadText(context: *anyopaque, invocation: native_sdk.bridge.Invocation, out
     const path = try strField(self, invocation.request.payload, "path");
     defer self.gpa.free(path);
     if (path.len == 0) return error.MissingPath;
-    const data = try std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, std.Io.Limit.limited(8 * 1024 * 1024));
+    // 文件还不存在不是错误：页面在任务开始前就会轮询状态文件。
+    // 之前这里抛 FileNotFound，被记成 bridge 错误，"报告问题"里全是噪音。
+    const data = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, std.Io.Limit.limited(8 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => {
+            var w = std.Io.Writer.fixed(output);
+            try w.writeAll("{\"ok\":false,\"missing\":true,\"text\":\"\"}");
+            return w.buffered();
+        },
+        else => return err,
+    };
     defer self.gpa.free(data);
     var w = std.Io.Writer.fixed(output);
     try w.writeAll("{\"ok\":true,\"text\":");
