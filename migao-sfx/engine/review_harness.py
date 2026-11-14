@@ -85,17 +85,16 @@ def classify(kind, text):
 
 
 def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=None,
-                                fam_seen=None, md_sfx=None):
+                                fam_seen=None):
     """跑一遍管线，返回该章所有建议点的结构化记录（供评审与反馈两用）。
 
     sfx_profile 必须与出稿时一致（同一个 --sfx），否则评审页看到的音效条数
     与真正交付的稿子对不上——评审就成了看另一本书。
-    md_sfx 也必须与出稿时一致：音效线索以建议文档（模型校验过）为准，
-    规则只补位；两边口径不同就会重演「评审看到的不算数」。
+    音效只走规则（与成品同一条路径）：建议文档的音效表不进评审、也不进成品。
     """
     before, after, counts = precision.build_graded_plan(
         chapter, bgms, cfg, grade, tone=tone, sfx_profile=sfx_profile,
-        fam_seen=fam_seen, md_sfx=md_sfx)
+        fam_seen=fam_seen)
     recs = []
     uid = 0
     para_by_line = {p["line"]: p for p in chapter["paragraphs"]}
@@ -751,9 +750,6 @@ def main():
     tone_card = tone_layer.tone_for_book(tone[0], a.script)[1] if tone else None
     sfx_profile = render_docx.resolve_sfx(a.sfx, tone_card)
     bgms, _ = render_docx.bgm_for_book(a.md, a.script, mat)
-    md_sfx, sfx_src = render_docx.sfx_for_book(a.md, a.script, mat)
-    if sfx_src:
-        print("音效线索 " + sfx_src)
     # 样章数量：--chapters N 表示「头 N 章」合并到同一份评审；否则按 --chapter 单章。
     nch = a.chapters if (a.chapters and a.chapters > 1) else 0
     chapters_to_do = (data["chapters"][:nch] if nch
@@ -773,9 +769,7 @@ def main():
             for p in ch.get("paragraphs", [])])
         r, c = collect_chapter_suggestions(ch, bgms, cfg, a.grade, tone,
                                           sfx_profile=sfx_profile,
-                                          fam_seen=fam_seen,
-                                          md_sfx=render_docx.md_sfx_for_chapter(
-                                              md_sfx, ch.get("title")))
+                                          fam_seen=fam_seen)
         recs.extend(r)
         if counts is None:
             counts = dict(c)
