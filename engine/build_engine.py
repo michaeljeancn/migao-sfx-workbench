@@ -37,6 +37,7 @@ SCRIPTS = [
     "migao_engine.py",
     "sfx_tool.py",
     "local_analyze.py",
+    "sound_source.py",
     "tone_layer.py",
     "tone_samples.py",
     "sfx_events.py",

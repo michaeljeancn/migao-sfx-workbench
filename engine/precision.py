@@ -32,6 +32,7 @@ import re
 
 import local_analyze
 import sfx_events
+import sound_source
 import tone_layer
 
 # ---------------------------------------------------------------------------
@@ -193,29 +194,49 @@ def salience(sound):
 # ---------------------------------------------------------------------------
 # 3. 全量候选
 # ---------------------------------------------------------------------------
-# 同章同一个声音最多标几处。0.6B 在长任务的后段会「塌」成同一个词
-# （实测第 254 章 22 条线索全是「龙」），不限量就等于把塌缩原样抄进成品。
+# 同章同一个声音最多标几处：连续同声是真实的（脚步一路走），但同一章里
+# 同一个声音出现十几次只是重复，没有信息量。
+# 注意：过去把第 254 章 22 条「龙」当成 0.6B 后段塌缩，是误判——
+# 真正原因是规则层把名词当音效（见 sound_source.py），现已从源头修掉。
 MD_SFX_REPEAT = 3
 
 
-def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT):
+def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT, text_at=None):
     """把 md 的音效线索并进规则结果：md 覆盖的行以 md 为准，规则只在空行补位。
 
-    为什么不是相加：md 的动作词本来就是 detect_events 词表的产物（那次跑的时候
-    校验过），两边都留会在同一行写成「碎裂，碎裂」。所以 md 优先、规则补位。
+    为什么不是相加：两条规则命中同一声会写成「碎裂，碎裂」，md 优先、规则补位。
     md_sfx = {行号: [声音…]}（render_docx.parse_md_sfx 的产物）。
-    返回 (events, from_md_lines, dropped_repeat)。
+
+    **声源闸门**：老 md 里的「龙」「马」「玻璃」是名词，不是声音。给了 text_at
+    就按原文判：有发声行为才折算成具体声（龙吟／长吼），没有就剔除、交给规则补位。
+    新 md 已经写着具体声，resolve 返回 None 时原样保留。
+
+    返回 (events, from_md_lines, dropped_repeat, dropped_noun)。
     """
     if not md_sfx:
-        return events, 0, 0
-    out, seen, dropped = {}, {}, 0
+        return events, 0, 0, 0
+    out, seen, dropped, nounless = {}, {}, 0, 0
     for ln in sorted(md_sfx):
         if not (start <= ln <= end):
             continue
-        ss = []
+        text = (text_at or {}).get(ln, "")
+        cands = []
         for s in md_sfx[ln]:
             if not s:
                 continue
+            ss = sound_source.resolve(s, text) if text_at else None
+            if ss is None:                      # 不是声源：本身就是声音
+                if text_at and sound_source.blocked_out(s, text):
+                    nounless += 1
+                    continue
+                cands.append(s)
+                continue
+            if not ss:
+                nounless += 1                   # 有声源、没发声动作 → 不出声
+                continue
+            cands.extend(ss)
+        ss = []
+        for s in cands:
             n = seen.get(s, 0)
             if n >= repeat:
                 dropped += 1
@@ -225,13 +246,14 @@ def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT):
                 ss.append(s)
         if ss:
             out[ln] = {"sounds": ss, "evidence": [{"from": "md"}],
-                       "classes": [sfx_events.sound_class(s) for s in ss],
+                       "classes": [sound_source.class_of(s) or sfx_events.sound_class(s)
+                                   for s in ss],
                        "from_md": True}
     n_md = len(out)
     for ln, ev in (events or {}).items():
         if ln not in out:
             out[ln] = ev
-    return out, n_md, dropped
+    return out, n_md, dropped, nounless
 
 
 def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
@@ -247,12 +269,16 @@ def inventory(chapter, bgms, cfg, g, sfx_families=None, md_sfx=None):
                                           sfx_families=sfx_families)
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
-    events, from_md, dropped = merge_md_events(events, md_sfx, start, end)
+    # 原文给 md 线索做声源复核：名词（龙/马/玻璃）没有发声动作就不出声
+    text_at = {p["line"]: (p.get("text") or p.get("action_text") or "") for p in paras}
+    events, from_md, dropped, nounless = merge_md_events(
+        events, md_sfx, start, end, text_at=text_at)
     return {
         "paras": paras, "scenes": scenes, "events": events,
         "start": start, "end": end, "span": max(1, end - start + 1),
         "bgms": [dict(b, source="md") for b in bgms if start <= b["start"] <= end],
         "sfx_from_md": from_md, "sfx_md_repeat_dropped": dropped,
+        "sfx_md_noun_dropped": nounless,
     }
 
 
@@ -758,6 +784,8 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         # 音效线索来源：md = 建议文档里模型校验过的线索，其余是出稿时规则补位
         "sfx_from_md": inv.get("sfx_from_md", 0),
         "sfx_md_repeat_dropped": inv.get("sfx_md_repeat_dropped", 0),
+        # md 里的名词线索（龙/马/玻璃）没有发声动作被剔除的条数
+        "sfx_md_noun_dropped": inv.get("sfx_md_noun_dropped", 0),
     }
     # 音效画像的实际效果。注意区分两种口径，不能混：
     #   候选池 = 正文里所有被测出的声（事实，正文有什么就是什么）

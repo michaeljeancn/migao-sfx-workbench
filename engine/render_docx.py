@@ -367,7 +367,9 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
     # md 里模型校验过的音效线索优先，规则只在 md 没覆盖的行补位（口径与档位路径一致）
-    events, _md_n, _md_drop = precision.merge_md_events(events, md_sfx, start, end)
+    _text_at = {p["line"]: (p.get("text") or p.get("action_text") or "") for p in paras}
+    events, _md_n, _md_drop, _md_noun = precision.merge_md_events(
+        events, md_sfx, start, end, text_at=_text_at)
     scene_by_line = {s["line"]: s for s in scenes}
 
     music_start, music_end = {}, {}
@@ -1229,6 +1231,8 @@ def main():
                 _x = "  音效来源：建议文档 %d 行" % st["sfx_from_md"]
                 if st.get("sfx_md_repeat_dropped"):
                     _x += "（同词重复 %d 处已合并）" % st["sfx_md_repeat_dropped"]
+                if st.get("sfx_md_noun_dropped"):
+                    _x += "（名词无发声动作 %d 条已剔除）" % st["sfx_md_noun_dropped"]
                 print(_x + "，其余规则补位")
             if sfx_profile:
                 tgt = st.get("sfx_ratio_target") or [0, 0]
