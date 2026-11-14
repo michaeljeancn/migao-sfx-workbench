@@ -823,14 +823,18 @@ def step_analyze(ctx, st):
 
 def step_review(ctx, st):
     proj, src, src_path, pdir = ctx
-    md, fresh = ensure_md(proj, src_path, pdir, st)
-    lo = SPAN["review"][0] if fresh else SPAN["review"][0]
+    # 基调与精度先解析：它们只读两个 json，秒级完成。放在 ensure_md 之后的话，
+    # 选择文件有问题（如主/第二基调填成同一个）要等基础识别跑完十分钟才报错，
+    # 白烧一次模型（2026-11-14 用户实测）。能早失败的一律早失败。
     tone, tone_note = resolve_tone(pdir)
     if tone != "auto":
         tone_match_guard(tone, src_path)
     st.push("基调：" + tone_note)
     grade_key, grade_label = grade_for(pdir)
     st.push("制作精度：" + grade_label + "（决定场景搭建组数、音乐首数与音效条数）")
+
+    md, _ = ensure_md(proj, src_path, pdir, st)
+    lo = SPAN["review"][0]
 
     out_dir = os.path.join(pdir, "评审")
     os.makedirs(out_dir, exist_ok=True)
@@ -863,13 +867,15 @@ def step_review(ctx, st):
 
 def step_deliver(ctx, st):
     proj, src, src_path, pdir = ctx
-    md, _ = ensure_md(proj, src_path, pdir, st)
+    # 同 step_review：基调/精度先解析，选择文件有问题时秒级报错，不白跑基础识别
     tone, tone_note = resolve_tone(pdir)
     if tone != "auto":
         tone_match_guard(tone, src_path)
     st.push("基调：" + tone_note)
     grade_key, grade_label = grade_for(pdir)
     st.push("制作精度：" + grade_label + "（决定场景搭建组数、音乐首数与音效条数）")
+
+    md, _ = ensure_md(proj, src_path, pdir, st)
 
     settings = proj.get("settings") or {}
     out_dir = proj.get("output_dir") or os.path.dirname(src_path)
