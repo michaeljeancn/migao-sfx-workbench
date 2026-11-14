@@ -72,6 +72,61 @@ def strip_suggestions(xml):
 # ---------------------------------------------------------------------------
 # 1. 配乐段：从现有 markdown 成品读，按绝对行号筛选（避开章数不一致）
 # ---------------------------------------------------------------------------
+def parse_md_sfx(md_path):
+    """解析「逐行音效线索」表 → {章标题: {行号: [声音…]}}。
+
+    这张表是 sfx_tool 那一步的产物（模型校验/补充过），出稿时必须优先采用——
+    否则模型算完的东西只停在 md 里，成品全靠出稿时的规则重新检测，
+    评审看到 21 条、成品只给 2 条（2026-11-14 用户实测第 250/254 章）。
+    """
+    out, title, sec = {}, None, None
+    for l in open(md_path, encoding="utf-8").read().splitlines():
+        if l.startswith("## "):
+            title, sec = l[3:].strip(), None
+            continue
+        if l.startswith("### "):
+            sec = "sfx" if "音效线索" in l else None
+            continue
+        if sec != "sfx" or not title or not l.startswith("|"):
+            continue
+        c = [x.strip() for x in l.strip().strip("|").split("|")]
+        if len(c) < 2 or not c[0].isdigit():
+            continue
+        ws = [w.strip() for w in re.split(r"[，,、]", c[1]) if w.strip()]
+        if not ws:
+            continue
+        d = out.setdefault(title, {}).setdefault(int(c[0]), [])
+        for w in ws:
+            if w not in d:
+                d.append(w)
+    return out
+
+
+def md_sfx_for_chapter(md_sfx, title):
+    """按章标题取 md 的音效线索；标题空白差异容错，取不到返回 None。"""
+    if not md_sfx or not title:
+        return None
+    if title in md_sfx:
+        return md_sfx[title]
+    key = re.sub(r"\s+", "", title)
+    for k, v in md_sfx.items():
+        if re.sub(r"\s+", "", k) == key:
+            return v
+    return None
+
+
+def sfx_for_book(md_path, script_path, material=None):
+    """md 的音效线索只在「这份 md 就是这本书的」时才用，否则返回空（退回规则）。"""
+    if not md_path or not os.path.exists(md_path):
+        return {}, ""
+    if not same_book(md_path, script_path, material):
+        return {}, ""
+    d = parse_md_sfx(md_path)
+    n = sum(len(v) for v in d.values())
+    return d, "建议文档.md（%d 条音效线索，%d 章）" % (n, len(d))
+
+
+
 def parse_bgm(md_path):
     bgms, sec = [], None
     for l in open(md_path, encoding="utf-8").read().splitlines():
@@ -296,7 +351,7 @@ def same_book(md_path, script_path, material=None):
 # 2. 编排：位置协议 + 转场解耦（输出「按绝对行号的插入计划」）
 # ---------------------------------------------------------------------------
 def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
-               sfx_profile=None):
+               sfx_profile=None, md_sfx=None):
     """返回 (before, after, stats)。
 
     before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
@@ -311,6 +366,8 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
                                       sfx_families=tone_layer.sfx_families(sfx_profile))
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
+    # md 里模型校验过的音效线索优先，规则只在 md 没覆盖的行补位（口径与档位路径一致）
+    events, _md_n, _md_drop = precision.merge_md_events(events, md_sfx, start, end)
     scene_by_line = {s["line"]: s for s in scenes}
 
     music_start, music_end = {}, {}
@@ -1095,6 +1152,10 @@ def main():
     material = datafiles.load(a.material)          # 合并 <名>.local.json 的按书条目
     cfg = config_for(material, a.script, a.md)
     bgms, bgm_src = bgm_for_book(a.md, a.script, material, a.no_bgm)
+    # 音效线索同样吃 md：sfx_tool 那一步（模型校验/补充过）的结果必须进成品，
+    # 否则成品全靠出稿时的规则重新检测，出现「评审 21 条 / 成品 2 条」的落差。
+    md_sfx, sfx_src = sfx_for_book(a.md, a.script, material)
+
     if a.feedback and os.path.exists(a.feedback):
         try:
             _fb = json.load(open(a.feedback, encoding="utf-8"))
@@ -1110,6 +1171,7 @@ def main():
         '命中' if cfg else '无',
         (precision.GRADES[gkey]['name'] if gkey else '未指定（v3 原样）'),
         tone_name or '未启用'))
+    print("音效线索 %s" % (sfx_src or "出稿时规则检测（建议文档里没有可用线索）"))
     if tone_choice:
         mode = "跳过 → auto（按书名匹配）" if tone_choice.get("skip") else "选了具体基调"
         print(f"基调选择 {mode} | 来源 {os.path.basename(tone_choice_path)} "
@@ -1142,14 +1204,16 @@ def main():
     # 全书上千条配乐就会大面积重样（11-14 实测：同一句出现 84 次）。
     fam_seen = {}
     for ch in targets:
+        ch_md_sfx = md_sfx_for_chapter(md_sfx, ch.get("title"))
         if gkey:
             b, f, st = precision.build_graded_plan(
                 ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
-                tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen)
+                tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
+                md_sfx=ch_md_sfx)
         else:
             b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
-                                  sfx_profile=sfx_profile)
+                                  sfx_profile=sfx_profile, md_sfx=ch_md_sfx)
         before.update(b)
         after.update(f)
         if gkey:
@@ -1161,6 +1225,11 @@ def main():
                   f"音乐 {st['music_tracks']} 首（覆盖 {st['music_coverage']:.1%}）/ "
                   f"转场 {st['transitions']} / 正文 {st['source_lines']} 行 "
                   f"| 配额 {'全部达标' if not bad else '未达标：' + '、'.join(bad)}")
+            if st.get("sfx_from_md"):
+                _x = "  音效来源：建议文档 %d 行" % st["sfx_from_md"]
+                if st.get("sfx_md_repeat_dropped"):
+                    _x += "（同词重复 %d 处已合并）" % st["sfx_md_repeat_dropped"]
+                print(_x + "，其余规则补位")
             if sfx_profile:
                 tgt = st.get("sfx_ratio_target") or [0, 0]
                 print(f"  交付稿音效 {st['sfx_special']}/{st['sfx_sounds']} 个为特殊音效"
