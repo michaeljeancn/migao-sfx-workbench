@@ -1,0 +1,1264 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""原稿穿插稿 Word 渲染器 v3（基于「完整改稿」保真插入）。
+
+零第三方依赖：手写最小 OOXML（zipfile + XML），与桌面外壳侧同构；引擎不重写。
+
+输入：**已分配角色的完整改稿 docx**（不是纯 txt）+ 现有 markdown 成品（只取配乐段）
+      + 按书配置 + 发声事件规则层（sfx_events.py）
+输出：.docx = 完整改稿的全部内容（章标题样式 / 章首角色分配表 / 【角色-性别】前缀 /
+      原有颜色与加粗 / 页眉页脚等）+ 行间（音效）/（音乐起）/（音乐止）/（转场）
+
+v3 相对 v2 的关键修正（2026-11-11 用户指出「用的还是 txt 版本」）：
+  * v1 用的是纯 txt，没有角色前缀、没有章首角色表 → 已废弃。
+  * v2 用改稿段落文本，但重新渲染成新 docx，丢掉了 255 个章首角色分配表和全部 run 格式。
+  * v3 改为**在改稿原始 document.xml 上按绝对行号插入建议段落**，其余字节原样保留；
+    所有 18 个 OOXML 部件原样复制（styles / numbering / comments / theme / docProps …）。
+    这才是「包含角色分配和对白划分的那个版本」。
+
+v1 的四个错误（用户 6 张截图评审）已全部纠正：
+  1. 位置反转：环境音效在场景开头最先响起 → 音乐起紧跟其后 → 单点音效在发声行**上方**。
+     用户纲领：「这是提示，不是描述（描述有正文完成）」。
+  2. 音符解耦：（音乐止）独立成行，**不再自带（转场）**；转场只在明确的场景切换句。
+  3. 发声判据换成「叙述里的发声动作」，不再按名词标签命中出声（见 sfx_events.py）。
+  4. 环境音效不跨场景沿用；含能量／魔法等非实录设计类；转场处重发新场景环境。
+
+用法：
+  python render_docx.py --chapter 1 --out 样章_第一章_完整稿穿插_v3.docx --preview 20
+  python render_docx.py --all --out 全书穿插稿_v3.docx
+  python render_docx.py --chapter 1 --grade 精配 --out 样章_精配.docx
+  python render_docx.py --chapter 1 --grade 精配 --tone auto --out 样章_精配_带基调.docx
+  python render_docx.py --chapter 1 --flat --out 对照_纯文本重渲染.docx   # 调试用旧模式
+
+v4（2026-11-11）：新增 --grade 精度档位层（precision.py）。
+  简配 / 中配 / 精配 三档按配额编排场景搭建、音效组合、音效条数、
+  音乐首数与覆盖度；不带 --grade 时行为与 v3 完全一致（零回归）。
+
+v5（2026-11-11）：新增 --tone 书级基调层（book_tone.json + tone_layer.py）。
+  原链路「段落 → 27 个描述词 → 一张跨书共用的固定映射表」天生通用化：
+  任何书出现「庄严」都是「管风琴·神圣」。启用基调卡后，同一描述词按书的
+  分类/风格/叙事口吻重映射成该书专属的编配、织体与检索词，音乐行不再是
+  三个抽象标签。默认 off，不启用时与 v4 逐字节一致（零回归）。
+"""
+import argparse
+import json
+import os
+import datafiles
+import re
+import sys
+import zipfile
+from xml.sax.saxutils import escape
+
+import precision
+import sfx_events
+import tone_layer
+from parse_script_docx import load_script
+
+ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+# 建议段落的识别式：_paragraph() 给建议行加的固定底纹 + 固定行距。
+# 用于验收时把建议行从成品里剔除，再与改稿逐字节比对（保真性硬指标）。
+SUGGEST_FILLS = ("EDF3F8", "E2F0D9", "FCE4D6", "F3EDF8", "FFF2CC")
+SUGGEST_PARA_RE = re.compile(
+    r'<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="[0-9A-F]{6}"/>'
+    r'<w:spacing[^>]*/></w:pPr>.*?</w:p>', re.S)
+
+
+def strip_suggestions(xml):
+    """去掉所有插入的建议段落，还原出「改稿底本」的 document.xml。"""
+    return SUGGEST_PARA_RE.sub("", xml)
+
+
+# ---------------------------------------------------------------------------
+# 1. 配乐段：从现有 markdown 成品读，按绝对行号筛选（避开章数不一致）
+# ---------------------------------------------------------------------------
+def parse_bgm(md_path):
+    bgms, sec = [], None
+    for l in open(md_path, encoding="utf-8").read().splitlines():
+        if l.startswith("### "):
+            sec = "bgm" if "配乐段落" in l else None
+            continue
+        if sec != "bgm" or not l.startswith("|"):
+            continue
+        c = [x.strip() for x in l.strip().strip("|").split("|")]
+        if len(c) < 9 or not c[0].isdigit() or not re.fullmatch(r"L\d+", c[1]):
+            continue
+        m = re.search(r"样音《([^》]+)》", c[8])
+        bgms.append({"start": int(c[1][1:]), "end": int(c[2][1:]),
+                     "role": c[3], "role_word": c[4],
+                     "bgm_type": c[5], "bgm_genre": c[6],
+                     "ref": m.group(1) if m else ""})
+    return bgms
+
+
+# ---------------------------------------------------------------------------
+# 样章风格重套（轻量，不重跑模型）：用户在样章（评审过的章节）里确认的配乐类型/风格，
+# 推导成口味档套用到全书其余章节同 role 的段落，使自动建议贴近用户在样章的实际审美。
+# 仅当传 --feedback 且档内确有音乐处置时才生效，否则保持原样。
+# 规则：只改「样章从未用过的风格」的段，保留样章本身已有的多样性；样章段原样不动。
+# ---------------------------------------------------------------------------
+# 描述词里能识别的中文「类型/风格」词表（与 sfx_tool.BGM_TYPE_EN/GENRE_EN 同源，内联避免反向依赖）。
+_CH1_TYPE_CN = ["交响金属", "环境音景", "弦乐四重奏", "独奏大提琴", "民谣吉他", "交响乐",
+                "钢琴", "弦乐", "电子", "合唱", "管风琴", "战鼓", "爵士", "摇滚",
+                "流行", "世界民族", "打击乐", "古琴", "古筝", "笛子", "二胡", "琵琶",
+                "小提琴", "大提琴", "竖琴", "合成器", "八音盒", "风笛", "人声", "哼鸣", "钟声"]
+_CH1_GENRE_CN = ["史诗", "黑暗", "氛围", "神圣", "诡谲", "悲壮", "伤感", "欢快", "紧张",
+                 "空灵", "工业", "民俗", "古典", "冷冽", "温暖", "庄严", "萧索", "荒凉",
+                 "温馨", "隆重", "明朗", "阴郁", "轻快", "激昂", "柔美", "苍凉", "诙谐",
+                 "神秘", "磅礴", "静谧", "灵动", "哀婉", "抒情", "恢弘", "肃穆", "戏谑",
+                 "俏皮", "慵懒", "缥缈"]
+
+
+def _ch1_words_from_text(text):
+    """从用户改写/新增的音乐描述抠出类型/风格中文词（长词优先，避免「弦乐」误吞「弦乐四重奏」）。"""
+    t = text or ""
+    types, genres = [], []
+    for w in sorted(_CH1_TYPE_CN, key=len, reverse=True):
+        if w in t and w not in types:
+            types.append(w)
+    for w in sorted(_CH1_GENRE_CN, key=len, reverse=True):
+        if w in t and w not in genres:
+            genres.append(w)
+    return types, genres
+
+
+def apply_chapter1_style(bgms, feedback):
+    """从用户评审过的样章推导口味档，并套用到全书其余章节同 role 的段落。
+
+    返回 (重映射段数, 规则数)。无反馈 / 无明确口味时返回 (0, 0)。
+    推导：按 feedback 里处置行的行号范围界定「样章」；样章内每段 (type,genre) 按 role 归桶，
+    某 role 出现 ≥2 段且多数段共享同一 (type,genre) 才立规则（避免把偶发个例当全书基调）。
+    套用：样章段原样不动；全书其余段若当前风格不在「样章允许风格」白名单内，则重映射到样章主导风格。
+    """
+    if not feedback:
+        return 0, 0
+    entries = feedback.get("entries") or []
+    flines = [e.get("line") for e in entries if isinstance(e.get("line"), int)]
+    if not flines:
+        return 0, 0
+    sample_min, sample_max = min(flines), max(flines)
+    fb_by_line = {e["line"]: e for e in entries if isinstance(e.get("line"), int)}
+
+    from collections import Counter, defaultdict
+    per_role = defaultdict(list)   # role -> [(type, genre)]
+    for b in bgms:
+        s = b.get("start", 0)
+        if not (sample_min <= s <= sample_max):
+            continue
+        role = (b.get("role") or "").strip()
+        if not role:
+            continue
+        t = (b.get("bgm_type") or "").strip()
+        g = (b.get("bgm_genre") or "").strip()
+        e = fb_by_line.get(s)
+        if e and e.get("disposition") in ("rewrite", "add"):
+            t2, g2 = _ch1_words_from_text(e.get("note") or e.get("text") or "")
+            if t2:
+                t = t2[0]
+            if g2:
+                g = g2[0]
+        if t or g:
+            per_role[role].append((t, g))
+
+    # 口味档：优先抓「整对 (type,genre) 共识」，退而求其次抓「仅 genre / 仅 type 共识」。
+    # 例：样章同 role 三段全是「黑暗」但类型各异 → 抓到 genre=黑暗，把全书同 role 的非黑暗段也染成黑暗；
+    #     若三段都是（交响乐,史诗）→ 抓到整对，精确重映射。
+    profile = []
+    wl_pairs = defaultdict(set)     # role -> {(type,genre)} 样章允许风格（保多样性）
+    wl_genres = defaultdict(set)   # role -> {genre} 样章用过的 genre
+    wl_types = defaultdict(set)    # role -> {type}  样章用过的 type
+    for role, pairs in per_role.items():
+        if len(pairs) < 2:
+            continue
+        for (t, g) in pairs:
+            wl_pairs[role].add((t, g))
+            if g:
+                wl_genres[role].add(g)
+            if t:
+                wl_types[role].add(t)
+        n = len(pairs)
+        cnt = Counter(pairs)
+        (dt0, dg0), c_full = cnt.most_common(1)[0]
+        dt, dg = "", ""
+        if c_full >= 2 and c_full >= 0.5 * n and (dt0 or dg0):
+            dt, dg = dt0, dg0
+        else:
+            gc = Counter(g for (_, g) in pairs if g)
+            tc = Counter(t for (t, _) in pairs if t)
+            g0, cg = (gc.most_common(1)[0] if gc else (None, 0))
+            t0, ct = (tc.most_common(1)[0] if tc else (None, 0))
+            if cg >= 2 and cg >= 0.5 * n and g0:
+                dg = g0
+            if ct >= 2 and ct >= 0.5 * n and t0:
+                dt = t0
+        if dt or dg:
+            profile.append({"when_role": [role], "type": dt, "genre": dg})
+
+    if not profile:
+        return 0, 0
+
+    n = 0
+    for b in bgms:
+        s = b.get("start", 0)
+        if sample_min <= s <= sample_max:   # 样章段：参考源，原样不动
+            continue
+        role = (b.get("role") or "").strip()
+        r = next((x for x in profile if role in x.get("when_role", [])), None)
+        if not r:
+            continue
+        cur_t = (b.get("bgm_type") or "").strip()
+        cur_g = (b.get("bgm_genre") or "").strip()
+        changed = False
+        # 整对 / 仅 type 规则：仅在「该 (type,genre) 样章从未用过」时才改（保留多样性）
+        if r.get("type"):
+            if (cur_t, cur_g) not in wl_pairs.get(role, set()):
+                b["bgm_type"] = r["type"]
+                changed = True
+        # 仅 genre 规则：仅在该 genre 样章未用过时才改
+        if r.get("genre"):
+            if cur_g not in wl_genres.get(role, set()):
+                b["bgm_genre"] = r["genre"]
+                changed = True
+        if changed:
+            n += 1
+    return n, len(profile)
+
+
+def config_for(material, *paths):
+    """按书覆盖项：只放专名/别名/场景锚点，不硬编码行号。
+
+    按传入路径顺序逐个匹配（调用方先传 --script），避免默认 md 成品文件名
+    把另一本书的配置误命中。
+    """
+    overrides = material.get("book_overrides", {})
+    for p in paths:
+        name = os.path.basename(p)
+        for key, cfg in overrides.items():
+            if key in name:
+                return cfg
+    return {}
+
+
+def bgm_for_book(md_path, script_path, material, no_bgm=False):
+    """配乐成品 md 必须属于同一本书，否则会按行号张冠李戴。
+
+    画本类稿件没有 0.6B 成品 md，且行号与 txt 不对应；此时返回空表，
+    由 precision.py 的规则层确定性补位（并标注〔规则层配乐〕）。
+    """
+    if no_bgm or not md_path or not os.path.exists(md_path):
+        return [], "无（--no-bgm / 无成品）"
+
+    if not same_book(md_path, script_path, material):
+        return [], "跨书不匹配（跳过该 md）"
+    return parse_bgm(md_path), "0.6B 成品 md"
+
+
+_SRC_LINE_RE = re.compile(r"源文件[：:]\s*`?([^`\n]+?)`?\s*$", re.M)
+
+
+def md_owner(md_path):
+    """建议文档头部写的「源文件」文件名；没写返回空串。
+
+    这是 md 自己记的来源，比拿文件名猜书名可靠——桌面版把每个项目的建议文档
+    统一叫 `建议文档.md`，文件名里根本没有书名。
+    """
+    try:
+        with open(md_path, encoding="utf-8", errors="replace") as f:
+            head = f.read(2000)
+    except OSError:
+        return ""
+    m = _SRC_LINE_RE.search(head)
+    return os.path.basename(m.group(1).strip()) if m else ""
+
+
+def same_book(md_path, script_path, material=None):
+    """建议文档是不是这本书的。
+
+    顺序：
+      1. md 头部写了「源文件：xxx.docx」→ 与书稿文件名比对（项目模式下唯一可靠的一条）；
+      2. 头部没写（老 md / 手工稿）→ 退回按书名关键词比（book_overrides 的 key）。
+    以前只有第 2 条，而项目模式的 md 叫「建议文档.md」，永远匹配不上书名，
+    于是整本书的配乐都落到规则层兜底（全篇「氛围·空旷」）——这才是
+    「音乐建议全一样」的真根因，不在下游的措辞环节。
+    """
+    owner = md_owner(md_path)
+    if owner:
+        return owner == os.path.basename(script_path)
+    keys = list(((material or {}).get("book_overrides") or {}).keys())
+    if not keys:
+        return False
+    sk = next((k for k in keys if k in os.path.basename(script_path)), "")
+    mk = next((k for k in keys if k in os.path.basename(md_path)), "")
+    return bool(sk) and sk == mk
+
+
+# ---------------------------------------------------------------------------
+# 2. 编排：位置协议 + 转场解耦（输出「按绝对行号的插入计划」）
+# ---------------------------------------------------------------------------
+def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
+               sfx_profile=None):
+    """返回 (before, after, stats)。
+
+    before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
+    行号是改稿/原 txt 的绝对行号，可直接定位 document.xml 里的顶层 w:p。
+    tone = tone_layer.make_ctx() 的 (tone_dict, card)；None 时音乐行走 v3 原逻辑。
+    sfx_profile = 音效画像；None 时只跑通用规则（与 v3 逐字节一致）。
+    """
+    paras = chapter["paragraphs"]
+    scenes = sfx_events.detect_scenes(paras, cfg)
+    events = sfx_events.detect_events(paras, chapter["cast"], cfg,
+                                      dedup_window=dedup_window, scenes=scenes,
+                                      sfx_families=tone_layer.sfx_families(sfx_profile))
+    start = chapter["line"]
+    end = paras[-1]["line"] if paras else start
+    scene_by_line = {s["line"]: s for s in scenes}
+
+    music_start, music_end = {}, {}
+    mi = 0
+    _fam_seen = {}
+    for b in bgms:
+        if not (start <= b["start"] <= end):
+            continue
+        _txt = tone_layer.segment_text(chapter, b)
+        _vary = 0
+        if tone:
+            # 先套正文情绪纠正再取族名，才能与 music_line 内部口径一致
+            _m2 = dict(b)
+            _hit = tone_layer.scan_emotion(_txt)
+            if _hit:
+                _m2["role_word"], _m2["role"] = _hit
+            _pre = tone_layer.retarget(_m2, tone[1], tone[0], text=_txt)
+            _fam = (_pre or {}).get("family") or ""
+            _vary = _fam_seen.get(_fam, 0)
+            _fam_seen[_fam] = _vary + 1
+        line = tone_layer.music_line_ctx(
+            b, tone, first=(mi == 0), text=_txt, vary=_vary)
+        if line is None:                      # 未启用基调：v3 原逻辑，逐字节零回归
+            desc = "·".join(x for x in (b["bgm_type"], b["bgm_genre"], b["role_word"]) if x)
+            line = "（音乐起）：" + desc + "（" + b["role"] + "）"
+        if b["ref"]:
+            line += "（参考：" + b["ref"] + "）"
+        music_start.setdefault(b["start"], []).append(line)
+        music_end.setdefault(b["end"], []).append("（音乐止）")
+        mi += 1
+
+    before, after = {}, {}
+    for p in paras:
+        ln = p["line"]
+        pre = []
+
+        # (a) 场景开头：转场 → 环境音效（最先响起）→ 音乐起 → 正文
+        sc = scene_by_line.get(ln)
+        if sc:
+            if sc["transition"]:
+                pre.append(("transition", "（转场）"))
+            merged = list(sc["sounds"])
+            for s in events.get(ln, {}).get("sounds", []):
+                if s not in merged:
+                    merged.append(s)
+            pre.append(("sfx", "（音效）：" + "，".join(merged[:max_items]) + "。"))
+        elif ln in events:
+            # (b) 单点音效：放在发出声音那一行的**上方**
+            pre.append(("sfx", "（音效）：" +
+                        "，".join(events[ln]["sounds"][:max_items]) + "。"))
+
+        # (c) 音乐起紧跟在场景开头的音效行之后
+        for m in music_start.get(ln, []):
+            pre.append(("music", m))
+        if pre:
+            before[ln] = pre
+        # (d) 音乐止独立成行，绝不带转场
+        if music_end.get(ln):
+            after[ln] = [("music", m) for m in music_end[ln]]
+
+    # 用户评审时“新增”的音效/音乐：按行号插入 before（单点类）
+    if additions:
+        for ad in additions:
+            ln = ad.get("line")
+            k = ad.get("kind")
+            t = ad.get("text")
+            if ln is None or not k or not t:
+                continue
+            before.setdefault(ln, []).append((k, t))
+
+    stats = {
+        "event_lines": len(events), "scenes": len(scenes),
+        "transitions": sum(1 for s in scenes if s["transition"]),
+        "bgm_segments": sum(len(v) for v in music_start.values()),
+        "sfx_lines": sum(1 for v in before.values() for k, _ in v if k == "sfx"),
+        "music_lines": sum(1 for v in before.values() for k, _ in v if k == "music")
+                       + sum(len(v) for v in after.values()),
+        "source_lines": sum(1 for p in paras if p["text"].strip()),
+    }
+    return before, after, stats
+
+
+def rows_from_plan(chapter, before, after):
+    """任意插入计划 → 扁平 rows（--flat 调试用）。"""
+    rows = [("heading", chapter["title"])]
+    for p in chapter["paragraphs"]:
+        ln = p["line"]
+        rows.extend(before.get(ln, []))
+        if p["text"].strip():
+            rows.append(("source", p["text"]))
+        rows.extend(after.get(ln, []))
+    return rows
+
+
+def build_rows(chapter, bgms, cfg, max_items=6, dedup_window=3):
+    """调试用：纯文本重渲染（不保留改稿格式），返回扁平 rows。"""
+    before, after, stats = build_plan(chapter, bgms, cfg, max_items, dedup_window)
+    return rows_from_plan(chapter, before, after), stats
+
+
+# ---------------------------------------------------------------------------
+# 3.0 素材搜索地址：评审彩色块 / 评审框 / 成品 Word 三处共用的唯一真源
+# ---------------------------------------------------------------------------
+# 评审页 JS 从这里注入 MATSPEC，成品 Word 也从这里取标签与地址模板。
+# 任何一处要改搜索站、改措辞，三处一起变，杜绝「评审框有两个地址、Word 只剩关键词」。
+MATERIAL_LINK_SPEC = {
+    "labels": ["🔍 搜素材（Freesound·CC0免费）", "（或爱给网·免费商用CC0）"],
+    "freesound": "https://freesound.org/search/?q={q}&f=license:%22Creative+Commons+0%22",
+    "aigei": "https://www.aigei.com/s?type=cc_music&q={q}&dim=commercial_2-commercial_cc0_47_un",
+}
+
+# 与 JS encodeURIComponent 一致的不转义字符集合，保证页面与 Word 的地址逐字相同。
+_JS_URI_UNESCAPED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+HYPERLINK_REL_TYPE = ("http://schemas.openxmlformats.org/officeDocument/"
+                      "2006/relationships/hyperlink")
+
+
+def js_uri_encode(s):
+    """Python 版 encodeURIComponent（按 UTF-8 字节百分号编码）。"""
+    out = []
+    for b in str(s).encode("utf-8"):
+        c = chr(b)
+        out.append(c if c in _JS_URI_UNESCAPED else "%%%02X" % b)
+    return "".join(out)
+
+
+def material_query(terms):
+    """「｜推荐素材：…」的检索词精简为最具体的 1–2 个词（与评审页同口径）。"""
+    first = terms.split("/")[0].strip()
+    ws = [w for w in first.split(" ") if w]
+    return " ".join(ws[-2:]) or first
+
+
+def material_links(terms):
+    """恒返回两个 (标签, 可点搜索地址)；页面与 Word 都调这一个口径。"""
+    core = material_query(terms)
+    q1 = js_uri_encode(core)
+    q2 = q1.replace("%20", "+")
+    return [(MATERIAL_LINK_SPEC["labels"][0],
+             MATERIAL_LINK_SPEC["freesound"].replace("{q}", q1)),
+            (MATERIAL_LINK_SPEC["labels"][1],
+             MATERIAL_LINK_SPEC["aigei"].replace("{q}", q2))]
+
+
+# 建议文本尾部的「书级基调说明」「系统来源自述」不展示给用户：
+# 风格是用户自己选的，再强调一遍是多余；建议本来就能改，标「系统暂定 / 系统兜底」
+# 也没意义。只在显示层剥，原始数据不动——review_harness.classify() 还靠
+# 原文里的〔规则层配乐〕判来源与「音乐待你确认」分类，删了会改分类结果。
+# 这段正则同时注入评审页 JS（MATSPEC.tail_note_re），页面与 Word 共用唯一真源。
+_NOTE_WORDS = (r"(?:本书风格|本书基调|本书整体风格|全书基调|全书禁用|本书避用"
+               r"|基调兜底|基调：|少用：|规则层配乐|系统暂定|系统兜底)")
+TAIL_NOTE_PATTERN = (
+    r"[（(][^）)]*" + _NOTE_WORDS + r"[^）)]*[）)]"
+    r"|[〔\[][^〕\]]*" + _NOTE_WORDS + r"[^〕\]]*[〕\]]"
+)
+_TAIL_NOTE_RE = re.compile(TAIL_NOTE_PATTERN)
+
+# 剩下的纯词汇归一：只作用在剥完尾注后仍可能存在的裸文本上，不新增任何说明。
+_VOCAB_REPLACES = (
+    ("｜找素材：", "｜推荐素材："),
+    ("全书基调：", "本书整体风格："),
+    ("全书禁用：", "本书避用："),
+)
+_REF_RE = re.compile(r"（参考：[^）]*）")
+MATERIAL_RE = re.compile(r"｜(?:找素材|推荐素材)：([^（〔]+)")
+
+
+def strip_tail_notes(text):
+    """剥掉尾部书级基调 / 系统来源自述，正文里的（氛围·压抑）等括号不受影响。"""
+    return _TAIL_NOTE_RE.sub("", str(text or ""))
+
+
+def normalize_vocab(text):
+    s = strip_tail_notes(text)
+    for a, b in _VOCAB_REPLACES:
+        s = s.replace(a, b)
+    return _REF_RE.sub("", s)
+
+
+# 单份文档内的外部地址登记表：url -> rId。以 migaoMat 前缀命名，避开改稿自带的
+# rIdN（保真模式会原样复制改稿的 rels 部件，不能猜下一个编号）。
+_LINK_RELS = {}
+
+
+def _reset_link_rels():
+    _LINK_RELS.clear()
+
+
+def _rid_for(url):
+    if url not in _LINK_RELS:
+        _LINK_RELS[url] = "migaoMat%d" % (len(_LINK_RELS) + 1)
+    return _LINK_RELS[url]
+
+
+def _hyperlink_xml(label, url):
+    rpr = ('<w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/>'
+           '<w:sz w:val="21"/></w:rPr>')
+    return ('<w:hyperlink r:id="%s" w:history="1">%s</w:hyperlink>'
+            % (_rid_for(url), _run(label, rpr)))
+
+
+def merge_hyperlink_rels(rels_xml, links=None):
+    """把 _LINK_RELS 写进 word/_rels/document.xml.rels（External + 去重）。"""
+    links = _LINK_RELS if links is None else links
+    if not links:
+        return rels_xml
+    add = "".join(
+        '<Relationship Id="%s" Type="%s" Target="%s" TargetMode="External"/>'
+        % (rid, HYPERLINK_REL_TYPE, escape(url, {'"': "&quot;"}))
+        for url, rid in links.items())
+    if "</Relationships>" in rels_xml:
+        return rels_xml.replace("</Relationships>", add + "</Relationships>", 1)
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships">' + add + "</Relationships>")
+
+
+# ---------------------------------------------------------------------------
+# 3. 建议段落的 OOXML（直接格式，不依赖 styles.xml 里未定义的样式）
+# ---------------------------------------------------------------------------
+def _run(text, rpr=""):
+    t = escape(ILLEGAL_XML.sub("", text))
+    return f'<w:r>{rpr}<w:t xml:space="preserve">{t}</w:t></w:r>'
+
+
+def _paragraph(kind, text):
+    if kind == "heading":
+        ppr = '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+        return f"<w:p>{ppr}{_run(text)}</w:p>"
+    if kind == "source":
+        font = '<w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr>'
+        return f"<w:p>{_run(text, font)}</w:p>"
+    # 建议行：浅底纹 + 加粗彩色前缀
+    # 单点音效蓝 / 场景搭建绿 / 音效组合橙 / 音乐紫 / 转场橙黄
+    fills = {"sfx": "EDF3F8", "sfx_scene": "E2F0D9", "sfx_combo": "FCE4D6",
+             "music": "F3EDF8", "transition": "FFF2CC"}
+    colors = {"sfx": "1F4E79", "sfx_scene": "375623", "sfx_combo": "C55A11",
+              "music": "7030A0", "transition": "9C6500"}
+    fill, color = fills.get(kind, "EDF3F8"), colors.get(kind, "1F4E79")
+    ppr = ('<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="' + fill + '"/>'
+           '<w:spacing w:before="60" w:after="60"/></w:pPr>')
+    text = normalize_vocab(text)
+    m = re.match(r"^(（[^）]+）：)(.*)$", text)
+    prefix, rest = (m.group(1), m.group(2)) if m else (text, "")
+    bold = f'<w:rPr><w:b/><w:color w:val="{color}"/><w:sz w:val="21"/></w:rPr>'
+    plain = '<w:rPr><w:color w:val="333333"/><w:sz w:val="21"/></w:rPr>'
+    # 「｜推荐素材：关键词」→ 两个真超链接；尾部书级基调 / 系统来源自述已在
+    # normalize_vocab 里剥掉，与评审框、样章彩色块三处信息完全一致。
+    # 超链接的 r:id 由 _LINK_RELS 登记，写包时补进 rels。
+    body, pos = [], 0
+    for hit in MATERIAL_RE.finditer(rest):
+        body.append(_run(rest[pos:hit.start()], plain))
+        body.append(_run("｜", plain))
+        links = material_links(hit.group(1))
+        body.append(_hyperlink_xml(*links[0]))
+        body.append(_run(" ", plain))
+        body.append(_hyperlink_xml(*links[1]))
+        pos = hit.end()
+    body.append(_run(rest[pos:], plain))
+    return f"<w:p>{ppr}{_run(prefix, bold)}{''.join(body)}</w:p>"
+
+
+# ---------------------------------------------------------------------------
+# 4. 保真写出：在完整改稿的 document.xml 上按行号插入，其余字节原样保留
+# ---------------------------------------------------------------------------
+# 只匹配顶层关心的标签；\b 避免误匹配 w:pPr / w:tblPr / w:tblGrid
+TOP_TAG_RE = re.compile(r"<(/?)(w:p|w:tbl|w:sectPr)\b[^>]*>")
+
+
+def _body_nodes(inner):
+    """返回 [(name, start, end, line)]，line 仅对顶层 w:p 递增，tbl 不占行号。
+
+    与 parse_script_docx.load_script 的行号体系完全一致：表格不计数、章标题计数。
+    """
+    nodes, line = [], 0
+    depth, start, cur = 0, None, None
+    for m in TOP_TAG_RE.finditer(inner):
+        closing = bool(m.group(1))
+        name = m.group(2)
+        selfclose = m.group(0).endswith("/>")
+        if not closing and depth == 0:
+            start, cur = m.start(), name
+        if closing:
+            depth -= 1
+        elif not selfclose:
+            depth += 1
+        if depth == 0 and start is not None:
+            if cur == "w:p":
+                line += 1
+            nodes.append((cur, start, m.end(), line if cur == "w:p" else None))
+            start, cur = None, None
+    return nodes
+
+
+def compose_document_xml(xml, before, after,
+                         chapter_line=None, next_chapter_line=None):
+    """在改稿 document.xml 上插入建议段落，返回 (new_xml, base_xml, n_edit)。
+
+    base_xml = 未插任何建议行时的改稿底本，供验收逐字节比对。
+    chapter_line / next_chapter_line 给定时裁出单章样章（含该章角色表与 sectPr）。
+    """
+    _reset_link_rels()   # 每份文档单独登记外部搜索地址，避免串到上一份
+    m = re.search(r"<w:body\s*>", xml)
+    if not m:
+        raise ValueError("改稿 document.xml 里找不到 <w:body>")
+    b0, b1 = m.end(), xml.rfind("</w:body>")
+    head, inner, tail = xml[:b0], xml[b0:b1], xml[b1:]
+
+    nodes = _body_nodes(inner)
+    starts = {n[3]: n[1] for n in nodes if n[0] == "w:p"}
+    ends = {n[3]: n[2] for n in nodes if n[0] == "w:p"}
+    sect = "".join(inner[n[1]:n[2]] for n in nodes if n[0] == "w:sectPr")
+
+    if chapter_line is not None:
+        cut0 = starts.get(chapter_line)
+        if cut0 is None:
+            raise ValueError(f"找不到章标题行 L{chapter_line}")
+        # 画本把「本章角色分配表」放在章标题**之前**，样章必须一并保留；
+        # 主书的表在标题之后，紧邻的前一个顶层节点不是表格，不受影响。
+        idx = next((i for i, n in enumerate(nodes)
+                    if n[0] == "w:p" and n[3] == chapter_line), None)
+        if idx and nodes[idx - 1][0] == "w:tbl":
+            cut0 = min(cut0, nodes[idx - 1][1])
+        if next_chapter_line and next_chapter_line in starts:
+            cut1 = starts[next_chapter_line]
+            j = next((i for i, n in enumerate(nodes)
+                      if n[0] == "w:p" and n[3] == next_chapter_line), None)
+            # 画本下一章的角色表也在标题之前，不属于本章样章，须一并排除。
+            if j and nodes[j - 1][0] == "w:tbl":
+                cut1 = min(cut1, nodes[j - 1][1])
+        else:
+            cut1 = len(inner)
+        inner_new, base = inner[cut0:cut1] + sect, cut0
+    else:
+        inner_new, base = inner, 0
+
+    limit = base + len(inner_new)
+    edits = {}   # 相对偏移 -> [(order, xml)]；order=0 的 after 排在 order=1 的 before 之前
+    for ln, items in before.items():
+        off = starts.get(ln)
+        if off is None or not (base <= off < limit):
+            continue
+        edits.setdefault(off - base, []).append(
+            (1, "".join(_paragraph(k, t) for k, t in items)))
+    for ln, items in after.items():
+        off = ends.get(ln)
+        if off is None or not (base <= off <= limit):
+            continue
+        edits.setdefault(off - base, []).append(
+            (0, "".join(_paragraph(k, t) for k, t in items)))
+
+    buf, pos = [], 0
+    for off in sorted(edits):
+        if off > pos:
+            buf.append(inner_new[pos:off])
+        for _, snippet in sorted(edits[off], key=lambda x: x[0]):
+            buf.append(snippet)
+        pos = off
+    buf.append(inner_new[pos:])
+    new_xml = head + "".join(buf) + tail
+    base_xml = head + inner_new + tail
+    return new_xml, base_xml, len(edits)
+
+
+def build_document_xml(script_path, before, after,
+                       chapter_line=None, next_chapter_line=None):
+    """只读版：算出 (成品 xml, 底本 xml, 插入处数)，不写文件。"""
+    with zipfile.ZipFile(script_path) as z:
+        xml = z.read("word/document.xml").decode("utf-8")
+    return compose_document_xml(xml, before, after, chapter_line, next_chapter_line)
+
+
+def write_docx_from_script(script_path, out_path, before, after,
+                           chapter_line=None, next_chapter_line=None):
+    """复制改稿全部部件，仅在 word/document.xml 指定行号前后插入建议段落。"""
+    zin = zipfile.ZipFile(script_path)
+    xml = zin.read("word/document.xml").decode("utf-8")
+    new_xml, _, n_edit = compose_document_xml(
+        xml, before, after, chapter_line, next_chapter_line)
+    names = zin.namelist()
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = new_xml.encode("utf-8")
+            elif item.filename == "word/_rels/document.xml.rels" and _LINK_RELS:
+                # 改稿自带的 rels 原样保留，只追加本次用到的外部搜索地址。
+                data = merge_hyperlink_rels(data.decode("utf-8")).encode("utf-8")
+            zout.writestr(item, data)
+        if _LINK_RELS and "word/_rels/document.xml.rels" not in names:
+            zout.writestr("word/_rels/document.xml.rels",
+                          merge_hyperlink_rels("").encode("utf-8"))
+    zin.close()
+    return n_edit
+
+
+# ---------------------------------------------------------------------------
+# 5. 调试用：纯文本重渲染（不保留改稿格式）
+# ---------------------------------------------------------------------------
+CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"""
+
+PKG_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+DOC_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"""
+
+STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults>
+<w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr></w:rPrDefault>
+<w:pPrDefault><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+</w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
+<w:pPr><w:spacing w:before="360" w:after="240"/><w:outlineLvl w:val="0"/></w:pPr>
+<w:rPr><w:b/><w:sz w:val="32"/><w:color w:val="1F3864"/></w:rPr></w:style>
+</w:styles>"""
+
+W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+
+
+def write_docx_flat(rows, out_path):
+    _reset_link_rels()
+    body = "".join(_paragraph(k, t) for k, t in rows)
+    sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+            '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
+            'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           f'<w:document {W_NS}><w:body>{body}{sect}</w:body></w:document>')
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", CONTENT_TYPES.encode("utf-8"))
+        z.writestr("_rels/.rels", PKG_RELS.encode("utf-8"))
+        z.writestr("word/_rels/document.xml.rels",
+                   merge_hyperlink_rels(DOC_RELS).encode("utf-8"))
+        z.writestr("word/styles.xml", STYLES.encode("utf-8"))
+        z.writestr("word/document.xml", doc.encode("utf-8"))
+
+
+# ---------------------------------------------------------------------------
+def _pref_split(t):
+    """「（音效）：脚步声。」→ ("（音效）：", "脚步声。")；无前缀返回 ("", t)。"""
+    m = re.match(r"^(（[^）]{1,8}）：)", t)
+    if m:
+        return m.group(1), t[m.end():]
+    return "", t
+
+
+_WHOLE_LINE_PREF = ("（音乐起）", "（配乐）", "（音乐止）", "（转场）")
+
+
+def _drop_terms(t, terms):
+    """从一条建议里摘掉点名的那几种声音，同行并列的其他声音保留。
+
+    「（音效）：脚步声，木门开合，门轴吱呀。」+ 词「脚步声」
+      → 「（音效）：木门开合，门轴吱呀。」
+    返回：改后的文本；整条都被摘空时返回 None。
+
+    配乐／转场**不是声音清单**，是一条完整指令，按逗号拆会把
+    「弦乐四重奏 + 混合管弦 + 失真吉他 + 大提琴（古典…）：有节拍的推进织体」
+    里的乐器段当成一个「声」摘掉，剩下半句没主体的描述。这类一律整条判定。
+    """
+    pref, body = _pref_split(t)
+    if pref.startswith(_WHOLE_LINE_PREF):
+        return None if any(w in t for w in terms) else t
+    m = re.search(r"（[^（）]*）。?$", body)
+    tail = m.group(0) if m else ""
+    core = (body[:m.start()] if m else body).rstrip("。")
+    parts = [p for p in core.split("，") if p.strip()]
+    kept = [p for p in parts if not any(w in p for w in terms)]
+    if len(kept) == len(parts):
+        return t                     # 没命中这一条
+    if not kept:
+        return None                  # 这一条整个没了
+    out = pref + "，".join(kept)
+    if tail:
+        out += tail if tail.endswith("。") else tail + "。"
+    else:
+        out += "。"
+    return out
+
+
+def apply_patches(before, after, adds=None, excl=None, positions=None,
+                  rewrites=None):
+    """把评审反馈的四类补丁回灌到插入计划，返回统计。
+
+    顺序：改位置 → 改描述 → 删除 → 新增。
+    先改后删，避免"先删掉就定位不到"；新增放最后，避免新增条目被删除规则误伤。
+    """
+    stat = {"moved": 0, "rewritten": 0, "removed": 0, "added": 0}
+
+    # 1) 改位置：只动备注里指名的那一行，按明确位移（±N 行 / 第 N 行）挪
+    for p in (positions or []):
+        trig = (p.get("trigger") or "").strip()
+        delta, target = p.get("delta") or 0, p.get("target")
+        src = p.get("line")
+        if not trig or src is None or not (delta or target):
+            continue
+        for d in (before, after):
+            items = [it for it in d.get(src, []) if trig in it[1]]
+            if not items:
+                continue
+            d[src] = [it for it in d[src] if trig not in it[1]]
+            if not d[src]:
+                del d[src]
+            dest = target or (src + delta)
+            before.setdefault(dest, []).extend(items)
+            stat["moved"] += len(items)
+
+    # 2) 改描述：备注文字直接当新描述，保留「（音效）：」这类前缀
+    #    两种落地方式，取决于这一行装了几个声：
+    #    a) 单条音效行 → 整行替换（前缀保留）。
+    #    b) 组合行／场景搭建行 → **只替换点名的那个声**，否则会把同行
+    #       另外 5 个声一起吞掉（组合行是「一次连续动作的叠加清单」）。
+    #    scope=line 的那一行若已被并入组合行（正文变成 L106–L109 一条），
+    #    按行号找不到独立条目 —— 解析组合行尾部的区间把它找回来，
+    #    否则用户的处置会静默失效（2026-11-11 实测：脚步声略慢 少了一处）。
+    def _combo_span(t):
+        m = re.search(r"L(\d+)\s*[–—\-~]\s*L?(\d+)", t)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    for r in (rewrites or []):
+        trig = (r.get("trigger") or "").strip()
+        new = (r.get("new_text") or "").strip()
+        if not trig or not new:
+            continue
+        scope = r.get("scope", "line")
+        tgt = r.get("line")
+        hit = False
+        for d in (before, after):
+            for ln in list(d):
+                if scope != "all" and ln != tgt:
+                    continue
+                out = []
+                for k, t in d[ln]:
+                    if trig not in t:
+                        out.append((k, t))
+                        continue
+                    # 所有条目一律「整句替换」：备注里的描述就是新的一整句，
+                    # 类型前缀由 _pref_split 自动保留。组合/场景搭建类以前只替换
+                    # trigger 那个词，与普通条目行为不一致，用户 11-13 拍板统一。
+                    pref, _o = _pref_split(t)
+                    out.append((k, pref + new))
+                    stat["rewritten"] += 1
+                    hit = True
+                d[ln] = out
+        if scope != "all" and not hit and tgt is not None:
+            for d in (before, after):
+                done = False
+                for ln in list(d):
+                    for i, (k, t) in enumerate(d[ln]):
+                        span = _combo_span(t)
+                        if span and span[0] <= tgt <= span[1] and trig in t:
+                            pref, _o = _pref_split(t)
+                            d[ln][i] = (k, pref + new)
+                            stat["rewritten"] += 1
+                            hit = done = True
+                            break
+                    if done:
+                        break
+                if done:
+                    break
+        if not hit:
+            # 这一行原来的建议被组合行吞并了（连续动作合并，且叠加上限已满），
+            # 用户的处置无处可落 —— 补一条独立行，保证处置一定生效。
+            # 宁可多一条明确的行，也不能让用户的修改静默消失。
+            if tgt is not None and scope != "all":
+                pref = "（配乐）：" if (r.get("kind") == "music") else "（音效）："
+                before.setdefault(tgt, []).append(("sfx", pref + new))
+                stat["rewritten"] += 1
+            else:
+                print(f"  ⚠ 改描述未落地：L{tgt} {trig!r}（全书范围内没有对应建议）")
+
+    # 3) 删除
+    #    · propagate（备注写了「全文都不需要X」）→ 按词扫全书；
+    #    · 单条（没写全局词）→ **只动用户点名那一行**。
+    #      以前两条都扫全书：用户删一行的「身体跌倒」，全书同文本的都被删，
+    #      删掉的量（一次 792 条）远远超过他自己的处置，成品会莫名为空。
+    gterms, local = [], []
+    for x in (excl or []):
+        ts = [t for t in (x.get("terms") or []) if t]
+        tg = (x.get("trigger") or "").strip()
+        if x.get("propagate") and ts:
+            for t in ts:
+                if t not in gterms:
+                    gterms.append(t)
+        else:
+            key = ts[0] if ts else tg
+            if key:
+                local.append((x.get("line"), key, x.get("kind") or ""))
+
+    def _sweep(only_line, terms):
+        n = 0
+        for d in (before, after):
+            for ln in ([only_line] if only_line is not None else list(d)):
+                if ln not in d:
+                    continue
+                kept = []
+                for k, t in d[ln]:
+                    nt = _drop_terms(t, terms)
+                    if nt is None:
+                        n += 1                      # 整条被删
+                    else:
+                        if nt != t:
+                            n += 1                  # 只摘掉其中一种声音
+                        kept.append((k, nt))
+                if kept:
+                    d[ln] = kept
+                else:
+                    del d[ln]
+        return n
+
+    def _same_family(kind):
+        if kind in ("sfx", "sfx_scene", "sfx_combo", "scene"):
+            return ("sfx", "sfx_scene", "sfx_combo")
+        return (kind,) if kind else ("sfx", "sfx_scene", "sfx_combo",
+                                     "music", "transition")
+
+    def _drop_by_kind(line, kind):
+        """该行按文本对不上时，退一步：删掉同行同类的第一条。
+
+        为什么要退这一步：用户是在**上一次**生成的评审页上点的删除，而建议文档
+        重生成后同一行的措辞会变（模型换了判断），trigger 就再也对不上了。
+        仍然只动他自己点名的那一行，绝不因为对不上就去全书扫——
+        「删一条、全书同措辞的都没了」比「多留一条」严重得多。
+        """
+        fam = _same_family(kind)
+        for d in (before, after):
+            for k, t in d.get(line, []):
+                if k in fam:
+                    d[line] = [(kk, tt) for kk, tt in d[line] if (kk, tt) != (k, t)]
+                    if not d[line]:
+                        del d[line]
+                    return 1
+        return 0
+
+    for line, term, kind in local:
+        n = _sweep(line, [term])
+        if n == 0 and line is not None:
+            n = _drop_by_kind(line, kind)
+        stat["removed"] += n
+    if gterms:
+        stat["removed"] += _sweep(None, gterms)
+
+    # 4) 新增：评审页加进来的条目挂在该行之前
+    for ad in (adds or []):
+        ln, k, t = ad.get("line"), ad.get("kind"), ad.get("text")
+        if ln is None or not k or not t:
+            continue
+        before.setdefault(ln, []).append((k, t))
+        stat["added"] += 1
+    return stat
+
+
+def resolve_sfx(spec, card):
+    """--sfx 取值 → 音效画像 dict / None（None = 不区分题材，旧行为）。
+
+    off        不加题材规则，只有通用动作声（v4 及以前的行为）
+    auto       有基调卡就用卡里的画像；没卡则不启用
+    fantastic / hybrid / grounded   强制某一档（幻想要更多、写实要更少）
+    more / less / cartoon          在卡的基础上手动上调／下调／转卡通
+    """
+    s = (spec or "auto").strip()
+    if s in ("off", "none", "0"):
+        return None
+    if s == "auto":
+        return tone_layer.sfx_for_card(card) if card else None
+    if s in tone_layer.SFX_PROFILES:
+        return tone_layer.sfx_for_card(card, key=s) if card else \
+            tone_layer.sfx_profile_for(force_key=s)
+    if s in ("more", "less", "cartoon"):
+        return tone_layer.sfx_for_card(card, override=s) if card else \
+            tone_layer.sfx_profile_for(override=s)
+    raise SystemExit("未知的 --sfx 取值：%s（可用：auto/off/fantastic/hybrid/grounded/"
+                     "more/less/cartoon）" % spec)
+
+
+# 「导入新书 → 先选基调 → 可跳过 → 跳过才 auto」写下的选择文件。
+# 桌面壳写到 exe 同级，style_picker 写到 proto 目录；两处都要能找到。
+TONE_CHOICE_NAMES = ("我的基调选择.json", "style_choice.json")
+
+
+def load_tone_choice(here, script_path):
+    """返回 (选择 dict, 路径) 或 (None, None)；取最近一次且书名对得上的那份。"""
+    dirs = [here,
+            # 2026-11-14 目录收敛：外壳在 migao-sfx/shell/，旧的 _tooling/probe/shelltest 只作兼容
+            os.path.join(here, "..", "shell",
+                         "zig-out", "package", "win", "bin"),
+            os.path.join(here, "..", "shell", "zig-out", "bin"),
+            os.path.join(here, "..", "_tooling", "probe", "shelltest",
+                         "zig-out", "package", "win", "bin")]
+    book = os.path.splitext(os.path.basename(script_path))[0]
+    best, best_path, best_m = None, None, -1
+    for d in dirs:
+        for name in TONE_CHOICE_NAMES:
+            p = os.path.join(d, name)
+            if not os.path.isfile(p):
+                continue
+            try:
+                with open(p, encoding="utf-8") as f:
+                    c = json.load(f)
+            except Exception:
+                continue
+            b = (c.get("book") or "").strip()
+            if b and b not in book and book not in b:
+                continue  # 别的书的选择不串味
+            m = os.path.getmtime(p)
+            if m > best_m:
+                best, best_path, best_m = c, p, m
+    return best, best_path
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser(description="在完整改稿上生成音效穿插稿 Word v3")
+    ap.add_argument("--script", default=os.path.join(here, "..", "我就是大灾变！_完整改稿_对白标注.docx"))
+    ap.add_argument("--roles", default=os.path.join(here, "..", "角色分配表.md"))
+    ap.add_argument("--md", default=os.path.join(here, "建议文档_我就是大灾变_v4.md"),
+                    help="配乐成品 md（默认 v4，当前现行版）。故意不给 v3：v3 是 11-11 12:03 的旧产物，"
+                         "当初「工具正常、全书已出」的假成功就是它造成的。")
+    ap.add_argument("--material", default=os.path.join(here, "sfx_material.json"))
+    ap.add_argument("--out", default=os.path.join(here, "样章_第一章_完整稿穿插_v3.docx"))
+    ap.add_argument("--chapter", type=int, default=1, help="第几章（1 起）")
+    ap.add_argument("--all", action="store_true", help="全书（默认只出样章）")
+    ap.add_argument("--flat", action="store_true", help="调试：纯文本重渲染，不保留改稿格式")
+    ap.add_argument("--no-bgm", action="store_true",
+                    help="不插音乐行（跨书测试用：该书尚无 0.6B 配乐成品 md）")
+    ap.add_argument("--max-items", type=int, default=6, help="单条音效行最多几个具体声")
+    ap.add_argument("--dedup-window", type=int, default=3, help="N 行内同一声音不重复")
+    ap.add_argument("--grade", default=None,
+                    help="精度档位：simple/basic/advanced/full 或 简配/中配/精配/完整版")
+    ap.add_argument("--combo-gap", type=int, default=4,
+                    help="音效组合：连续动作的最大行间隔")
+    ap.add_argument("--tone", default="off",
+                    help="书级基调卡：off（默认，v4 原样）/ auto（按书名匹配）/ JSON 路径")
+    ap.add_argument("--sfx", default="auto",
+                    help="音效画像（类型决定特殊音效用量）：auto（默认，有基调卡就跟卡）/ "
+                         "off（不区分题材，旧行为）/ fantastic / hybrid / grounded / "
+                         "more / less / cartoon")
+    ap.add_argument("--preview", type=int, default=0, help="打印前 N 行到 stdout")
+    ap.add_argument("--additions", default=None,
+                    help="用户新增建议补丁 JSON（apply_feedback 产出的 additions_patch.json），"
+                         "把评审页里“在某行新增音效/音乐”的需求并入交付稿")
+    ap.add_argument("--exclusions", default=None,
+                    help="删除补丁 JSON（apply_feedback 产出的 exclusions_patch.json）："
+                         "把评审页里“删除/全文都不需要X”的处置真正落到交付稿")
+    ap.add_argument("--patch-dir", default=None,
+                    help="反馈补丁目录（apply_feedback --patch-dir 的产出）："
+                         "自动回灌 新增/删除/改位置/改描述 四类补丁，避免漏传")
+    ap.add_argument("--feedback", default=None,
+                    help="用户评审处置（我的处置.json）：出稿前按样章口味重套全书配乐风格，"
+                         "不重跑模型；缺省不启用")
+    a = ap.parse_args()
+
+    # 2026-11-12 用户定：导入新书先让用户选基调，可以跳过；**只有跳过时**才回落 auto。
+    # --tone 默认值仍是 off（不是无条件 auto）；只有选择文件明确写了 skip=true、
+    # 且命令行没有显式 --tone 时，才自动按书名匹配 book_tone.json。
+    tone_choice, tone_choice_path = load_tone_choice(here, a.script)
+    if "--tone" not in sys.argv[1:] and tone_choice and tone_choice.get("skip"):
+        a.tone = "auto"
+
+    patch_dir = a.patch_dir
+
+    gkey = precision.grade_key(a.grade) if a.grade else None
+    tone_ctx = tone_layer.resolve_tone(a.tone, a.script)
+    tone_name, tone_card = (tone_layer.tone_for_book(tone_ctx[0], a.script)
+                            if tone_ctx else (None, None))
+    sfx_profile = resolve_sfx(a.sfx, tone_card)
+    data = load_script(a.script, a.roles)
+    material = datafiles.load(a.material)          # 合并 <名>.local.json 的按书条目
+    cfg = config_for(material, a.script, a.md)
+    bgms, bgm_src = bgm_for_book(a.md, a.script, material, a.no_bgm)
+    if a.feedback and os.path.exists(a.feedback):
+        try:
+            _fb = json.load(open(a.feedback, encoding="utf-8"))
+        except Exception:
+            _fb = None
+        if _fb:
+            _n, _p = apply_chapter1_style(bgms, _fb)
+            if _p:
+                print(f"样章风格重套：按评审过的样章口味，重映射 {_n} 段配乐（全书其余章节），规则 {_p} 条")
+    print("改稿 %s | %d 段 / %d 章 | 层级 %s | 配乐 %s %d 段 | 按书配置 %s | 档位 %s | 基调 %s" % (
+        data['source'], data['total'], len(data['chapters']),
+        data['level_source'], bgm_src, len(bgms),
+        '命中' if cfg else '无',
+        (precision.GRADES[gkey]['name'] if gkey else '未指定（v3 原样）'),
+        tone_name or '未启用'))
+    if tone_choice:
+        mode = "跳过 → auto（按书名匹配）" if tone_choice.get("skip") else "选了具体基调"
+        print(f"基调选择 {mode} | 来源 {os.path.basename(tone_choice_path)} "
+              f"| 本次出稿 --tone {a.tone}")
+    # 配乐 md 的来源必须写在脸上：不写清文件名与时间，就会重演「界面新、数据旧」。
+    if os.path.exists(a.md):
+        import time as _t
+        _mtime = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(os.path.getmtime(a.md)))
+        _gap = (os.path.getmtime(a.script) - os.path.getmtime(a.md)) / 60.0
+        print(f"配乐来源 {os.path.basename(a.md)}（{_mtime} 生成）")
+        if _gap > 30:
+            print(f"⚠ 提醒：这份建议文档比书稿旧 {_gap/60:.1f} 小时。"
+                  f"若规则或基调卡刚改过，请先重算建议文档再出稿。")
+    if sfx_profile:
+        print(f"音效画像 {tone_layer.sfx_summary(sfx_profile)}")
+    elif tone_card and not tone_card.get("sfx") and not tone_card.get("_from_choice"):
+        print("音效画像 未启用（这张基调卡是旧版，没记类型/基调，无法推断用量）。"
+              "可加 --sfx fantastic|hybrid|grounded 直接指定，"
+              "或回「音乐风格」页重选一次（会补上画像）。")
+
+    if a.all:
+        targets, idx = data["chapters"], None
+    else:
+        idx = a.chapter - 1
+        targets = [data["chapters"][idx]]
+
+    before, after, rows = {}, {}, []
+    flat_plan = []   # --flat 的正文要等补丁回灌之后再排，否则用户的处置进不了成品
+    # 同族配乐计数跨章累计：每章从零开始会让每章第一段同族音乐都拿到同一条描述，
+    # 全书上千条配乐就会大面积重样（11-14 实测：同一句出现 84 次）。
+    fam_seen = {}
+    for ch in targets:
+        if gkey:
+            b, f, st = precision.build_graded_plan(
+                ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
+                tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen)
+        else:
+            b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
+                                  dedup_window=a.dedup_window, tone=tone_ctx,
+                                  sfx_profile=sfx_profile)
+        before.update(b)
+        after.update(f)
+        if gkey:
+            quota = precision.check_quota(gkey, st, sfx_profile)
+            bad = [k for k, v in quota.items() if k != "档位" and not v[2]]
+            print(f"[{ch['title']} / {st.get('sfx_grade') or precision.GRADES[gkey]['name']}] "
+                  f"场景搭建 {st['scene_builds']} 组 / 组合 {st['combo_sets']} 套"
+                  f"（每套≥{st['combo_min_sounds']} 声）/ 音效 {st['sfx_lines']} 条 / "
+                  f"音乐 {st['music_tracks']} 首（覆盖 {st['music_coverage']:.1%}）/ "
+                  f"转场 {st['transitions']} / 正文 {st['source_lines']} 行 "
+                  f"| 配额 {'全部达标' if not bad else '未达标：' + '、'.join(bad)}")
+            if sfx_profile:
+                tgt = st.get("sfx_ratio_target") or [0, 0]
+                print(f"  交付稿音效 {st['sfx_special']}/{st['sfx_sounds']} 个为特殊音效"
+                      f"（{st['sfx_special_ratio']:.0%}，画像基线 {tgt[0]:.0%}–{tgt[1]:.0%}，"
+                      f"下限 {sfx_profile.get('special_floor', 0.05):.0%} 不可归零、单场戏可铺满；"
+                      f"候选池 {st['sfx_cand_special']}/{st['sfx_cand_sounds']} = "
+                      f"{st['sfx_cand_ratio']:.0%}，题材族 "
+                      f"{'／'.join(st.get('sfx_families') or []) or '无'}）")
+                subs = st.get("sfx_narrative_subs") or {}
+                if subs:
+                    order = ["transition", "inner", "crowd", "emotion", "other"]
+                    txt = "／".join(
+                        "%s %d" % (sfx_events.NARRATIVE_SUBS.get(k, {}).get("label", "其他"),
+                                   subs[k]) for k in order if subs.get(k))
+                    print(f"  叙事类拆分（找声用）：{txt}")
+                sug = st.get("sfx_suggest_lines") or 0
+                if sug:
+                    diff = st["sfx_lines"] - sug
+                    # 精配／完整版＝全量候选（sfx_target 为 None 或 unlimited），
+                    # 只提示「还能挖多少」，不判「偏少」——裁不裁是后期的事
+                    nodef = precision.GRADES[gkey] if gkey else {}
+                    unlimited = bool(nodef.get("unlimited")) or nodef.get("sfx_target") is None
+                    if unlimited:
+                        # 精配／完整版是全量候选起点，只提示「还能挖多少」，不判「偏少」
+                        tip = ("正文里还有约 %d 处可挖的发声动作（不强制，取舍在你）" % -diff
+                               if diff < -max(2, sug // 4) else "覆盖已足够")
+                    else:
+                        tip = ("条数合适" if abs(diff) <= max(2, sug // 4)
+                               else ("偏多 %d 条：可按画像删掉最弱的几处" % diff if diff > 0
+                                     else "偏少 %d 条：正文里还有可挖的发声动作" % -diff))
+                    print(f"  按画像建议 {sug} 条（{sfx_profile.get('lines_per_100')} 条/百行），"
+                          f"当前 {st['sfx_lines']} 条 → {tip}")
+                advice = precision.sfx_trim_advice(b, sfx_profile)
+                if advice:
+                    shown = "；".join("L%d 舍「%s」" % (ln, s) for ln, s in advice[:6])
+                    tail = "（共 %d 处）" % len(advice) if len(advice) > 6 else ""
+                    print(f"  可执行的减法：{shown}{tail}")
+                elif st["sfx_special_ratio"] < tgt[0] - 0.05:
+                    print("  注：正文本身的特殊动作就少，画像是上限不是指标——"
+                          "想更满只能后期叠设计层，别凭空造声。")
+        else:
+            print(f"[{ch['title']}] 事件行 {st['event_lines']} / 场景 {st['scenes']} "
+                  f"/ 转场 {st['transitions']} / 配乐段 {st['bgm_segments']} "
+                  f"/ 音效行 {st['sfx_lines']} / 音乐行 {st['music_lines']} "
+                  f"/ 正文 {st['source_lines']} 行")
+        if a.flat:
+            flat_plan.append(ch)   # 只记章节；正文用回灌后的 before/after 重排
+
+    # 四类补丁一次性回灌（少传一个参数就会漏掉一种处置，所以推荐 --patch-dir）
+    def _load(fname, explicit=None):
+        if explicit:
+            return json.load(open(explicit, encoding="utf-8"))
+        if patch_dir:
+            p = os.path.join(patch_dir, fname)
+            if os.path.exists(p):
+                return json.load(open(p, encoding="utf-8"))
+        return None
+
+    adds = _load("additions_patch.json", a.additions)
+    excl = _load("exclusions_patch.json", a.exclusions)
+    pos = _load("position_fixes.json")
+    rew = _load("tone_overrides.json")
+    if any(x for x in (adds, excl, pos, rew)):
+        st2 = apply_patches(before, after, adds, excl, pos, rew)
+        print(f"已回灌反馈补丁：新增 {st2['added']} / 删除 {st2['removed']} / "
+              f"改位置 {st2['moved']} / 改描述 {st2['rewritten']}")
+        if st2["removed"]:
+            print("  ⚠ 上方配额按删除前统计；若因此不达档，需调高 --grade 或补别处音效")
+
+    if a.flat:
+        # 顺序在这里才定：before/after 已经被 apply_patches 改过，
+        # 提前排好的 rows 会让「新增/删除/改位置」全部静默失效（11-13 实测）。
+        # 用合并后的 before/after 重排：apply_patches 可能整条替换，子 dict 未必同步
+        for _ch in flat_plan:
+            rows.extend(rows_from_plan(_ch, before, after))
+        write_docx_flat(rows, a.out)
+        total = len(rows)
+        print(f"[调试模式 --flat] 已生成：{a.out}（{total} 段，改稿格式未保留）")
+    else:
+        if a.all:
+            cl = ncl = None
+        else:
+            cl = targets[0]["line"]
+            nxt = data["chapters"][idx + 1]["line"] if idx + 1 < len(data["chapters"]) else None
+            ncl = nxt
+        n_edit = write_docx_from_script(a.script, a.out, before, after, cl, ncl)
+        print(f"[保真模式] 已生成：{a.out}（插入 {n_edit} 处；"
+              f"改稿全部部件/角色表/对白前缀/原格式原样保留）")
+
+    print(f"文件大小 {os.path.getsize(a.out) / 1024:.0f} KB")
+    if a.preview:
+        print("--- 预览（按行号列出插入计划）---")
+        for ln in sorted(set(before) | set(after))[:a.preview]:
+            for k, t in before.get(ln, []):
+                print(f"  L{ln:<4} ↑ {k:<10} {t[:100]}")
+            for k, t in after.get(ln, []):
+                print(f"  L{ln:<4} ↓ {k:<10} {t[:100]}")
+
+
+if __name__ == "__main__":
+    main()
