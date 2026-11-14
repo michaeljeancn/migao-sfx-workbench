@@ -440,7 +440,9 @@ def prepare_engine():
         if not os.path.exists(p):
             die("引擎目录不完整：缺 %s（跑 python build_engine.py 补齐）" % p)
     total = sum(os.path.getsize(os.path.join(dp, f))
-                for dp, _, fs in os.walk(ENGINE_DIST) for f in fs) / 1048576
+                for dp, dns, fs in os.walk(ENGINE_DIST)
+                if "_cache" not in dp and "_cache" not in dns
+                for f in fs) / 1048576
     log("· 引擎 %.1f MB（含 Python 运行时）" % total)
 
 
@@ -449,7 +451,14 @@ def step_engine_into_pkg():
     targets = [os.path.join(PKG_DIR, "bin"), os.path.join(SHELL, "zig-out", "bin")]
     for base in targets:
         dst = os.path.join(base, "engine")
-        shutil.copytree(ENGINE_DIST, dst, dirs_exist_ok=True)
+        # `_cache` 是 build_engine 下载嵌入式 Python 时的中转（约 11 MB），
+        # 运行时用不到；打进交付包纯属让用户多下 11 MB。
+        shutil.copytree(ENGINE_DIST, dst, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("_cache"))
+        cache_dir = os.path.join(dst, "_cache")
+        if os.path.isdir(cache_dir):                 # 旧包里残留的（copytree 只合并不删）
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            log("  · 已清理包内 build 缓存 _cache")
         # copytree 只合并不删除：旧包里残留的按项目生成的兜底模板必须清掉，
         # 否则换个人用会看到上一位用户的书名/建议。
         stale = os.path.join(dst, "app", "feedback_template.json")

@@ -250,7 +250,9 @@ fn appQuit(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output
 /// 这里只认三个固定步骤名，argv 由壳拼装——页面永远不能指定可执行文件或任意参数，
 /// 免得页面被注入后变成任意命令执行通道。
 const engine_command = "migao.engine.run";
-const engine_steps = [_][]const u8{ "analyze", "review", "deliver" };
+// settings 不是出稿步骤：不需要项目目录，页面传设置目录即可（状态/日志就落在那里，
+// 不建 评审 子目录——设置属于这台机器，不该按项目组织）。
+const engine_steps = [_][]const u8{ "analyze", "review", "deliver", "settings" };
 const engine_app_rel = "\\engine\\app";
 const engine_python_rel = "\\engine\\python\\python.exe";
 const engine_script_rel = "\\engine\\app\\migao_engine.py";
@@ -318,13 +320,22 @@ fn spawnEngine(self: *App, step: []const u8, project: []const u8, token: []const
     if (!accessOk(self, py)) return error.EngineMissing;
     if (!accessOk(self, script)) return error.EngineMissing;
 
-    const status = try std.fmt.allocPrint(self.gpa, "{s}\\评审\\_运行状态_{s}.json", .{ project, step });
+    const is_settings = std.mem.eql(u8, step, "settings");
+    const status = if (is_settings)
+        try std.fmt.allocPrint(self.gpa, "{s}\\_运行状态_{s}.json", .{ project, step })
+    else
+        try std.fmt.allocPrint(self.gpa, "{s}\\评审\\_运行状态_{s}.json", .{ project, step });
     defer self.gpa.free(status);
-    const log = try std.fmt.allocPrint(self.gpa, "{s}\\评审\\_运行日志_{s}.txt", .{ project, step });
+    const log = if (is_settings)
+        try std.fmt.allocPrint(self.gpa, "{s}\\_运行日志_{s}.txt", .{ project, step })
+    else
+        try std.fmt.allocPrint(self.gpa, "{s}\\评审\\_运行日志_{s}.txt", .{ project, step });
     defer self.gpa.free(log);
-    const review_dir = try std.fmt.allocPrint(self.gpa, "{s}\\评审", .{project});
-    defer self.gpa.free(review_dir);
-    std.Io.Dir.cwd().createDir(self.io, review_dir, .default_dir) catch {};
+    if (!is_settings) {
+        const review_dir = try std.fmt.allocPrint(self.gpa, "{s}\\评审", .{project});
+        defer self.gpa.free(review_dir);
+        std.Io.Dir.cwd().createDir(self.io, review_dir, .default_dir) catch {};
+    }
 
     // 命令行走自拼装：路径可能含空格与中文，全部加引号；带引号的路径直接拒绝（不猜转义）
     var cmd_buf: [8192]u8 = undefined;

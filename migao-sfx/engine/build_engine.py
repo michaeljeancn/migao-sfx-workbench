@@ -41,6 +41,8 @@ SCRIPTS = [
     "tone_samples.py",
     "sfx_events.py",
     "datafiles.py",
+    "settings.py",
+    "keyvault.py",
     "precision.py",
     "render_docx.py",
     "review_harness.py",
