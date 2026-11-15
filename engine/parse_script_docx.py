@@ -183,6 +183,89 @@ def _cast_from_table(tbl, levels):
     return cast
 
 
+# ---------------------------------------------------------------------------
+# 派生层级：无外部《角色分配表.md》（或覆盖过低=疑似别书）时，从
+# 「嵌入角色表 + 正文【角色-CV】前缀」推导 角色名→层级。
+# 设计原则（铁律#6：不写死某本书）：
+#   * 跨书不写死绝对阈值，用「书内相对频次」分档；
+#   * 角色描述里的显式关键词（主角/配角/龙套/系统…）优先于频次；
+#   * 外部表已匹配到本书的角色仍作覆盖，精校过的层级不丢。
+# 层级取值同外部表：主角 / 主要配角 / 次要配角 / 系统声部 / 龙套。
+# ---------------------------------------------------------------------------
+_LEVEL_KW = [
+    ("龙套", "龙套"), ("路人", "龙套"), ("群众", "龙套"), ("炮灰", "龙套"),
+    ("主角", "主角"), ("男主", "主角"), ("女主", "主角"), ("第一主角", "主角"),
+    ("反派", "主要配角"), ("最终敌人", "主要配角"), ("boss", "主要配角"), ("BOSS", "主要配角"),
+    ("配角", "主要配角"), ("重要角色", "主要配角"),
+    ("系统", "系统声部"),
+]
+
+
+def _derive_level_from_desc(desc):
+    if not desc:
+        return None
+    for kw, lvl in _LEVEL_KW:
+        if kw in desc:
+            return lvl
+    return None
+
+
+def derive_levels(chapters):
+    """从嵌入角色表与正文前缀派生 角色名→层级；无可用数据返回 {}。"""
+    stats = {}
+    for ch in chapters:
+        cid = id(ch)
+        for e in ch.get("cast", []) or []:
+            n = e.get("name")
+            if not n:
+                continue
+            s = stats.setdefault(n, {"ch": set(), "desc": "", "lines": 0})
+            s["ch"].add(cid)
+            if not s["desc"] and e.get("desc"):
+                s["desc"] = e["desc"]
+            try:
+                s["lines"] += int("".join(c for c in str(e.get("lines", "")) if c.isdigit()))
+            except (ValueError, TypeError):
+                pass
+        for p in ch.get("paragraphs", []) or []:
+            for sp in p.get("speakers", []) or []:
+                if not sp:
+                    continue
+                s = stats.setdefault(sp, {"ch": set(), "desc": "", "lines": 0})
+                s["ch"].add(cid)
+    if not stats:
+        return {}
+    n = len(stats)
+    # 按「出现章数」降序（章数相同按累计台词数）排名，书内相对分档
+    ranked = sorted(stats.items(), key=lambda kv: (len(kv[1]["ch"]), kv[1]["lines"]), reverse=True)
+    levels = {}
+    for i, (name, s) in enumerate(ranked):
+        lvl = _derive_level_from_desc(s["desc"])
+        if lvl:
+            levels[name] = lvl
+            continue
+        ch_count = len(s["ch"])
+        if ch_count == 1:
+            levels[name] = "龙套"
+        elif i < max(1, round(n * 0.05)):
+            levels[name] = "主角"
+        elif i < max(2, round(n * 0.20)):
+            levels[name] = "主要配角"
+        else:
+            levels[name] = "次要配角"
+    return levels
+
+
+def _apply_levels(chapters, levels):
+    """把派生/外部层级回填进各章 cast（level + is_extra）。"""
+    for ch in chapters:
+        for e in ch.get("cast", []) or []:
+            lvl = levels.get(e.get("name"))
+            if lvl:
+                e["level"] = lvl
+                e["is_extra"] = (lvl == "龙套")
+
+
 def _load_text_script(path, role_md_path=None):
     """纯文本 / Markdown 稿 → 与 docx 分支同构的结构。
 
@@ -254,9 +337,23 @@ def _load_text_script(path, role_md_path=None):
             "is_extra": (levels.get(n) or _infer_level(n)) == "龙套",
         } for n, c in ranked]
 
+    # 无外部层级表时，从正文【角色-CV】前缀按跨章频次派生（书内相对分档）
+    if not levels:
+        derived = derive_levels(chapters)
+        if derived:
+            levels = derived
+            _apply_levels(chapters, levels)
+    _doc = set()
+    for ch in chapters:
+        for e in ch.get("cast", []) or []:
+            if e.get("name"):
+                _doc.add(e["name"])
+    _cov = (len(_doc & set(levels)) / len(_doc)) if _doc else 0.0
+    level_source = ("外部层级表" if (levels and _cov >= 0.2)
+                    else ("派生（正文频次）" if levels else "纯文本（无角色表）"))
     return {"source": os.path.basename(path), "role_levels": len(levels),
-            "level_source": "外部层级表" if levels else "纯文本（无角色表）",
-            "level_coverage": 0.0, "global_cast": [], "total": line_no,
+            "level_source": level_source,
+            "level_coverage": round(_cov, 3), "global_cast": [], "total": line_no,
             "chapters": chapters, "plain_text": True}
 
 
@@ -314,9 +411,8 @@ def load_script(docx_path, role_md_path=None):
             if len(cells) >= 6 and cells[2]:
                 doc_names.add(cells[2])
     coverage = (len(doc_names & set(levels)) / len(doc_names)) if (levels and doc_names) else 0.0
-    level_source = "外部层级表" if coverage >= 0.2 or not doc_names else "内置启发式"
-    if level_source == "内置启发式":
-        levels = {}
+    use_external = (coverage >= 0.2)
+    level_source = "外部层级表" if use_external else "待派生"
 
     chapters, cur, line_no = [], None, 0
     in_speech = False          # 跨行对白状态，按章重置
@@ -392,6 +488,25 @@ def load_script(docx_path, role_md_path=None):
             "action_text": action_text, "speech_text": speech_text,
             "detectable": bool(action_text), "runs": _runs(node),
         })
+    # 无高覆盖的外部层级表（无 md 或疑似别书）→ 从嵌入角色表 + 正文前缀派生层级，
+    # 让换书无需手工建表也能拿到「龙套声归音效 / 主配声归演员」的判定。
+    if not use_external:
+        derived = derive_levels(chapters)
+        if derived:
+            ext_matched = {k: v for k, v in levels.items() if k in doc_names}
+            derived.update(ext_matched)          # 外部已匹配到本书的项仍优先
+            levels = derived
+            level_source = "派生（嵌入表+正文频次）" + (" + 外部已匹配" if ext_matched else "")
+            _apply_levels(chapters, levels)
+            _doc = set()
+            for ch in chapters:
+                for e in ch.get("cast", []) or []:
+                    if e.get("name"):
+                        _doc.add(e["name"])
+            coverage = (len(_doc & set(levels)) / len(_doc)) if _doc else 0.0
+        else:
+            level_source = "内置启发式"
+            levels = {}
     return {"source": os.path.basename(docx_path),
             "role_levels": len(levels), "level_source": level_source,
             "level_coverage": round(coverage, 3), "global_cast": global_cast or [],
