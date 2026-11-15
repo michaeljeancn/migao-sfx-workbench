@@ -44,7 +44,7 @@ import sfx_tool  # noqa: E402
 
 def build(limit):
     txt = _up("我就是大灾变！.txt")
-    lines = sfx_tool.read_text_lines(txt)
+    lines, _h = sfx_tool.read_text_lines(txt)
     lines = lines[:limit]
     book = os.path.basename(txt)
     cfg_path = os.path.join(HERE, "exclusion_terms.json")

@@ -85,7 +85,7 @@ def read_text_lines(path):
             raise RuntimeError("无法解码文本文件（尝试 utf-8/gbk/gb18030 均失败）")
         if ext in (".md", ".markdown"):
             raw = strip_markdown(raw)
-        return raw.splitlines()
+        return raw.splitlines(), None
     elif ext == ".docx":
         return docx_lines(path)
     elif ext == ".odt":
@@ -104,28 +104,57 @@ def strip_markdown(text):
     return "\n".join(out)
 
 
-def docx_lines(path):
-    """按「正文段落」取行，**表格内段落不计数**。
+def _docx_style_names(z):
+    """styleId -> 样式名小写（与 parse_script_docx 同口径）。"""
+    names = {}
+    try:
+        st = z.read("word/styles.xml").decode("utf-8")
+    except KeyError:
+        return names
+    for m in re.finditer(r'<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>(.*?)</w:style>', st, re.S):
+        nm = re.search(r'<w:name\s+w:val="([^"]+)"', m.group(2))
+        if nm:
+            names[m.group(1)] = nm.group(1).lower()
+    return names
 
-    行号体系必须与 parse_script_docx.load_script 完全一致（同一份 docx，
-    表格不计数、章标题计数）。旧实现用正则全局抓 <w:p>，把每章 CV 表的
-    9138 个单元格段落也算成行，导致正文 38888 行 vs 30524 行两套坐标，
-    配乐段按前者标注、按后者插入 → 越往后错位越大。
+def _docx_is_heading(style, style_names, text):
+    s = (style_names.get(style) or style or "").lower()
+    return (s.startswith("heading") or s.startswith("标题")
+            or bool(CHAPTER_RE.match(text.strip())))
+
+def docx_lines(path):
+    """按「正文段落」取行，**表格内段落不计数**。返回 (lines, headings)：
+
+    lines 为每段纯文本（与 parse_script_docx.load_script 行号体系一致）；
+    headings 为「章节标题」所在行的 1 起算行号集合——由段落样式判定，
+    兼容「第X章」文本缺失、仅靠标题样式分章的书（如《极恶狂徒》整本书
+    用 heading 3 样式分章、标题文字不含"第X章"，旧实现会把它压成 1 章）。
     """
     import xml.etree.ElementTree as ET
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     with zipfile.ZipFile(path) as z:
-        body = ET.fromstring(z.read("word/document.xml")).find(W + "body")
-    lines = []
+        try:
+            body = ET.fromstring(z.read("word/document.xml")).find(W + "body")
+        except KeyError:
+            return [], set()
+        snames = _docx_style_names(z)
+    lines, headings = [], set()
     if body is None:
-        return lines
+        return lines, headings
     for node in body:
         if node.tag == W + "tbl":       # 角色表/设定表：不进行号
             continue
         if node.tag != W + "p":
             continue
-        lines.append("".join(t.text or "" for t in node.iter(W + "t")))
-    return lines
+        text = "".join(t.text or "" for t in node.iter(W + "t"))
+        pPr = node.find(W + "pPr")
+        style = ""
+        if pPr is not None and pPr.find(W + "pStyle") is not None:
+            style = pPr.find(W + "pStyle").get(W + "val") or ""
+        if _docx_is_heading(style, snames, text):
+            headings.add(len(lines) + 1)
+        lines.append(text)
+    return lines, headings
 
 
 def odt_lines(path):
@@ -136,7 +165,7 @@ def odt_lines(path):
     for p in paras:
         line = re.sub(r"<[^>]+>", "", p)
         lines.append(line)
-    return lines
+    return lines, set()
 
 
 # ----------------------------------------------------------------------------
@@ -145,13 +174,14 @@ def odt_lines(path):
 CHAPTER_RE = re.compile(r"^\s*(?:#+\s*)?第\s*[一二三四五六七八九十百零0-9]+\s*[章卷节回部篇]")
 
 
-def segment(lines, limit_lines=None, exclusions=None, place_terms=None):
+def segment(lines, limit_lines=None, exclusions=None, place_terms=None, headings=None):
     chapters = []  # list of {title, cues:[]}
     cur_title = "未分章/前言"
     if limit_lines:
         lines = lines[:limit_lines]
+        headings = {i for i in (headings or set()) if i <= limit_lines}
     for idx, line in enumerate(lines, start=1):
-        if CHAPTER_RE.match(line):
+        if CHAPTER_RE.match(line) or (headings and idx in headings):
             cur_title = line.strip().lstrip("#").strip() or cur_title
             continue
         if not line.strip():
@@ -179,12 +209,12 @@ def segment(lines, limit_lines=None, exclusions=None, place_terms=None):
     return chapters
 
 
-def chapters_from_cues(cues, lines):
+def chapters_from_cues(cues, lines, headings=None):
     """把 analyze_local 产出的 cue 列表按行号归入对应章节。"""
     title_at = {}
     cur = "未分章/前言"
     for i, line in enumerate(lines, start=1):
-        if CHAPTER_RE.match(line):
+        if CHAPTER_RE.match(line) or (headings and i in headings):
             cur = line.strip().lstrip("#").strip() or cur
         title_at[i] = cur
     chapters = []
@@ -1045,7 +1075,10 @@ def main():
     args = ap.parse_args()
 
     print(f"[1/5] 读取：{args.input}")
-    lines = read_text_lines(args.input)
+    lines, docx_headings = read_text_lines(args.input)
+    headings = docx_headings or set()
+    lines_lim = lines[:args.limit_lines] if args.limit_lines else lines
+    headings_lim = {i for i in headings if i <= len(lines_lim)}
     print(f"      总行数：{len(lines)}")
 
     if args.suggest_exclusions:
@@ -1086,7 +1119,7 @@ def main():
                     lines_lim, backend, progress=prog,
                     exclusions=exclusions, place_terms=place_terms,
                     verify_env=args.verify_env))
-        chapters = chapters_from_cues(cues, lines_lim)
+        chapters = chapters_from_cues(cues, lines_lim, headings_lim)
         total = len(cues)
         print(f"      命中章节：{len(chapters)}，线索数：{total}")
         mode_label = f"混合架构-本地模型({be_name})"
@@ -1116,8 +1149,9 @@ def main():
         print(f"[3/5] 已通过 HTTP 调用本地模型校验候选并补充 作用域/类型/风格 标签")
     else:
         print(f"[2/5] 章节切分 + 规则预筛（模式={args.mode}）")
-        chapters = segment(lines, limit_lines=args.limit_lines,
-                           exclusions=exclusions, place_terms=place_terms)
+        chapters = segment(lines_lim, limit_lines=None,
+                           exclusions=exclusions, place_terms=place_terms,
+                           headings=headings_lim)
         total = sum(len(c["cues"]) for c in chapters)
         print(f"      命中章节：{len(chapters)}，线索数：{total}")
         if args.mode != "rule":
