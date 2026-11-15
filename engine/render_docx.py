@@ -378,9 +378,29 @@ def chapter_mood_family(pdir, chapter_no, cap=12):
     return feel[:cap]
 
 
+def chapter_mood_note(pdir, chapter_no):
+    """本章「次基调」→ 音乐行里的「；暗流：X」；只有主基调时返回空串。
+
+    为什么要它：判断层用「主+次」决定留哪段音乐，成品却只写得出主基调的描述词。
+    一章「轻松为主、底下发凉」的戏，后期按纯轻松配，暗流段落就白判了。
+    只在每章第一条音乐行标一次（见 tone_layer.music_line），不逐条重复。
+    """
+    if not pdir or not chapter_no:
+        return ""
+    try:
+        keys = [p for p in judge.get_mood(pdir, chapter_no).split("+")
+                if TS.mood_key(p)]
+        if len(keys) < 2:
+            return ""
+        labels = [(TS.mood_info(k) or {}).get("label") or k for k in keys[1:]]
+        return "、".join(labels)
+    except Exception:
+        return ""
+
+
 def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
                sfx_profile=None, mood_family="", sfx_stops=None, judge_verdict=None,
-               emotion_state=None):
+               emotion_state=None, mood_note=""):
     """返回 (before, after, stats)。
 
     before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
@@ -432,7 +452,8 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
             _vary = _fam_seen.get(_fam, 0)
             _fam_seen[_fam] = _vary + 1
         line = tone_layer.music_line_ctx(
-            b, tone, first=(mi == 0), text=_txt, vary=_vary)
+            b, tone, first=(mi == 0), text=_txt, vary=_vary,
+            mood_note=mood_note)
         if line is None:                      # 未启用基调：v3 原逻辑，逐字节零回归
             desc = "·".join(x for x in (b["bgm_type"], b["bgm_genre"], b["role_word"]) if x)
             line = "（音乐起）：" + desc + "（" + b["role"] + "）"
@@ -1332,16 +1353,20 @@ def main():
             _jhit += 1
         # 逐章基调 → 场景长音效的氛围句。
         _mf = chapter_mood_family(_pdir, _no)
+        # 次基调单独取：氛围层只跟主基调，音乐行的「暗流」标注才用它。
+        _mn = chapter_mood_note(_pdir, _no)
         if gkey:
             b, f, st = precision.build_graded_plan(
                 ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
                 tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
-                judge_verdict=_jv, mood_family=_mf, emotion_state=emotion_state)
+                judge_verdict=_jv, mood_family=_mf, emotion_state=emotion_state,
+                mood_note=_mn)
         else:
             b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
                                   sfx_profile=sfx_profile, mood_family=_mf,
-                                  judge_verdict=_jv, emotion_state=emotion_state)
+                                  judge_verdict=_jv, emotion_state=emotion_state,
+                                  mood_note=_mn)
         before.update(b)
         after.update(f)
         if gkey:

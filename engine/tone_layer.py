@@ -530,7 +530,7 @@ def scan_emotion(text):
 _UNMATCHED = []
 
 
-def music_line(seg, card, tone, first=False, text="", vary=0):
+def music_line(seg, card, tone, first=False, text="", vary=0, mood_note=""):
     """生成「（音乐起）」主体文本；card 为 None 时返回 None（调用方走原逻辑）。
 
     输出格式（用户 2026-11-15 定）：
@@ -542,7 +542,7 @@ def music_line(seg, card, tone, first=False, text="", vary=0):
     禁用清单：把「本书风格：…；基调：…；少用：…」塞进某一行的音乐指令里，
     等于在推荐里自述来历，用户读到的仍是重复他自己选过的东西。
     """
-    _ = first
+    _ = first  # 见 scope：首条音乐行用它决定是否标本章暗流
     # 正文情绪优先：模型/规则给的风格常与正文脱节（惊慌→开心、不同场景→空旷）。
     # 若正文有明确情绪用词，就用它替换 role_word，落到对应家族，纠正上游误判。
     hit = scan_emotion(text)
@@ -558,6 +558,15 @@ def music_line(seg, card, tone, first=False, text="", vary=0):
     role = seg.get("role", "") or ""
     word = seg.get("role_word", "") or ""
     scope = "·".join(x for x in (role, word) if x)
+    # 本章「主+次」里的次项（暗流）：判断层一直拿它做取舍，成品里却只剩主基调的
+    # 描述词——翻到「轻松为主、底下发凉」那一章，后期只看得到轻快，会把暗流段落
+    # 配成纯轻松。整章同一条暗流，条条重复就是噪音，所以只标每章第一条。
+    if first and mood_note:
+        # 描述词恰好就是次基调时不再标（「氛围·诡谲；暗流：诡谲」读起来像事故）。
+        _extra = [w for w in mood_note.split("、") if w and w not in scope]
+        if _extra:
+            scope = ((scope + "；暗流：" + "、".join(_extra)) if scope
+                     else ("暗流：" + "、".join(_extra)))
     # 同一族在全本会出现很多次：按该段实际场景追加声学空间修正，
     # 并补一句段级环境（风/雨/海/城…）织体，避免「一本书只有 6 种音乐描述」、
     # 相邻同族段落逐字重复这种新的通用化。
@@ -611,14 +620,15 @@ def resolve_tone(spec, *paths):
     return make_ctx(tone, *paths)
 
 
-def music_line_ctx(seg, ctx, first=False, text="", vary=0):
+def music_line_ctx(seg, ctx, first=False, text="", vary=0, mood_note=""):
     """渲染器唯一入口：ctx 为 None / 无卡时返回 None，调用方据此回退原逻辑。"""
     if not ctx:
         return None
     tone, card = ctx
     if card is None:
         return None
-    return music_line(seg, card, tone, first=first, text=text, vary=vary)
+    return music_line(seg, card, tone, first=first, text=text, vary=vary,
+                       mood_note=mood_note)
 
 
 def tone_header(card, name=""):

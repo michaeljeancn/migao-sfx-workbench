@@ -96,7 +96,7 @@ def classify(kind, text):
 
 
 def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=None,
-                                fam_seen=None):
+                                fam_seen=None, mood_note=""):
     """跑一遍管线，返回该章所有建议点的结构化记录（供评审与反馈两用）。
 
     sfx_profile 必须与出稿时一致（同一个 --sfx），否则评审页看到的音效条数
@@ -105,7 +105,7 @@ def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=Non
     """
     before, after, counts = precision.build_graded_plan(
         chapter, bgms, cfg, grade, tone=tone, sfx_profile=sfx_profile,
-        fam_seen=fam_seen)
+        fam_seen=fam_seen, mood_note=mood_note)
     recs = []
     uid = 0
     para_by_line = {p["line"]: p for p in chapter["paragraphs"]}
@@ -792,9 +792,12 @@ def main():
             {"line": p.get("line"), "text": p.get("text", ""),
              "runs": p.get("runs") or []}
             for p in ch.get("paragraphs", [])])
+        # 评审页的音乐行必须与成品逐字一致：次基调的「暗流」标注也照出稿口径带过来。
+        _mn = render_docx.chapter_mood_note(
+            os.path.dirname(os.path.abspath(a.md)), chno_of.get(id(ch), 0))
         r, c = collect_chapter_suggestions(ch, bgms, cfg, a.grade, tone,
                                           sfx_profile=sfx_profile,
-                                          fam_seen=fam_seen)
+                                          fam_seen=fam_seen, mood_note=_mn)
         recs.extend(r)
         if counts is None:
             counts = dict(c)
