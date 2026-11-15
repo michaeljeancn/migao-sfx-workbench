@@ -822,10 +822,18 @@ def ensure_md(proj, src_path, pdir, st):
     return md, True
 
 
-def _llm_alive(endpoint, timeout=1.2):
-    """本地 llama-server 是否就绪（/models 能通即可）。任何异常都当不可用。"""
+def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
+    """本地 llama-server 是否就绪（/models 能通即可）。任何异常都当不可用。
+
+    注意：这个函数曾被定义两遍，后一个把传入的 /v1 当完整 URL 去请求，必然 404，
+    于是「模型明明在跑却认不出」——每次 analyze 都自己再拉一个、绑不上端口，最后
+    静默降级成规则模式（配乐段落为 0）。现在只保留这一处，且两种写法都认：
+    传 /v1 或传 /v1/models 都能判对。
+    """
     try:
-        url = endpoint.rstrip("/") + "/models"
+        url = (endpoint or "").rstrip("/")
+        if not url.endswith("/models"):
+            url += "/models"
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return 200 <= int(getattr(r, "status", 0) or 0) < 300
     except Exception:
@@ -883,16 +891,6 @@ def step_review(ctx, st):
     proj.setdefault("files", {})["样章评审.html"] = html
     write_json(os.path.join(pdir, "项目.json"), proj)
     st.done(data=data, html=html, recs=n, chapter=nch, tone=tone)
-
-
-def _llm_alive(url="http://127.0.0.1:8080/v1/models", timeout=1.5):
-    """本地模型服务是否在线。判断层是增强项，不在线就跳过，绝不许拖垮出稿。"""
-    import urllib.request
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return r.status == 200
-    except Exception:
-        return False
 
 
 def step_deliver(ctx, st):
