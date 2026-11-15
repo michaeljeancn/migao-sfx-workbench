@@ -318,7 +318,8 @@ def step_freshness(regen=False):
         docx = meta.get("script") or ""
         if not docx or not os.path.exists(docx):
             die("找不到书稿源文件：%r（--regen 需要它重算建议文档）" % docx)
-        md = os.path.join(PROTO, "建议文档_我就是大灾变_v4.md")
+        # 重算产物命名由文稿派生（不写死某本书）：建议文档_<文稿名(去扩展名)>.md
+        md = os.path.join(PROTO, "建议文档_" + os.path.splitext(os.path.basename(docx))[0] + ".md")
         if not llm_alive():
             die("本地模型服务没起来（127.0.0.1:8080 无监听）。\n"
                 "      先另开一个终端跑： python serve.py 0.6b\n"

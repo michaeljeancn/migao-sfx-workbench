@@ -283,8 +283,20 @@ def load_script(docx_path, role_md_path=None):
     而不是他/她/它做的动作」→ 检测只吃 action_text，对白整段不进规则层。
     """
     if role_md_path is None:
-        role_md_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   "..", "角色分配表.md")
+        # 角色表按文稿就近解析（项目相关，不写死某本书）：从文稿所在目录向上找
+        # 角色分配表.md；找不到则留空（_load_role_levels 返回 {}，覆盖率 0 →
+        # 退化为内置启发式，见下方 coverage 判定）。
+        _d = os.path.dirname(os.path.abspath(docx_path))
+        role_md_path = ""
+        for _ in range(4):
+            _cand = os.path.join(_d, "角色分配表.md")
+            if os.path.exists(_cand):
+                role_md_path = _cand
+                break
+            _parent = os.path.dirname(_d)
+            if _parent == _d:
+                break
+            _d = _parent
     if os.path.splitext(docx_path)[1].lower() in (".txt", ".md"):
         return _load_text_script(docx_path, role_md_path)
     levels = _load_role_levels(role_md_path)
@@ -389,8 +401,8 @@ def load_script(docx_path, role_md_path=None):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="解析已分配角色的完整改稿")
-    ap.add_argument("--docx", default=os.path.join(here, "..", "我就是大灾变！_完整改稿_对白标注.docx"))
-    ap.add_argument("--roles", default=os.path.join(here, "..", "角色分配表.md"))
+    ap.add_argument("--docx", required=True, help="待解析文稿（.docx/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--roles", default=None, help="角色分配表 .md；缺省时按文稿位置就近解析")
     ap.add_argument("--chapter", type=int, default=1)
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--out", default="")

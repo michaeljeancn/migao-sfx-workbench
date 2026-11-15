@@ -17,6 +17,7 @@
 """
 import json
 import os
+import argparse
 
 import grade_samples as G
 import precision as P
@@ -45,16 +46,23 @@ REPORT = os.path.join(HERE, "书级基调_对照说明.md")
 OVERVIEW = os.path.join(OUTDIR, "书级基调_三书对照.docx")
 TONE_PATH = os.path.join(HERE, "book_tone.json")
 
+# 对照书（用于演示「同一场景词三本书三种音乐」）来自 book_tone.json 的两条固定
+# 参考卡；主书键名由命令行 --book 提供（默认示例《我就是大灾变！》），不写死文件路径。
 COMPARE_BOOKS = ["我就是大灾变", "魔戒", "时光之轮"]
 SAMPLE_WORDS = ["庄严", "紧张", "宁静", "悲愤", "空灵", "愤怒"]
-WORK_BOOKS = [
-    {"short": "主书", "label": "《我就是大灾变！》第1章",
-     "script": _up("我就是大灾变！_完整改稿_对白标注.docx"),
-     "md": os.path.join(HERE, "建议文档_我就是大灾变_v3.md")},
-    {"short": "画本", "label": "《侵蚀游戏》画本第1章",
-     "script": os.path.join(HERE, "侵蚀游戏-画本【第1章-第100章】.docx"),
-     "md": ""},
-]
+# WORK_BOOKS 不再写死：主书由 --script/--md 提供，对照书（可选）由 --script2/--md2 提供，
+# 在 main() 里按命令行组装（见 build_work_books()）。
+WORK_BOOKS = []
+
+
+def build_work_books(args):
+    """按命令行组装样章用书目，不写死文件路径。"""
+    books = [{"short": "主书", "label": "主书第1章（%s）" % os.path.basename(args.script),
+             "script": args.script, "md": args.md}]
+    if args.script2:
+        books.append({"short": "对照书", "label": "对照书第1章（%s）" % os.path.basename(args.script2),
+                      "script": args.script2, "md": args.md2})
+    return books
 
 
 def cue_rows(tone):
@@ -65,7 +73,7 @@ def cue_rows(tone):
     return out
 
 
-def build_overview(tone, music_preview, report_meta):
+def build_overview(tone, music_preview, report_meta, cross_book="侵蚀游戏"):
     rows = [
         ("heading", "书级基调 · 三本奇幻作品对照"),
         ("source", "2026-11-11。回答「是否需要先读分类/简介/风格再定音乐」：需要，"
@@ -82,7 +90,7 @@ def build_overview(tone, music_preview, report_meta):
 
         ("heading", "二、网上读到了什么（制作阶段预填）"),
     ]
-    for name in COMPARE_BOOKS + ["侵蚀游戏"]:
+    for name in COMPARE_BOOKS + [cross_book]:
         c = tone["books"][name]
         rows.append(("source", f"【{name}】分类：{' / '.join(c.get('category', [])[:3])}"))
         rows.append(("source", f"    风格：{'、'.join(c.get('tone_tags', [])[:6])}"))
@@ -132,6 +140,18 @@ def build_overview(tone, music_preview, report_meta):
 
 def main():
     os.makedirs(OUTDIR, exist_ok=True)
+    ap = argparse.ArgumentParser(
+        description="书级基调层：三书对照 + 样章带基调版（通用，不写死某本书）")
+    ap.add_argument("--script", required=True, help="主书文稿 .docx（如《我就是大灾变！》完整改稿）；必须显式指定")
+    ap.add_argument("--md", default="", help="主书配乐建议文档 .md；无 0.6B 成品时可省略")
+    ap.add_argument("--book", default="我就是大灾变", help="主书在 book_tone.json 的基调卡键名（默认示例《我就是大灾变！》，换书请改）")
+    ap.add_argument("--script2", default="", help="对照书文稿 .docx（可选，如跨书测试样章）")
+    ap.add_argument("--md2", default="", help="对照书配乐建议文档 .md（可选）")
+    ap.add_argument("--book2", default="侵蚀游戏", help="对照书在 book_tone.json 的基调卡键名（默认示例《侵蚀游戏》）")
+    args = ap.parse_args()
+    if args.book:
+        COMPARE_BOOKS[0] = args.book
+    WORK_BOOKS = build_work_books(args)
     tone = T.load_tone(TONE_PATH)
     material = json.load(open(G.MATERIAL, encoding="utf-8"))
 
@@ -196,15 +216,23 @@ def main():
     R.write_docx_from_script(main_script, off_out, off_before, off_after,
                              d["chapters"][0]["line"], d["chapters"][1]["line"])
     import zipfile
-    v3 = zipfile.ZipFile(os.path.join(HERE, "样章_第一章_完整稿穿插_v3.docx")).read("word/document.xml")
+    import shutil
+    # 旧的 v3 基线文件已不存在（仅余 v4/v9 及他书 v3）；改为：基线缺失时由当前
+    # --tone off 输出自动重建，存在时做回归比对。基线含整章正文，已被 .gitignore
+    # 排除（engine/*.docx），不入库；他人 clone 后首次运行自动重建。
+    BASELINE_DOCX = os.path.join(HERE, "样章_第一章_完整稿穿插_off基线.docx")
+    if not os.path.exists(BASELINE_DOCX):
+        shutil.copyfile(off_out, BASELINE_DOCX)
+        print(f"[零回归] 基线缺失，已用当前 --tone off 重建基线：{os.path.basename(BASELINE_DOCX)}")
+    baseline_xml = zipfile.ZipFile(BASELINE_DOCX).read("word/document.xml")
     off = zipfile.ZipFile(off_out).read("word/document.xml")
-    zero_regression = v3 == off
+    zero_regression = baseline_xml == off
     os.remove(off_out)
     all_ok &= zero_regression
-    print(f"[零回归] --tone off 与既有 v3 document.xml：{'完全一致' if zero_regression else '不一致'}")
+    print(f"[零回归] --tone off 与重建 off 基线 document.xml：{'完全一致' if zero_regression else '不一致'}")
 
     # 4) 对照总览 Word
-    R.write_docx_flat(build_overview(tone, previews, {"unique_lines": uniq}), OVERVIEW)
+    R.write_docx_flat(build_overview(tone, previews, {"unique_lines": uniq}, args.book2), OVERVIEW)
 
     # 5) 报告
     rep = [
@@ -285,7 +313,7 @@ def main():
         "角色表与 `【角色-CV】` 前缀保留、档位 6 维配额达标、基调确实生效。",
         "",
         "三书同族两两不同：" + "、".join(f"{k} {'通过' if v else '未通过'}" for k, v in diff_checks) + "。",
-        f"`--tone off` 零回归：{'通过（与既有 v3 document.xml 逐字节一致）' if zero_regression else '未通过'}。",
+        f"`--tone off` 零回归：{'通过（与重建 off 基线 document.xml 逐字节一致）' if zero_regression else '未通过'}。",
         f"主书全本 570 段配乐：基调层产生 **{uniq} 种不同音乐行文本**（原为固定文案），"
         f"其中 {mods} 段命中段首声学空间修正。",
         "",

@@ -939,14 +939,31 @@ def apply_verdict(events, scenes, music, verdict, policy=None, log=None):
     return events, scenes, keep, st
 
 
-def _selftest():
-    """离线自测：假后端返回固定回答，验证 候选→提示词→解析→套用→缓存 全链路。"""
+def _selftest(src=None):
+    """离线自测：假后端返回固定回答，验证 候选→提示词→解析→套用→缓存 全链路。
+
+    src 不传时就近找任意 .docx 作自测文稿，不写死某本书；找不到则跳过。
+    """
     import tempfile
     import parse_script_docx as P
 
     here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "..", "..", "..", "文稿",
-                       "我就是大灾变！_完整改稿_对白标注.docx")
+    if src is None:
+        _d = os.path.dirname(here)
+        for _ in range(4):
+            for _f in os.listdir(_d):
+                if _f.lower().endswith(".docx"):
+                    src = os.path.join(_d, _f)
+                    break
+            if src:
+                break
+            _parent = os.path.dirname(_d)
+            if _parent == _d:
+                break
+            _d = _parent
+    if not src or not os.path.exists(src):
+        print("[_selftest] 未找到自测文稿，跳过（需本地有一份 .docx 文稿）")
+        return
     d = P.load_script(src)
     ch = d["chapters"][1]
     import sfx_events as E
