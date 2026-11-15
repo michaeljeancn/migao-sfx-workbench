@@ -34,6 +34,10 @@ import json
 import os
 import datafiles
 import re
+# 用户语言的枚举（章节基调 / 音乐风格 / 整体基调 / 大风格 / 停止点）只在
+# tone_schema 里定义一份；本模块只负责「把用户选的词展开成可执行描述」。
+# 两处各抄一份必然漂移：11-15 就出现过界面还挂着旧的 8 项、新定的 10 项对不上。
+import tone_schema as TS
 
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "book_tone.json")
 
@@ -150,6 +154,13 @@ def retarget(seg, card, tone, text="", vary=0):
     """
     if card is None:
         return None
+    # 容忍把 make_ctx() 的 (tone_dict, card) 整个传进来：这个函数的第三个参数
+    # 是「含 family_words 的整份基调表」，但调用方很容易顺手传成 ctx
+    # （参数顺序是 music_line(seg, card, tone)，一混就 AttributeError）。
+    if isinstance(tone, (list, tuple)):
+        tone = tone[0] if tone and isinstance(tone[0], dict) else {}
+    elif not isinstance(tone, dict):
+        tone = {}
     word = seg.get("role_word", "") or ""
     fam = family_of(tone, word)
     entry = card.get("families", {}).get(fam) if fam else None
@@ -162,10 +173,10 @@ def retarget(seg, card, tone, text="", vary=0):
         # 总谱是配置说明，读起来不像音乐指令。日常族也没有才回落总谱。
         daily = (card.get("families") or {}).get("松弛与日常") or {}
         if daily.get("cue"):
-            entry = daily
+            entry = _with_feel(daily, "松弛与日常")
             entry, alt_label = _pick_alt(entry, seg, card.get("alt_ratio", 0) or 0,
                                          force_idx=(vary - 1) if vary > 0 else None)
-            cue, search, _s = _cue_for(entry, text)
+            cue, search, _s = _cue_for(entry, text, "松弛与日常")
             return {"type": entry.get("type", "") or inherited["bgm_type"],
                     "genre": entry.get("genre", "") or inherited["bgm_genre"],
                     "cue": cue, "search": search,
@@ -175,14 +186,35 @@ def retarget(seg, card, tone, text="", vary=0):
                 "cue": card.get("palette", {}).get("core", ""),
                 "search": "", "family": fam or "未分族", "matched": False,
                 "inherited": inherited}
+    entry = _with_feel(entry, fam)
     entry, alt_label = _pick_alt(entry, seg, card.get("alt_ratio", 0) or 0,
                                  force_idx=(vary - 1) if vary > 0 else None)
-    cue, search, strong = _cue_for(entry, text)
+    cue, search, strong = _cue_for(entry, text, fam)
     return {"type": entry.get("type", "") or inherited["bgm_type"],
             "genre": entry.get("genre", "") or inherited["bgm_genre"],
             "cue": cue, "search": search,
             "family": fam, "matched": True, "inherited": inherited,
             "strong": strong, "alt": alt_label}
+
+
+def _with_feel(entry, fam):
+    """给族条目补上 feel（这一族的音乐情绪标签词）。
+
+    优先级：卡里显式写的 feel > _FAMILY_SPEC 的族 feel > 卡里原来的 cue。
+
+    为什么要有这层兜底：老卡的 cue 是旧模板拼出来的配器串（「弦乐四重奏 +
+    混合管弦 + …：持续低音托底」），用户 2026-11-15 明确说这些对他是废话。
+    卡里没有 feel 时按族换成音乐情绪标签词，老卡不必重做也能出对文案；族名认不出
+    （用户自建的族）时才退回原 cue——宁可保留他自己写的字，也不硬套一个语气。
+    """
+    if entry.get("feel"):
+        return entry
+    f = _FAMILY_FEEL.get(fam)
+    if not f:
+        return entry
+    e = dict(entry)
+    e["feel"] = f
+    return e
 
 
 def _pick_alt(entry, seg, ratio, force_idx=None):
@@ -211,6 +243,9 @@ def _pick_alt(entry, seg, ratio, force_idx=None):
         pick = force_idx % len(alts)
     alt = alts[pick]
     merged = {k: v for k, v in entry.items() if k != "alt"}
+    # 只认显式的 feel：老卡的 alt.cue 同样是配器串，不能拿来当音乐情绪标签词用。
+    if alt.get("feel"):
+        merged["feel"] = alt["feel"]
     merged["cue"] = alt.get("cue", entry.get("cue", ""))
     merged["search"] = alt.get("search", entry.get("search", ""))
     merged["type"] = alt.get("type") or entry.get("type", "")
@@ -218,15 +253,17 @@ def _pick_alt(entry, seg, ratio, force_idx=None):
     return merged, alt.get("label", "")
 
 
-# 同族第 2 段起、且该族没有 alt 变体时的织体差异句。
-# 不改风格、只改织体层，让相邻同族段读起来不是同一条建议。
+# 同族同章第 2 段起补的情绪层次标签（同族没有 alt 变体时尤其需要）。
+# 以前这里写的是织体指令与文学性描写句，用户 2026-11-15 14:33 已否决；
+# 现在只补一个层次标签（更压抑 / 渐紧 / 转沉 …），不换风格，只让同族相邻段落
+# 的情绪力度有区分，且全部取自 MUSIC_MOOD_WORDS。
 _VARY_PHRASES = [
     "",
-    "织体再薄一层，只留骨架音与气口",
-    "同一动机挪低八度，尾音拖长",
-    "节奏打散成不规则断点，留白加大",
-    "后面垫一层反向混响，声场更宽",
-    "去掉高频，只留低频推移与颗粒",
+    "更压抑",
+    "渐紧",
+    "转沉",
+    "更空",
+    "渐缓",
 ]
 
 
@@ -236,14 +273,123 @@ def _vary_phrase(vary):
     return _VARY_PHRASES[vary % len(_VARY_PHRASES)]
 
 
-def _cue_for(entry, text):
-    """家族 cue 的取值：降权版（默认）/ 完整版（正文命中 cue_when 的场景词）。
+# 配器 / 织体 / 声学技术词：这些是给编曲看的施工说明，不是给用户看的音乐情绪标签词。
+# 老卡、旧 scene_modifiers / ENV_HINTS / cue_when 里还留着这类字；渲染层一律
+# 不让它们进成品音乐行（用户 2026-11-15：配器、编曲、音色说明都是废话）。
+# 只在本模块内定义，re 已在文件顶部 import，不引入新的 import 循环。
+_ARRANGEMENT_PAT = re.compile(
+    "织体|配器|编制|低频|高频|中频|泛音|和声|旋律|调性|调式|音高|音色"
+    "|混响|残响|尾音|声场|延音|踏板|脉冲|铺底|托底|叠录|噪点|颗粒"
+    "|反向|失真|音墙|节拍|拍子|节奏|速度|主导动机|对位|渐强|渐弱"
+    "|加宽|放宽|收薄|声部|长音|拨奏|颤弓|滑音|不谐和|嗡鸣|吟哦|吟诵"
+    "|底噪|厚度|质感|金属机械|管风琴|大提琴|钢琴|弦乐|铜管|木管|战鼓"
+    "|竖琴|西塔琴|风笛|甘美兰|班卓|锡哨|手鼓|合唱|人声|独奏|合成器"
+    "|采样|鼓机|定音鼓|萨克斯|木琴|吉他|口琴|拨弦|低音"
+    "|国风古风|影视交响|古典管弦|蓝调爵士|流行嘻哈|世界民族|乡村民谣"
+    "|摇滚朋克|金属与核|电子舞曲|氛围环境|阿卡贝拉|童风滑稽|游戏动漫"
+    "|国风|交响|古典|爵士|流行|摇滚|金属|民谣|嘻哈|影视|乡村|电子|管弦|动漫"
+)
 
-    cue_when 形如 {"祭坛|圣殿|祈祷": {"cue": "…", "search": "…"}} 或直接给字符串。
-    键同样按正则用 re.search 匹配段首正文。
-    返回 (cue, search, 是否用了完整版)。
+
+def _is_arrangement(s):
+    """这句话是不是配器/织体施工说明（而不是可直接对上音乐的情绪标签词）。"""
+    return bool(s and _ARRANGEMENT_PAT.search(s))
+
+
+# 音乐情绪标签词：全书音乐推荐行唯一允许的取值范围。用户 2026-11-15 14:33
+# 否决了文学性描写句（比喻/叙事/身体反应/抽象意境），要求只写直接、可检索、
+# 能据此对上音乐的情绪标签词；1–3 个词用「、」连接，禁止配器/风格名。
+# 五组常量与数据层都只能从这里取词，这里是唯一词表真源。
+MUSIC_MOOD_WORDS = frozenset({
+    # 11 个场景族
+    "肃穆", "庄严", "神圣", "崇敬", "诡秘", "阴森", "压抑", "苍凉", "神秘",
+    "惶恐", "阴冷", "恐怖", "惊悚", "惊骇", "战栗",
+    "紧绷", "窒息", "焦灼", "胁迫", "肃杀", "危急", "沉重",
+    "诡谲", "邪异", "不安", "离奇",
+    "悲怆", "哀恸", "凄婉", "沉痛", "绝望", "哀伤",
+    "荒凉", "萧索", "空寂", "死寂", "苍茫", "寂寥",
+    "温暖", "宁静", "闲适", "恬淡", "轻缓", "安稳",
+    "轻快", "诙谐", "明快", "欢欣", "俏皮", "活泼",
+    "空灵", "辽阔", "旷远", "澄澈", "超脱",
+    "迷惘", "恍惚", "游离", "失神", "飘忽", "茫然",
+    "激昂", "亢奋", "紧迫", "壮烈", "凌厉", "昂扬",
+    # 环境/场景气质
+    "萧瑟", "幽深", "幽闭", "清冷", "喧嚣", "冷硬", "潮湿", "空旷",
+    "沉静", "开阔", "晦暗",
+    # 同族层次
+    "更压抑", "渐紧", "转沉", "更空", "渐缓", "更冷",
+    # 中性兜底
+    "平静", "含蓄", "中性", "内敛",
+})
+
+# 文学性描写/比喻/叙事/身体反应的禁用词。旧卡 feel、旧 scene_modifiers /
+# ENV_HINTS 里还留着这类字，三道出口一律挡住、回退到标签词。
+_LITERARY_PAT = re.compile(
+    "像|仿佛|似的|宛如|恍若|不对劲|一凉|喘|压过来|缩|说不出话|说不出|心里|心头"
+    "|心口|脸上|脚下|脚底|整个人|一直|不肯|没人|没有|不敢|隔着|坠|往下坠|空气"
+    "|哪里|什么|慢慢|缓缓|静静|轻轻|悄悄|反而|明明|其实|可就是|先于|一寸"
+    "|散得远|贴着|绕|断断续续|没人说出口|不由得|禁不住|忍不住|透不过气"
+    "|睁不开眼|闹哄哄|清清楚楚|沉甸甸|空荡荡|莫名|不知|发白|多余|显得"
+)
+
+
+def _is_literary(s):
+    """这句话是不是文学性描写（而不是可直接对上音乐的情绪标签词）。
+
+    两道判据：命中禁用词表 → 文学；或拆开后不是「1–3 个受控标签词用「、」连接」
+    （夹带了 MUSIC_MOOD_WORDS 之外的字，或配器串/风格名/自造词）→ 同样按
+    非标签处理、回退。后者不依赖禁用词表列全，是「只输出标签词」的硬保证。
     """
-    cue = entry.get("cue", "")
+    if not s:
+        return False
+    if _LITERARY_PAT.search(s):
+        return True
+    for tok in re.split("[、,，;； ]+", s):
+        if tok and tok not in MUSIC_MOOD_WORDS:
+            return True
+    return False
+
+
+# feel 缺失时的中性音乐情绪标签词：按族条目的 type/genre 确定性挑一个，
+# 绝不把老卡里存着的配器 cue 裸输出成推荐。
+_NEUTRAL_FEELS = (
+    "平静",
+    "含蓄",
+    "中性",
+    "内敛",
+)
+
+
+def _neutral_feel(entry):
+    seed = "%s|%s" % (entry.get("type", ""), entry.get("genre", ""))
+    return _NEUTRAL_FEELS[sum(seed.encode("utf-8")) % len(_NEUTRAL_FEELS)]
+
+
+def _cue_for(entry, text, fam=None):
+    """这一族要说的情绪标签词：降权版（默认）/ 完整版（正文命中 cue_when 的场景词）。
+
+    硬约束：返回值永远是可直接对上音乐的情绪标签词，不是文学句、不是配器串。
+    数据层并行改标签词期间，旧卡残留的文学 feel / 配器 cue 一律被过滤回退：
+    _safe() 同时挡 _is_arrangement 与 _is_literary；都不行时用该族 _FAMILY_FEEL
+    标签（正常链路，retarget 传入 fam）或 _neutral_feel()（最坏兜底）接住。
+    cue_when 形如 {"祭坛|圣殿|祈祷": {"feel": "…", "search": "…"}} 或直接给字符串，
+    键按正则用 re.search 匹配段首正文；dict/字符串分支同样走 _safe()。
+    返回 (情绪标签词, search, 是否用了完整版)。
+    """
+    def _safe(s):
+        return bool(s) and not _is_arrangement(s) and not _is_literary(s)
+
+    def _fallback():
+        return _FAMILY_FEEL.get(fam or "") or _neutral_feel(entry)
+
+    # 主句：feel 优先；cue 仅当它自己是标签词时才顶上；否则族/中性标签兜底。
+    cue = ""
+    for cand in (entry.get("feel"), entry.get("cue", "")):
+        if _safe(cand):
+            cue = cand
+            break
+    if not _safe(cue):
+        cue = _fallback()
     search = entry.get("search", "")
     when = entry.get("cue_when") or {}
     if not when or not text:
@@ -254,9 +400,14 @@ def _cue_for(entry, text):
         if not re.search(pat, text):
             continue
         if isinstance(alt, dict):
-            return (alt.get("cue", cue) or cue,
-                    alt.get("search", search) or search, True)
-        return alt or cue, search, True
+            # 命中分支同样不许裸输出文学/配器：找不到标签词就回落到本族主句。
+            out = ""
+            for cand in (alt.get("feel"), alt.get("cue", "")):
+                if _safe(cand):
+                    out = cand
+                    break
+            return (out or cue, alt.get("search", search) or search, True)
+        return (alt if _safe(alt) else cue), search, True
     return cue, search, False
 
 
@@ -272,15 +423,26 @@ def segment_text(chapter, seg, window=12):
                    if s <= p["line"] <= e)
 
 
-def modifier_for(tone, text, limit=1):
-    """按正文命中场景词，返回最多 limit 条「空间/织体」修正短语。"""
+def modifier_for(tone, text, limit=1, cue=""):
+    """按正文命中场景词，返回最多 limit 条音乐情绪标签词。
+
+    旧 scene_modifiers 里还留着「石质长混响」「节奏顶得更紧」「拉长尾音」
+    这类配器/织体/声学施工说明——用户 2026-11-15 明确不要。命中也过滤掉，
+    不让音乐行后面突然冒出「低频收薄」之类的话；只留音乐情绪标签词。
+    短语若已在主句 cue 里出现（词级重合）就跳过，避免同一标签重复，也避免
+    各族 modifier 一字不差。
+    """
     if not text:
         return ""
     hits = []
+    cue_words = set(t for t in re.split("[、,，;；]", cue) if t) if cue else set()
     for pat, phrase in tone.get("scene_modifiers", {}).items():
         if pat.startswith("_"):
             continue
-        if re.search(pat, text):
+        if re.search(pat, text) and not _is_arrangement(phrase) and not _is_literary(phrase):
+            core = phrase.lstrip("；;")
+            if core and any(tok in cue_words for tok in core.split("、") if tok):
+                continue
             hits.append(phrase)
         if len(hits) >= limit:
             break
@@ -292,14 +454,14 @@ def modifier_for(tone, text, limit=1):
 # 缓解「一本书只有几种音乐描述、相邻逐字重复」的问题。只在确实有可识别环境时给，
 # 不强行给，避免没有信息时反而注入噪声。
 ENV_HINTS = {
-    "风声": "外层叠一层风声织体", "狂风": "风声拉满", "微风": "稀疏风声掠过",
-    "雨声": "雨声铺底", "雨": "雨声铺底", "雷": "远雷压底",
-    "海浪": "低频加一层水声厚度", "海": "水声厚度", "浪": "浪节律托着",
-    "城市": "城市底噪托着", "街": "街道底噪", "火": "火声质感",
-    "火焰": "火声质感", "脚步": "石质脚点", "石板": "石质脚点",
-    "森林": "林间空气声", "树林": "林间空气声", "鸟": "零星鸟鸣",
-    "雪": "雪地虚化高频", "马蹄": "马蹄点状", "洞穴": "洞穴干混响",
-    "水": "水声厚度", "溪": "溪流点状", "虫鸣": "夜间虫鸣", "机甲": "金属机械质感",
+    "风声": "萧瑟", "狂风": "喧嚣", "微风": "沉静",
+    "雨声": "阴冷", "雨": "潮湿", "雷": "压抑",
+    "海浪": "辽阔", "海": "开阔", "浪": "苍茫",
+    "城市": "喧嚣", "街": "喧嚣", "火": "焦灼",
+    "火焰": "焦灼", "脚步": "沉静", "石板": "清冷",
+    "森林": "幽深", "树林": "潮湿", "鸟": "沉静",
+    "雪": "清冷", "马蹄": "苍茫", "洞穴": "幽闭",
+    "水": "沉静", "溪": "清冷", "虫鸣": "沉静", "机甲": "冷硬",
 }
 
 
@@ -309,7 +471,11 @@ def env_hint(seg):
         return ""
     for e in envs:
         if e in ENV_HINTS:
-            return ENV_HINTS[e]
+            v = ENV_HINTS[e]
+            # 旧值里残留的文学句/配器串一律不进成品音乐行。
+            if _is_literary(v) or _is_arrangement(v):
+                return ""
+            return v
     return ""
 
 
@@ -360,12 +526,23 @@ def scan_emotion(text):
     return None
 
 
+# 认不出族时的记录（进程内），只为调试/统计；**绝不写进成品**（见 music_line）。
+_UNMATCHED = []
+
+
 def music_line(seg, card, tone, first=False, text="", vary=0):
     """生成「（音乐起）」主体文本；card 为 None 时返回 None（调用方走原逻辑）。
 
-    音乐行不再是三个抽象标签，而是：具体编配/织体 + 作用域 · 描述词 +
-    找素材检索词；本章第一条额外附全书总谱与禁用项，让后期知道依据。
+    输出格式（用户 2026-11-15 定）：
+        （音乐起）：<这段是什么音乐情绪>，<场景气质标签>（作用域·描述词）｜找素材：<检索词>
+    只保留三样对用户有用的东西：这段是什么音乐情绪、它是什么性质、去哪儿找。
+    配器/编曲/风格名/本书基调一律不写——那些是给编曲的施工说明，不是推荐。
+
+    first 参数保留只为兼容调用方口径（本章第一条），不再额外附全书总谱与
+    禁用清单：把「本书风格：…；基调：…；少用：…」塞进某一行的音乐指令里，
+    等于在推荐里自述来历，用户读到的仍是重复他自己选过的东西。
     """
+    _ = first
     # 正文情绪优先：模型/规则给的风格常与正文脱节（惊慌→开心、不同场景→空旷）。
     # 若正文有明确情绪用词，就用它替换 role_word，落到对应家族，纠正上游误判。
     hit = scan_emotion(text)
@@ -384,7 +561,7 @@ def music_line(seg, card, tone, first=False, text="", vary=0):
     # 同一族在全本会出现很多次：按该段实际场景追加声学空间修正，
     # 并补一句段级环境（风/雨/海/城…）织体，避免「一本书只有 6 种音乐描述」、
     # 相邻同族段落逐字重复这种新的通用化。
-    modifier = modifier_for(tone, text, limit=2) if r["matched"] else ""
+    modifier = modifier_for(tone, text, limit=2, cue=r["cue"]) if r["matched"] else ""
     envmod = env_hint(seg)
     if envmod and envmod not in modifier:
         modifier = (modifier + "；" + envmod) if modifier else ("；" + envmod)
@@ -403,29 +580,17 @@ def music_line(seg, card, tone, first=False, text="", vary=0):
         if vp and vp not in modifier:
             modifier = (modifier + "；" + vp) if modifier else ("；" + vp)
     parts = ["（音乐起）：" + r["cue"] + modifier]
-    if r.get("alt"):
-        parts.append("〔换口味：" + r["alt"] + "〕")
+    # 作用域（角色·描述词）要留：它回答「这段是什么性质」，不是风格说明。
     if scope:
         parts.append("（" + scope + "）")
+    # 〔换口味：风格名〕〔本书风格/基调/少用〕〔基调兜底〕三块全部删掉：
+    #   前两块是把用户自己选的风格再念一遍（用户 2026-11-15：这是废话，
+    #   不是推荐）；「基调兜底」属于「自述来源」尾注，成品里不该出现。
+    #   认不出族时只在进程内累计一笔，供调试与统计，绝不写进文档。
     if not r["matched"]:
-        parts.append("〔基调兜底〕")
+        _UNMATCHED.append((seg.get("role_word") or "", r.get("family") or ""))
     if r["search"]:
         parts.append("｜找素材：" + r["search"])
-    if first:
-        # 只给短标签，不把整段总谱塞进某一行的音乐指令里（否则会与本段
-        # 的具体编配读起来像互相矛盾，例如开场轻松段却附一句「冷调……」）。
-        tags = "、".join(card.get("tone_tags", [])[:3])
-        styles = "、".join(card.get("style_labels", [])[:3])
-        avoid = "、".join(card.get("palette", {}).get("avoid", [])[:2])
-        bits = []
-        if styles:
-            bits.append("本书风格：" + styles)
-        if tags:
-            bits.append("基调：" + tags)
-        if avoid:
-            bits.append("少用：" + avoid)
-        if bits:
-            parts.append("〔" + "；".join(bits) + "〕")
     return "".join(parts)
 
 
@@ -527,6 +692,7 @@ def draft_from_meta(name, category="", tags="", one_line="", setting="", narrati
         },
         "families": {f: {"type": "", "genre": "", "cue": "", "search": ""}
                      for f in fam_names},
+        "music_policy": merge_music_policy(None),
         "_todo": "6 个场景族的 cue / search 需人工填写；留空会自动降级到通用映射并标〔基调兜底〕"
     }
 
@@ -538,68 +704,49 @@ def draft_from_meta(name, category="", tags="", one_line="", setting="", narrati
 #     的第一步不是套口味档，而是问用户三个问题，再把答案组合成可执行描述。
 #     纯规则、离线、零算力：不猜风格，只把用户的选择展开成编配。
 # ---------------------------------------------------------------------------
-DIRECTIONS = {
-    "film": {
-        "label": "影视 / 管弦", "hint": "电影配乐、管弦乐；叙事感强，最百搭",
-        "type": "交响乐", "search": "cinematic",
-        "instruments": ["弦乐群", "铜管", "木管", "定音鼓"],
-        "texture": "分段进入的长线条，主题动机可辨",
-    },
-    "classical": {
-        "label": "古典 / 室内乐", "hint": "弦乐四重奏、钢琴、木管；克制、耐听",
-        "type": "弦乐", "search": "classical",
-        "instruments": ["弦乐四重奏", "大提琴", "室内钢琴", "木管"],
-        "texture": "声部对话、动机发展，不靠音效堆叠",
-    },
-    "jazz": {
-        "label": "爵士 / 布鲁斯", "hint": "冷爵士、暗色萨克斯、慢布鲁斯；适合悬疑与都市",
-        "type": "爵士", "search": "jazz",
-        "instruments": ["低音提琴", "弱音小号", "电钢琴", "刷鼓"],
-        "texture": "松散律动、留白即兴，和声偏暗",
-    },
-    "world": {
-        "label": "世界 / 民族", "hint": "手鼓、笛、拨弦、人声吟唱；给地域与年代感",
-        "type": "世界民族", "search": "ethnic",
-        "instruments": ["手鼓", "笛", "拨弦", "人声吟唱"],
-        "texture": "循环节奏与口头传统式旋律，音色粗粝",
-    },
-    "metal": {
-        "label": "金属 / 核", "hint": "失真吉他、双踩、breakdown；适合战斗与爆点",
-        "type": "摇滚", "search": "metal",
-        "instruments": ["失真吉他", "低音贝斯", "双踩鼓", "采样人声"],
-        "texture": "riff 推进与 breakdown，重音成块",
-    },
-    "pop": {
-        "label": "流行 / R&B / Hiphop", "hint": "鼓机、贝斯、键盘和声；适合都市、青春、日常",
-        "type": "流行", "search": "rnb",
-        "instruments": ["鼓机", "贝斯", "键盘", "和声人声"],
-        "texture": "循环律动与副歌式段落，hook 清晰",
-    },
-    "electronic": {
-        "label": "电子 / 氛围", "hint": "合成器持续音、暗色氛围；科幻、悬疑、末世常用",
-        "type": "电子", "search": "ambient",
-        "instruments": ["合成器持续音", "低频嗡鸣", "颗粒噪声", "失真采样"],
-        "texture": "层叠持续音与颗粒音色，节拍可无",
-    },
-    "acoustic": {
-        "label": "器乐独奏 / 民谣", "hint": "一把吉他、一架钢琴；亲密、低成本、不抢戏",
-        "type": "民谣吉他", "search": "acoustic",
-        "instruments": ["木吉他", "钢琴", "口琴", "手风琴"],
-        "texture": "单件乐器为主，织体稀疏、呼吸感强",
-    },
-    "kids": {
-        "label": "童趣 / 轻巧", "hint": "木琴、马林巴、玩具钢琴、轻打击；明亮、不用低频压迫",
-        "type": "打击乐", "search": "kids",
-        "instruments": ["马林巴", "木琴", "玩具钢琴", "轻打击"],
-        "texture": "短小重复的动机，音色明亮、不用低频压迫",
-    },
-    "game": {
-        "label": "游戏原声 / 史诗混合", "hint": "管弦＋合成器＋战鼓；适合副本、战斗、世界观展开",
-        "type": "环境音景", "search": "epic",
-        "instruments": ["混合管弦", "战鼓", "合成器", "合唱人声"],
-        "texture": "分层的循环段落，可无缝进战斗",
-    },
+# ---------------------------------------------------------------------------
+# 音乐风格（用户自选，主 1 辅 2，14 项）
+#
+# 单一真源是 tone_schema.MUSIC_STYLES：清单、顺序、文案、检索词都在那里，
+# 本文件只把它摊平成起草卡与界面要用的字段。
+#
+# **没有 instruments**：用户 2026-11-15 原话「推荐音乐时，不要再写配器、编曲选择，
+# 也不要重复音乐风格，这些对用户来说都是废话……音色、和声、旋律线这些专业说明
+# 也尽量不要，除非构成搜索选择」。旧表里的「弦乐四重奏 / 铜管 / 定音鼓」整列删掉，
+# 说明职责交给 feel（这一段的音乐情绪标签词），找素材交给 search。
+# ---------------------------------------------------------------------------
+# 卡里的粗类型只是内部标签（判断层与统计用），不进成品文案。
+_STYLE_TYPE = {
+    "guofeng": "民乐", "film": "交响乐", "classical": "弦乐", "jazz": "爵士",
+    "pop": "流行", "world": "世界民族", "folk": "民谣吉他", "rock": "摇滚",
+    "metal": "金属", "edm": "电子", "ambient": "环境音景", "acappella": "人声",
+    "kidtoon": "打击乐", "game": "游戏原声",
 }
+
+# 旧 DIRECTIONS 的 key 还有存量：老卡、老选择文件、CATEGORIES 的默认方向里
+# 仍写着 electronic / acoustic / kids。acoustic / kids 由 tone_schema.STYLE_ALIAS
+# 归一；「electronic」没有对应新项，按最接近的氛围环境接住——不接，老项目
+# 重新起草时用户的风格选择会被当成「未选」丢掉。
+_LEGACY_STYLE = {"electronic": "ambient"}
+
+
+def dir_key(key):
+    """音乐风格 key 归一：14 项新 key、旧 10 项 key、旧中文标签都吃得下。
+
+    返回 "" 表示认不出。调用方据此决定报错还是回落默认——绝不静默替换成
+    另一个风格（那会让用户以为自己选的东西生效了）。
+    """
+    k = TS.style_key(key)
+    if k:
+        return k
+    return _LEGACY_STYLE.get(str(key or "").strip(), "")
+
+
+DIRECTIONS = {}
+for _k, _v in TS.MUSIC_STYLES.items():
+    DIRECTIONS[_k] = {"label": _v["label"], "hint": _v["hint"],
+                      "type": _STYLE_TYPE.get(_k, ""),
+                      "search": _v["search"], "feel": _v["feel"]}
 
 # ---------------------------------------------------------------------------
 # 音效画像（SFX profile）：类型决定「特殊音效」用多少、用哪一类
@@ -694,73 +841,144 @@ SFX_MOOD_BOOST = {
              "note": ""},
     "dark": {"add": [], "ratio_add": 0.03, "density_add": 0.0,
              "note": "黑暗向的特殊音效要低频化，避免高频怪声变成“鬼片提示”。"},
+    "daily": {"add": [], "ratio_add": 0.0, "density_add": -0.04,
+              "note": "日常段落最容易多给音效：靠环境底噪和动作声说话，别加戏。"},
+    "warm": {"add": [], "ratio_add": 0.0, "density_add": -0.03,
+             "note": "温情靠空气声、衣料、呼吸这些细节，设计声越少越亲。"},
+    "tragic": {"add": ["space"], "ratio_add": 0.04, "density_add": 0.0,
+               "note": "悲壮的重量来自空间与静默，不是音效条数；大场面要成组出现。"},
+    "sad": {"add": [], "ratio_add": -0.02, "density_add": -0.05,
+            "note": "伤感越静越疼：宁可留白，也别用音效去填沉默。"},
+    "stunning": {"add": ["space", "uncanny"], "ratio_add": 0.06, "density_add": 0.05,
+                 "note": "奇观要有专属音色：同一个奇观反复出现时，要能一听就知道是它。"},
+    "hot": {"add": [], "ratio_add": 0.02, "density_add": 0.03,
+            "note": "打斗要成组出现（动作+材质+空间），别用一条孤零零的合成音顶一场戏。"},
 }
 
-# 基调：网文读者用来描述「这本书读起来什么感觉」的词，7 个足够覆盖常见类型。# 每个基调只改三件事：和声冷暖、织体密疏、节奏推进——不改书级风格。
-# 一本书常常**同时是两个基调**（比如「黑暗热血」「温情轻松」），所以主基调外可再叠一个：
-# 主基调决定和声与节奏，第二基调只补一句「lay」（叠加语），避免两套描述互相打架。
-MOODS = {
-    "hot": {"label": "热血", "hint": "往上冲、要燃、有推进感",
-            "genre": "热血", "mod": "上行线条与推进节奏，重音有力、少留白",
-            "lay": "但推力明确，重音成块、一直往前顶",
-            "lay_static": "低频脉冲压在底下，重音不落在表面，只在转折处顶一下",
-            "lay_calm": "但节奏收着，只留一点向前的意思",
-            "directions": ["game", "film"],
-            "tempo": "中快，100–130，节拍明确"},
-    "dark": {"label": "黑暗", "hint": "压抑、冷、不给你喘息",
-             "genre": "黑暗", "mod": "暗色和声与低频压迫，去装饰、去明亮",
-             "lay": "但整体压暗，去装饰、去明亮",
-             "lay_static": "底色再压暗一层，去装饰、去明亮",
-             "lay_calm": "但底色压暗，去装饰、去明亮",
-             "directions": ["electronic", "film"],
-             "tempo": "慢，60–70，小调或无明显调性"},
-    "light": {"label": "轻松", "hint": "幽默、日常、读着不累",
-              "genre": "轻快", "mod": "轻织体、跳跃节奏，允许俏皮与短促停顿",
-              "lay": "但织体轻、留白多，不压人",
-              "lay_static": "但更轻，留白多、不压人",
-              "lay_calm": "但更轻，留白多、不压人",
-              "directions": ["pop", "acoustic"],
-              "tempo": "中速，90–120，节奏有弹性"},
-    "warm": {"label": "温情", "hint": "暖、克制、有人味",
-             "genre": "温暖", "mod": "暖色音色、中等动态、不压迫",
-             "lay": "但音色偏暖，动态收窄、不逼人",
-             "lay_static": "音色再暖一点，动态更窄",
-             "lay_calm": "但音色偏暖，动态更窄",
-             "directions": ["acoustic", "jazz"],
-             "tempo": "中速，80–100，节拍稳定"},
-    "tragic": {"label": "悲壮", "hint": "沉重、牺牲、大时代",
-               "genre": "悲壮", "mod": "宽动态与下行线条，大编制但克制铺陈",
-               "lay": "但线条下行、编制大而克制",
-               "lay_static": "线条再往下沉一点，编制大而克制",
-               "lay_calm": "但线条往下沉，编制大而克制",
-               "directions": ["film", "classical"],
-               "tempo": "中慢，60–85，长句、大口径呼吸"},
-    "weird": {"label": "诡谲", "hint": "怪、不安、说不出的错位",
-              "genre": "诡谲", "mod": "错位节拍与不谐和音程，刻意不解决",
-              "lay": "但节拍错位、和声刻意不解决",
-              "lay_static": "和声刻意不解决，留一点错位感",
-              "lay_calm": "但和声不解决，留一点错位感",
-              "directions": ["electronic", "jazz"],
-              "tempo": "不规则、可变速，刻意错拍"},
-    "airy": {"label": "空灵", "hint": "通透、稀薄、出世",
-             "genre": "空灵", "mod": "高频泛音、极轻动态、大量留白",
-             "lay": "但高频泛音多、空间拉得很大",
-             "lay_static": "泛音再多一点，空间更大",
-             "lay_calm": "但泛音多、空间大",
-             "directions": ["world", "acoustic"],
-             "tempo": "极慢或无明显节拍"},
-    "comic": {"label": "滑稽", "hint": "好笑、夸张、允许卡通音效",
-              "genre": "诙谐", "mod": "轻巧断奏与俏皮音色，留出笑点停顿、允许滑音",
-              "lay": "但织体更碎、停顿更多，笑点让位给音效",
-              "lay_static": "更碎更轻，停顿多、几乎不铺底",
-              "lay_calm": "但织体更碎、停顿更多",
-              "directions": ["jazz", "pop"],
-              "tempo": "中速，100–120，断奏多、可突然停顿"},
+# ---------------------------------------------------------------------------
+# 章节基调（每章一个）：决定「这一章读起来什么感觉」。
+#
+# 内容**全部由 tone_schema.CHAPTER_MOODS 生成**，本文件只把音乐情绪标签词摊到音乐行
+# 真正会用到的那几个位置：mod（这一章的总体感觉）、三条叠加语（第二基调的转折）、
+# 默认风格、速度。字段形状保持不变（label/hint/genre/mod/lay/lay_static/
+# lay_calm/directions/tempo），因为界面、选择页、起草卡都在读它。
+#
+# 音乐行只写**音乐情绪标签词**：用户 2026-11-15 14:33 否决了文学性描写句，
+# 明确要「音乐本身反映的是什么情绪、能对应什么音乐」的直接标签词（惶恐、阴冷、
+# 恐怖、惊悚），禁止比喻/叙事/身体反应/抽象意境句，也不写配器与编曲施工说明。
+# 旧文里「去装饰、去明亮」「低频脉冲压在底下」这类施工说明全部删掉。
+#
+# 一本书常常**同时是两个基调**（比如「黑暗热血」），主基调定整体感觉，
+# 第二基调只补一句转折（lay），按该族的能量档取词，避免两句话互相打架。
+# ---------------------------------------------------------------------------
+# 三条叠加语 = 同一件事的三个力度（drive / static / calm）。
+_MOOD_LAY = {
+    "daily": ("安稳", "闲适", "恬淡"),
+    "weird": ("诡谲", "阴森", "不安"),
+    "warm": ("温暖", "宁静", "轻缓"),
+    "light": ("轻快", "明快", "活泼"),
+    "dark": ("惊悚", "阴冷", "压抑"),
+    "tragic": ("悲怆", "沉痛", "哀伤"),
+    "comic": ("诙谐", "俏皮", "欢欣"),
+    "hot": ("激昂", "紧迫", "亢奋"),
+    "sad": ("哀恸", "凄婉", "苍凉"),
+    "airy": ("空灵", "辽阔", "澄澈"),
+    "stunning": ("壮烈", "肃穆", "崇敬"),
 }
+
+# 速度：BPM 是有用的检索线索（找素材时按它筛），所以保留数字，但不写
+# 「节拍明确」这类空话——那是没有信息量的评语。
+_MOOD_TEMPO = {
+    "daily": "慢，70–90", "weird": "不规则，可快可慢，刻意错拍",
+    "warm": "中速，80–100", "light": "中速，90–120",
+    "dark": "慢，60–70", "tragic": "中慢，60–85",
+    "comic": "中速，100–120，可突然停下", "hot": "中快，100–130",
+    "sad": "很慢，50–70", "airy": "极慢或无节拍",
+    "stunning": "慢起，50–70，之后放开",
+}
+
+# 没有对应整体基调的章节基调（日常/滑稽/热血/空灵/惊艳）用这张兜底表。
+_MOOD_DIR_FALLBACK = {
+    "daily": ["folk", "ambient"], "comic": ["kidtoon", "jazz"],
+    "hot": ["film", "rock"], "airy": ["ambient", "classical"],
+    "stunning": ["film", "game"],
+}
+
+
+def _mood_directions(mkey):
+    """章节基调 → 默认音乐风格（主 1 辅 2）。
+
+    从整体基调反查，而不是在本文件另抄一张表：整体基调（全书气质）与章节基调
+    是两套词，但指向的音乐方向应当一致——「悬疑惊悚」这本书的「诡谲」一章，
+    默认方向就该是它给的那几个。查不到再退兜底表，最后退影视交响（最百搭）。
+    """
+    out = []
+    for t in TS.BOOK_TONES.values():
+        if t.get("mood") != mkey:
+            continue
+        for s in (t.get("styles") or []):
+            if s in TS.MUSIC_STYLES and s not in out:
+                out.append(s)
+    return (out or list(_MOOD_DIR_FALLBACK.get(mkey) or ["film"]))[:3]
+
+
+def _moods_from_schema():
+    """tone_schema.CHAPTER_MOODS → 本模块的 MOODS（保留旧字段形状）。
+
+    为什么还留着 MOODS 这个名字：界面（make_app_page / style_picker）、起草卡、
+    音效画像都在按 key 读它，改名会把三处调用一起炸掉；而 key 与旧 8 项完全兼容
+    （hot/dark/light/warm/tragic/weird/airy/comic），老卡/老选择不必转换。
+    """
+    out = {}
+    for k, v in TS.CHAPTER_MOODS.items():
+        lay, lay_static, lay_calm = _MOOD_LAY.get(k, ("", "", ""))
+        out[k] = {
+            "label": v["label"], "hint": v["hint"],
+            # genre 只是卡里的短标签；「这一章是什么音乐情绪」由 mod 承担。
+            "genre": v["label"],
+            "mod": v["feel"],
+            "lay": lay, "lay_static": lay_static, "lay_calm": lay_calm,
+            "directions": _mood_directions(k),
+            "tempo": _MOOD_TEMPO.get(k, ""),
+        }
+    return out
+
+
+MOODS = _moods_from_schema()
 
 # 风格偏好里「其他类型偶尔出现」的比例：没勾的类型不是禁掉，只是少出现。
 # 0.18 ≈ 每 5–6 条音乐里有 1 条换口味，够避免全书一个味，又不会跑偏。
 ALT_RATIO = 0.18
+
+# 音乐政策：判断层拿它当「该留几段」的标尺，出稿护栏拿它当「最多删多少」的底线。
+# 为什么必须有：判断层过去只拿到 `palette.core` 一句话，不知道这本书每章
+# 该有多少音乐，只能按普通有声书的直觉判——判删率因此飘忽（0.5B 到 3.5B
+# 从 28% 一路到 75%），3.5B 还出现整章清空。标尺给出来，它才有参照。
+# 这里是**通用起点值**，不按书名/路径写死；用户可以在「风格基调编辑」里改。
+MUSIC_POLICY_DEFAULT = {
+    "keep_per_chapter": [2, 3],       # 每章大致保留几段（区间）
+    "min_keep": 1,                    # 单章至少保留几段（护栏用）
+    "max_cut_ratio": 0.6,             # 单章判删上限比例（护栏用）
+    "no_music_when": [
+        "纯说明、设定交代",
+        "连续对白且没有动作",
+        "同一场景内的过渡叙述",
+    ],
+    "long_hold_when": [
+        "单场对峙、仪式、赶路",
+        "情绪铺陈到一个转折点",
+    ],
+}
+
+
+def merge_music_policy(user):
+    """用户改过的音乐政策覆盖默认值，没写的项沿用默认（不整块替换）。"""
+    out = copy.deepcopy(MUSIC_POLICY_DEFAULT)
+    if isinstance(user, dict):
+        for k, v in user.items():
+            if v not in (None, "", [], {}):
+                out[k] = v
+    return out
 
 # 「明确不要」：写进全书禁用清单，任何场景族都不得违反（用户可一个都不选）
 AVOID_OPTIONS = {
@@ -987,35 +1205,51 @@ SFX_OVERRIDES = {
     "cartoon": {"label": "卡通滑稽（喜剧向）", "key": "cartoon"},
 }
 
-# 六个场景族：只写「这一段要干什么」（织体/密度/推进），**不写混响与远近**——
-# 空间感由通用层 scene_modifiers 按正文场景词补（教堂→石质长混响、实验室→近场干声），
-# 卡里再写一遍就会出现「石质长混响…近场干声」这种自相矛盾的两句话。
-# 最后一列是能量档（drive / calm / static）：第二基调的叠加语按档取词，
-# 否则「不推进」和「一直往前顶」会同时出现在一句话里。
+# 十一个场景族：只写音乐情绪标签词，**不写配器、不写混响与远近、不写文学性描写**。
+# 用户 2026-11-15 首次口径（原话）：「推荐…都是在描述这段音乐要的是什么感觉，
+# 体现什么情绪、氛围或者环境」；但 14:33 用户否决了把它理解成文学性描写句，明确要
+# 「音乐本身反映的是什么情绪、能对应什么音乐」的直接标签词（惶恐、阴冷、恐怖、
+# 惊悚），禁止比喻/叙事/身体反应/抽象意境句。所以第 3 位从「配器+织体」换成了
+# feel（音乐情绪标签词）。
+#
+# feel 比章节基调的 feel 更细：章节基调说的是「这一章整体怎么样」，
+# 族说的是「这一场具体是哪一种音乐情绪」。两者不复用同一组标签——同一族在一章里
+# 出现十几次，标签串一重复，用户就会觉得「又是一样的推荐」。
+#
+# 场景气质由通用层 scene_modifiers 按正文场景词补（教堂、森林、海浪…），
+# 族里再写一遍就会出现同一标签反复出现的问题。
+# 第 5 位是能量档（drive / calm / static）：第二基调的叠加语按档取标签，
+# 否则推进档与收敛档会同时出现在一条音乐行里。
+# 元组仍是 5 位（第 3 位由配器描述改成 feel），tone_schema 的族名校验按 x[0] 取，
+# 解包点只有 draft_from_choice 一处，改文案不改结构。
 _FAMILY_SPEC = [
     ("仪式与神圣", ["庄严", "神圣", "隆重", "吟唱"],
-     "持续低音托底与长音人声，垂直和声、不推进", "ritual", "static"),
+     "肃穆、庄严", "ritual", "static"),
     ("恐惧", ["恐惧", "惊骇", "毛骨悚然"],
-     "骤然切入的不谐和音与心跳式低频脉冲，短残响、直接给惊吓点", "horror", "drive"),
+     "惶恐、阴冷", "horror", "drive"),
     ("压迫与紧张", ["压抑", "紧张", "窒息", "对峙", "杀意", "危险"],
-     "低频脉冲与不谐和音程，呼吸式起伏、无明确调性，声音贴耳", "tension", "drive"),
+     "紧绷、窒息", "tension", "drive"),
     ("诡谲", ["诡谲", "诡异", "阴森", "邪异", "神秘"],
-     "颗粒化噪点与反向混响，音高游移，像有东西在暗处听", "eerie", "static"),
+     "诡谲、阴森", "eerie", "static"),
     ("悲怆", ["悲愤", "悲伤", "决绝", "凄然"],
-     "单声部下行走句，长残响，留白多于音", "sad", "calm"),
+     "悲怆、苍凉", "sad", "calm"),
     ("荒凉", ["萧索", "荒凉", "废墟", "死寂"],
-     "风蚀底噪与长残响，几乎无音高内容，留白压倒一切", "desolate", "static"),
+     "荒凉、萧索", "desolate", "static"),
     ("松弛与日常", ["热闹", "宁静", "温馨"],
-     "轻织体与可辨识的短旋律，节拍稳", "calm", "calm"),
+     "温暖、宁静", "calm", "calm"),
     ("轻快与诙谐", ["开心", "释然", "狂喜", "爱意"],
-     "短句拨奏与木管点缀，节奏轻跳、略带干冷反讽", "playful", "drive"),
+     "轻快、明快", "playful", "drive"),
     ("空旷与空灵", ["空旷", "空灵"],
-     "稀疏点状音与长尾，大空间、无节拍", "space", "static"),
+     "空灵、辽阔", "space", "static"),
     ("迷茫与恍惚", ["迷茫", "恍惚", "失神"],
-     "单音点落与延音踏板，音与音之间大片空白、无和声推进", "adrift", "static"),
+     "迷惘、恍惚", "adrift", "static"),
     ("进行与冲突", ["愤怒", "演奏", "播放", "环境音源"],
-     "有节拍的推进织体，重音清晰、与动作同步", "action", "drive"),
+     "激昂、紧迫", "action", "drive"),
 ]
+
+# 族名 → feel：渲染音乐行时按族取这句（老卡没有 feel 字段时靠它接住，
+# 否则老卡里存着的配器串会照原样出现在成品里——那正是用户要删的东西）。
+_FAMILY_FEEL = {x[0]: x[2] for x in _FAMILY_SPEC}
 
 
 def _mood_keys(moods):
@@ -1208,16 +1442,16 @@ LAY_KEY = {"drive": "lay", "calm": "lay_calm", "static": "lay_static"}
 
 
 def _blend(md, md2, tier="drive"):
-    """两个基调拼成一句：主基调定和声与节奏，第二基调只补一句转折语。
+    """两个基调拼成一句：主基调定整体情绪，第二基调只补一句转折语。
 
-    不把两段 mod 直接连起来——「暗色和声…」+「上行线条…」会读成自相矛盾；
-    叠加语是事先写好的一句转折，保证两句话合起来仍然成立（黑暗热血 = 压着往前顶）。
+    不把两段 feel 直接连起来——两个标签串并排会读成自相矛盾；叠加语是
+    事先写好的一句转折，保证两段合起来仍然成立（如 黑暗 + 热血 → 激昂）。
 
-    第二基调的叠加语按族的能量档挑一句，否则会自相矛盾：
-      drive  推进族（压迫/进行）→ 「但推力明确，重音成块、一直往前顶」
-      calm   轻织体族（松弛/悲怆）→ 「但节奏收着，只留一点向前的意思」
-      static 不推进族（神圣/空旷）→ 「低频脉冲压在底下，重音不落在表面」
-    三句话是同一件事的三个力度，任一档都不会和该族自己的织体打架。
+    第二基调的叠加语按族的能量档挑一个，否则会自相矛盾：
+      drive  推进族（压迫/进行）→ 「激昂」「紧迫」这类推进标签
+      calm   轻织体族（松弛/悲怆）→ 「轻缓」「哀伤」这类收敛标签
+      static 不推进族（神圣/空旷）→ 「肃穆」「空灵」这类静态标签
+    三档是同一件事的三个力度，任一档都不会和该族自己的标签打架。
     """
     if not md2:
         return md["mod"]
@@ -1225,26 +1459,37 @@ def _blend(md, md2, tier="drive"):
     return "%s；%s" % (md["mod"], lay)
 
 
-def _instrument_pool(ds):
-    """按方向交替取乐器，保证混搭时每个方向都露脸（否则排后面的一个都用不上）。"""
-    pools = [DIRECTIONS[d]["instruments"] for d in ds]
-    out, i = [], 0
-    while len(out) < 6 and any(i < len(p) for p in pools):
-        for p in pools:
-            if i < len(p) and p[i] not in out and len(out) < 6:
-                out.append(p[i])
-        i += 1
+def _style_chain(keys):
+    """风格 key 列表 → 归一后的有序列表（认不出的原样留着，交给上层报错）。
+
+    归一放在这里是为了老数据：旧 10 项 key（acoustic / kids / electronic）与
+    旧中文标签都还能对上，用户在两版之间的选择不会因为升级被清零。
+    认不出的**不静默丢掉**——静默丢会让用户以为选上了，实际没生效。
+    """
+    out = []
+    for k in (keys or []):
+        nk = dir_key(k) or k
+        if nk and nk not in out:
+            out.append(nk)
     return out
 
 
 def draft_from_choice(book, channel="", category="", moods=None, styles=None, avoids=(),
-                      note="", setting="", sfx_override="", grade=""):
+                      note="", setting="", sfx_override="", grade="", music_policy=None,
+                      tones=(), genre_class=""):
     """把「类型 + 基调（可两个）+ 音乐风格」组合成一张可执行的基调卡（草稿）。
 
     channel:  CHANNELS 的 key（male / female / any）；空串 = 没选
-    category: CATEGORIES 的 key；空串 = 没选
-    moods:    主基调 + 可选第二基调（MOODS 的 key），str 或 list；空 = 跟随分类/频道默认
-    styles:   音乐风格偏好（DIRECTIONS 的 key，有序，第一个为主）；空 = 用分类默认
+    category: CATEGORIES 的 key；空串 = 没选。同时用来查**大风格**
+              （tone_schema.class_of：决定音乐与音效的重心比例，写进卡里给判断层）
+    moods:    主基调 + 可选第二基调（章节基调 key），str 或 list；空 = 跟随分类/频道默认
+    styles:   音乐风格（tone_schema.MUSIC_STYLES 的 key，有序，第一个为主，主 1 辅 2）；
+              空 = 用分类默认。旧的 10 项 key 与旧中文标签会被归一，不报错
+    tones:    整体基调（tone_schema.BOOK_TONES 的 key，可多个）——作品级气质，
+              与章节基调是两套词；判断层拿它当「这本书整体往哪儿走」的参照
+    genre_class: 大风格覆盖值（tone_schema.GENRE_CLASSES 的 key）。界面上是
+              「跟随类型」+ 可手改的小下拉；空串＝按作品类型自动映射。
+              不传进来，用户手改的大风格会在下一次保存时被类型默认值冲掉。
     avoids:   AVOID_OPTIONS 的 key（保留给命令行/老流程；页面上不再问）
     sfx_override: 旧版的「音效用量」覆盖（more / less / cartoon）；界面已改用 grade，
                   这里只为老卡/命令行兼容保留
@@ -1259,14 +1504,26 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
     没勾的风格**不禁用**，只是低频率出现（ALT_RATIO），避免全书一个味道。
     不认识的值直接报错，不静默降级——静默降级会让用户以为选上了。
 
+    各族 cue 现在只写**音乐情绪标签词**：族标签 + 这一章的基调标签，不再拼配器清单
+    （用户 2026-11-15 明确说「弦乐四重奏 + 混合管弦 + …」这类对他是废话）。
+    同时保留旧字段形状（cue / search / alt），老读取点照常工作。
+
     除了音乐，还会写一张**音效画像**（card["sfx"]）：类型决定特殊音效的
     用量与品类（幻想类多、写实类少、喜剧允许卡通滑稽），基调与频道再叠加。
     """
     if not book:
         raise ValueError("缺书名")
-    mk = _mood_keys(moods)
-    sk = _style_keys(styles)
-    if not channel and not category and not mk and not sk:
+    # 基调与风格都先归一：老卡/老选择文件里存的是旧 key 或中文标签，
+    # 直接比对会全部判成「不认识」，用户要在跑完十分钟后才看到报错。
+    mk = [TS.mood_key(m) or m for m in _mood_keys(moods)]
+    tone_keys = [t for t in (tones or []) if t in TS.BOOK_TONES]
+    sk = _style_chain(_style_keys(styles))
+    # 风格留空 → 按整体基调推（用户 2026-11-15「如果留空，就要通过上面的整体基调来改了」）。
+    # 界面 JS 已经推好并存进 styles；这里是命令行 / 老流程的兜底，
+    # 保证不经过页面时也不会退回分类默认、把用户选的整体基调丢掉。
+    if not sk and tone_keys:
+        sk = _style_chain([TS.style_key(s) for s in TS.tone_styles(tone_keys)])
+    if not channel and not category and not mk and not sk and not tone_keys:
         return None
     if len(mk) > 2:
         raise ValueError("基调最多选两个（主 + 一个叠加），现在给了 %d 个：%s"
@@ -1302,39 +1559,41 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
         mood_source = "按分类的常见调性（你没选基调）"
     md = MOODS[mood_keys[0]]
     md2 = MOODS[mood_keys[1]] if len(mood_keys) > 1 else None
-    # 风格：页面选的优先；没选就用分类默认
-    ds = sk or list(cat.get("directions") or ch.get("default_directions")
-                    or MOODS[mood_keys[0]].get("directions") or ["film"])
-    if len(ds) > 3:
-        ds = ds[:3]
+    # 风格：页面选的优先；没选就用分类默认（分类表里还写着旧的 electronic /
+    # acoustic / kids，过一遍 dir_key 才不会在 DIRECTIONS 上 KeyError）。
+    ds = _style_chain(sk or list(cat.get("directions") or ch.get("default_directions")
+                                 or MOODS[mood_keys[0]].get("directions") or ["film"]))[:3]
+    if not ds:
+        ds = ["film"]
     prim = DIRECTIONS[ds[0]]
     # 没勾的风格：低频变体（不禁用），最多取 3 个，避免卡无限膨胀
     alt_ds = [d for d in DIRECTIONS if d not in ds][:3]
 
-    instruments = _instrument_pool(ds)
-    head = " + ".join(instruments[:4])
-    if len(ds) > 1:
-        head += "（%s混搭）" % "／".join(DIRECTIONS[d]["label"] for d in ds)
-    labels = "、".join(DIRECTIONS[d]["label"] for d in ds)
-
     families = {}
-    for name, _words, texture, srh, tier in _FAMILY_SPEC:
+    for name, _words, feel, srh, tier in _FAMILY_SPEC:
         mood_txt = _blend(md, md2, tier=tier)
-        # 族的纹理是「这一段要干什么」，不能被第二方向的整体纹理盖掉；
-        # 混搭只体现在乐器编制上，不拼贴两套织体。
+        # 一段说「这一场是什么音乐情绪」，一段说「这一章整体压在哪」。
+        # 不再拼配器清单：用户 2026-11-15「弦乐四重奏 + 混合管弦 + 弦乐群 +
+        # 大提琴…这些对用户来说都是废话」。
+        cue = "%s；%s" % (feel, mood_txt) if mood_txt else feel
         alts = []
         for d in alt_ds:
             info = DIRECTIONS[d]
+            alt_feel = "%s；%s" % (feel, info["feel"])
             alts.append({
                 "label": info["label"],
                 "type": info["type"],
-                "cue": "%s：%s；%s" % (" + ".join(info["instruments"][:3]), texture, mood_txt),
+                # feel 与 cue 写同一句：渲染层读 feel，老读取点仍读 cue。
+                "feel": alt_feel,
+                "cue": alt_feel,
                 "search": "%s %s" % (info["search"], srh),
             })
         families[name] = {
             "type": prim["type"],
             "genre": md["genre"],
-            "cue": "%s：%s；%s" % (head, texture, mood_txt),
+            # feel 是这一族的主文案；cue 保留给「按原字段读」的老代码与对照输出。
+            "feel": feel,
+            "cue": cue,
             "search": "%s %s" % (prim["search"], srh),
             "alt": alts,
         }
@@ -1342,17 +1601,24 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
     cat_label = cat.get("label", "")
     mood_label = md["label"] + (("／" + md2["label"]) if md2 else "")
     sfx_prof = sfx_profile_for(category, mood_keys, channel, sfx_override)
-    core = "%s%s为底，%s；整体%s。" % (
-        ("%s类；" % cat_label) if cat_label else "",
-        labels,
-        "／".join(DIRECTIONS[d]["texture"] for d in ds) if len(ds) > 1
-        else DIRECTIONS[ds[0]]["texture"], mood_label)
+    # palette.core 是全书总谱一句话：只写音乐情绪标签词，不写编制，也不把三个风格
+    # 的标签串拼成一串——那是列表，不是「一句话」。
+    core = "%s；整体%s。" % (prim["feel"], md["mod"])
+    if md2:
+        # 第二个基调只留一句底色，不铺开——它只补转折，不换风格。
+        core = core[:-1] + "，底下还压着一层「%s」。" % md2["label"]
+    # 大风格：默认按作品类型自动映射，界面上手动改过的优先。
+    # 只认枚举里的 key，乱传的值不进卡（防旧配置里残留的中文标签）。
+    cls = (genre_class if genre_class in TS.GENRE_CLASSES
+           else TS.class_of(category))
     card = {
         "match": [book],
         "status": "草稿·由作品类型与基调生成，待样章校准",
         "source": ["用户在选择页里自己定的作品类型、基调与音乐风格（不是网上标签，"
                    "也不是任何人的历史口味）"],
         "category": [cat_label] if cat_label else [],
+        "genre_class": cls,
+        "book_tones": list(tone_keys),
         "one_line": "",
         "tone_tags": [x for x in (cat_label, md["label"], md2["label"] if md2 else "") if x],
         "style_prefs": ds,
@@ -1362,7 +1628,8 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
         "narration": "",
         "palette": {
             "core": core,
-            "instruments": instruments,
+            # 不再写 instruments：配器是给编曲的施工说明，用户既看不懂也用不上，
+            # 留着只会诱导下游再把「编制清单」拼回音乐行里。
             "avoid": [AVOID_OPTIONS[a] for a in (avoids or [])],
             "tempo_mode": md["tempo"] if not md2 else "%s（主：%s）" % (md["tempo"], md["label"]),
             "reference_direction": "以本书的类型、基调与样章评审为准；"
@@ -1370,12 +1637,15 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
         },
         "families": families,
         "sfx": sfx_prof,
+        "music_policy": merge_music_policy(music_policy),
         "_from_choice": {
             "book": book, "channel": channel, "category": category,
+            "genre_class": cls,
+            "book_tones": list(tone_keys),
             "moods": mood_keys, "mood": mood_keys[0],
             "mood_source": mood_source,
             "styles": ds,
-            "style_source": "页面选择" if sk else "按分类的默认编制（你没挑音乐风格）",
+            "style_source": "页面选择" if sk else "按分类的默认风格（你没挑音乐风格）",
             "alt_ratio": ALT_RATIO,
             "avoids": list(avoids or []), "note": note,
             "sfx_override": sfx_override or "auto",
@@ -1383,7 +1653,7 @@ def draft_from_choice(book, channel="", category="", moods=None, styles=None, av
             "rule": "要改方向就回到「音乐风格」页重选（会自动备份旧卡）；"
                     "样章评审只做微调。",
         },
-        "_todo": "出第一章样章后，按评审处置微调各族 cue；确认后把 status 改成「已确认」。",
+        "_todo": "出第一章样章后，按评审处置微调各族 feel；确认后把 status 改成「已确认」。",
     }
     if note:
         card["_from_choice"]["user_note"] = note
@@ -1412,6 +1682,9 @@ def main():
     ap.add_argument("--channel", default="",
                     help="频道：male / female / publish / kids / any")
     ap.add_argument("--avoids", default="", help="明确不要，如 organ,heroic")
+    ap.add_argument("--tones", default="",
+                    help="整体基调（可多个，逗号分隔），如 light_humor,adventure；"
+                         "见 tone_schema.BOOK_TONES")
     ap.add_argument("--note", default="")
     ap.add_argument("--book", default="", help="书名（--from-choice 未带书名时用）")
     ap.add_argument("--out", default="")
@@ -1427,15 +1700,17 @@ def main():
             cat = ch.get("category") or ""
             moods = ch.get("moods") or ([ch["mood"]] if ch.get("mood") else [])
             styles = ch.get("styles") or ch.get("directions") or None
-            avoids = ch.get("avoids") or []
+            avoid = ch.get("avoids") or []
             note = ch.get("note") or ""
+            tones = ch.get("tones") or ch.get("book_tones") or []
         else:
             book, chan, cat = a.book, a.channel, a.cat
             moods = _mood_keys(a.mood)
             styles = _style_keys(a.styles) or None
-            avoids = [x.strip() for x in a.avoids.replace("，", ",").split(",") if x.strip()]
+            avoid = [x.strip() for x in a.avoids.replace("，", ",").split(",") if x.strip()]
             note = a.note
-        card = draft_from_choice(book, chan, cat, moods, styles, avoids, note)
+            tones = [x.strip() for x in a.tones.replace("，", ",").split(",") if x.strip()]
+        card = draft_from_choice(book, chan, cat, moods, styles, avoid, note, tones=tones)
         if card is None:
             print("分类和基调都没选 —— 没有内容可起草，未生成基调卡文件。")
             print("  这里说的是命令行起草卡；页面上「跳过」是另一回事："
@@ -1450,8 +1725,8 @@ def main():
             print("按你的方向起草好了：" + a.out)
             print("  分类：" + (card["category"][0] if card["category"] else "未分类")
                   + "｜基调：" + MOODS[card["_from_choice"]["mood"]]["label"])
-            print("  编制：" + " + ".join(card["palette"]["instruments"][:4]))
-            print("  6 个场景族已填，出样章后可在评审页继续微调。")
+            print("  音乐风格：" + ("＋".join(card.get("style_labels") or []) or "按类型默认"))
+            print("  11 个场景族已填，出样章后可在评审页继续微调。")
         else:
             print(text)
         return

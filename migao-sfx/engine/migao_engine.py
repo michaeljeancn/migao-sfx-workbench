@@ -452,8 +452,19 @@ def resolve_tone(pdir):
             category=sel.get("category") or "",
             moods=sel.get("moods") or [],
             styles=sel.get("styles") or [],
+            # 整体基调（全书气质）：界面「风格基调编辑」里选的那两个。
+            # 风格留空时后端也会用它推默认风格（tone_schema.tone_styles），
+            # 所以即使 styles 为空也必须传：不然「按整体基调推」这条路径就断了。
+            tones=sel.get("tones") or [],
+            # 大风格可手改（「跟随类型」时为空串，draft_from_choice 会自动映射）。
+            # 不传就会在下次保存时被类型默认值冲掉。
+            genre_class=sel.get("genre_class") or "",
             sfx_override=sel.get("sfx_override") or "",
             grade=grade_for(pdir)[0],
+            # 音乐政策在「风格基调编辑」里可改；没改就用通用默认。
+            # 必须从选择文件传进来：这里每次都按 sel 重新起草并覆盖基调卡，
+            # 不从 sel 取就等于用户手改的每章保留段数下次保存就没了。
+            music_policy=sel.get("music_policy") or None,
         )
         if card:
             write_json(card_path, card)

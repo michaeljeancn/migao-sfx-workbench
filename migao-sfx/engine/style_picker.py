@@ -11,15 +11,16 @@
 为什么基调可选两个
 ------------------
 一本书常常同时是两个基调：「黑暗」+「热血」是末世爽文的标准味道。
-主基调定和声与节奏，第二基调只补一句「但…」的转折语（MOODS[*]["lay"]），
-所以「暗色和声」和「上行推进」拼起来不会互相打架。
+主基调给出这一章的音乐情绪标签词（MOODS[*]["mod"]），第二基调只补一个同族的
+音乐情绪标签词（MOODS[*]["lay"]）；叠标语也是标签词、不再是「但…」转折语，不打架。
 
 为什么问「要什么风格」而不是「不要什么」
 ----------------------------------------
 上来就问「明确不要什么」，用户往往答不出——他心里只有「我要像 XX 那种」。
 所以第 3 题问**要什么**（主风格 + 最多两个搭配），
 没选的类型**不禁用**，只是低频出现（tone_layer.ALT_RATIO ≈ 18%），
-音乐行上会标〔换口味：爵士 / 布鲁斯〕，方便评审时认出它不是主风格。
+由引擎在段级抽签完成；成品音乐推荐行只写音乐情绪标签词（如惶恐、阴冷、恐怖、惊悚），直接反映音乐本身表达的情绪、简短可检索、能据此对上音乐/选曲，
+不写文学性描写、比喻、叙事、身体反应或抽象意境句，也不写配器／编曲选择、音乐风格名、音色／和声／旋律线（用户 2026-11-15 新口径）。
 
 可反复修改
 ----------
@@ -68,7 +69,10 @@ def prefill(card):
         chs = (tone_layer.CATEGORIES.get(cur["category"], {}).get("channel") or "any").split(",")
         cur["channel"] = chs[0] or "any"
     cur["moods"] = [m for m in cur["moods"] if m in tone_layer.MOODS][:2]
-    cur["styles"] = [d for d in cur["styles"] if d in tone_layer.DIRECTIONS][:3]
+    # 老卡/老选择文件里存的是旧 10 项 key（acoustic/kids/electronic）或中文标签，
+    # 先归一再看是否在 14 项里——不归一会把用户的风格选择整批滤掉，页面回填成「没选」。
+    cur["styles"] = [k for k in (tone_layer.dir_key(d) for d in cur["styles"])
+                     if k in tone_layer.DIRECTIONS][:3]
     return cur
 
 
@@ -78,10 +82,14 @@ def prefill(card):
 def build_page(book, cur=None, card_exists=False):
     cur = cur or prefill(None)
     data = {
+        # 分类默认方向里还写着旧的 electronic/acoustic/kids：过一遍 dir_key 再取
+        # 标签，否则整页在这里 KeyError（页面打不开，用户什么也选不了）。
         "cats": {k: {"label": c["label"], "hint": c["hint"],
                      "ch": c.get("channel", "both"), "mood": c.get("mood", ""),
-                     "styles": "＋".join(tone_layer.DIRECTIONS[d]["label"]
-                                        for d in c.get("directions", []))}
+                     "styles": "＋".join(
+                         tone_layer.DIRECTIONS[x]["label"]
+                         for x in (tone_layer.dir_key(d) for d in c.get("directions", []))
+                         if x in tone_layer.DIRECTIONS)}
                  for k, c in tone_layer.CATEGORIES.items()},
         "moods": {k: {"label": m["label"], "hint": m["hint"]}
                   for k, m in tone_layer.MOODS.items()},
@@ -192,8 +200,8 @@ __NOTE__
     <select id="st3" title="再搭一点（可不选）"></select>
   </div>
   <p class="hint">第一格是<b>主风格</b>（大多数音乐按它编），后两格是搭配。没选的类型
-    <b>不会被禁掉</b>，只是偶尔出现（大约五条里一条），音乐行会标〔换口味：…〕；
-    真有一类完全不能要，写在下面备注里。</p>
+    <b>不会被禁掉</b>，只是偶尔出现（大约五条里一条，由引擎抽签决定，不写进音乐行）；
+    音乐行只写<b>音乐情绪标签词</b>（如惶恐、阴冷、恐怖、惊悚），直接反映音乐本身的情绪、简短可检索、能据此对上音乐/选曲；不写文学性描写、比喻、叙事、身体反应或抽象意境句，也不写配器/编曲、音乐风格名、音色/和声/旋律线。真有一类完全不能要，写在下面备注里。</p>
 
   <div class="row">
     <div class="lb">制作精度<small>给多少，不影响「什么味」</small></div>

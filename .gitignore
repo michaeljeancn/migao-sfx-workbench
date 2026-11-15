@@ -32,6 +32,8 @@ __pycache__/
 # 书稿原文的其它形态
 /migao-sfx/engine/*.txt
 /migao-sfx/engine/*.docx
+# 基调/精度样章：tone_samples.py 的产出目录，含整章正文，一律不入库。
+/migao-sfx/engine/基调样章/
 /migao-sfx/engine/建议文档_*.md
 /migao-sfx/engine/train.jsonl
 /migao-sfx/engine/review.jsonl
@@ -98,6 +100,10 @@ _t_verify_fb.json
 !/migao-sfx/engine/_t_verify/src_fix_probe.py
 !/migao-sfx/engine/_t_verify/note_probe.py
 !/migao-sfx/engine/_t_verify/color_probe.py
+# 本轮（11-15）新增的回归探针：音乐标签词硬闸 / 停止点误报自检 / 判断缓存 mood 同源
+!/migao-sfx/engine/_t_verify/verify_v3.py
+!/migao-sfx/engine/_t_verify/verify_stop.py
+!/migao-sfx/engine/_t_verify/verify_cache_mood.py
 
 # ---------------------------------------------------------------- 显式放行的例外
 # ch1_reference_profile.json 入库的是**通用空档**（rules 为空），
