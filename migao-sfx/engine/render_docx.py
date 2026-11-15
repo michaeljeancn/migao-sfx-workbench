@@ -364,7 +364,9 @@ def chapter_mood_family(pdir, chapter_no, cap=12):
     if not pdir or not chapter_no:
         return ""
     try:
-        key = judge.get_mood(pdir, chapter_no)
+        # get_mood 可能返回「主+次」复合串：氛围层只跟主基调走，
+        # 次基调是判断层的取舍暗流，不该让场景长音效跟着换味。
+        key = judge.get_mood(pdir, chapter_no).split("+")[0]
         if not TS.mood_key(key):
             # 没有这一章的基调（多数项目还没跑到判基调这一步）就返回空串。
             # 不能让 mood_info("") 退成「日常」——那会给全书每一场挂上
