@@ -139,7 +139,7 @@ def main():
     diff_checks = []
     for w in SAMPLE_WORDS:
         cues = [r[3] for r in T.compare(tone, [w], COMPARE_BOOKS)]
-        diff_checks.append((f"「{w}」三书编配互不相同", len(set(cues)) == 3))
+        diff_checks.append((f"「{w}」三书音乐情绪标签词互不相同", len(set(cues)) == 3))
 
     # 2) 两个样章：精配 + 基调，跑与 v4 相同的硬校验
     results = []
@@ -166,7 +166,7 @@ def main():
                  for k, t in before.get(ln, []) + after.get(ln, []) if k == "music"]
         starts = [t for t in music if t.startswith("（音乐起）")]
         tone_effective = bool(starts) and all("｜找素材：" in t for t in starts)
-        checks.append(("基调确实生效（音乐行为书级编配）", tone_effective,
+        checks.append(("基调确实生效（音乐行为书级音乐情绪标签词）", tone_effective,
                        f"{len(starts)} 条音乐起"))
         ok = all(c[1] for c in checks)
         all_ok &= ok
@@ -252,7 +252,7 @@ def main():
         "默认 off，启用前与 v4 **逐字节一致**。",
         "",
         "**场景族**：仪式与神圣 / 恐惧 / 压迫与紧张 / 诡谲 / 悲怆 / 荒凉 / 松弛与日常 / 轻快与诙谐 / 空旷与空灵 / 迷茫与恍惚 / 进行与冲突。"
-        "每族给出具体编配与织体（cue）、书级 type/genre、找素材检索词；"
+        "每族给出直接的音乐情绪标签词（cue，如惶恐、阴冷、恐怖、惊悚；直接反映音乐本身表达的情绪、简短可检索、能据此对上音乐/选曲；不写文学性描写、比喻、叙事、身体反应或抽象意境句，也不写配器/编曲、音乐风格名、音色/和声/旋律线）、书级 type/genre、找素材检索词；"
         "全书另有禁用项。段首正文再追加一条**声学空间修正**（石质长混响 / 室外低频收薄 / "
         "水声加厚等），只改空间不改风格，避免「一本书只有 6 种文案」。",
         "",

@@ -51,8 +51,10 @@ from xml.sax.saxutils import escape
 
 import judge
 import precision
+import scene_bed
 import sfx_events
 import tone_layer
+import tone_schema as TS
 from parse_script_docx import load_script
 
 ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -351,14 +353,43 @@ def same_book(md_path, script_path, material=None):
 # ---------------------------------------------------------------------------
 # 2. 编排：位置协议 + 转场解耦（输出「按绝对行号的插入计划」）
 # ---------------------------------------------------------------------------
+def chapter_mood_family(pdir, chapter_no, cap=12):
+    """章基调 → 一句 feel 片段，给场景长音效的氛围层用。
+
+    为什么截到 cap 字：场景音效行只需要交代「这一场要给人什么感受」，整段 feel
+    （二十几字）会把音效行撑得比正文还长，后期反而抓不到重点。
+    拿不到基调（没判过、项目里没这个文件）返回空串——场景与环境声不依赖基调
+    也能成立，缺它只是少一句语气。
+    """
+    if not pdir or not chapter_no:
+        return ""
+    try:
+        key = judge.get_mood(pdir, chapter_no)
+        if not TS.mood_key(key):
+            # 没有这一章的基调（多数项目还没跑到判基调这一步）就返回空串。
+            # 不能让 mood_info("") 退成「日常」——那会给全书每一场挂上
+            # 「平稳、不打扰」的语气，而这本书可能整章都是压着的。
+            return ""
+        feel = TS.mood_info(key).get("feel") or ""
+    except Exception:
+        return ""
+    return feel[:cap]
+
+
 def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
-               sfx_profile=None):
+               sfx_profile=None, mood_family="", sfx_stops=None, judge_verdict=None,
+               emotion_state=None):
     """返回 (before, after, stats)。
 
     before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
     行号是改稿/原 txt 的绝对行号，可直接定位 document.xml 里的顶层 w:p。
     tone = tone_layer.make_ctx() 的 (tone_dict, card)；None 时音乐行走 v3 原逻辑。
     sfx_profile = 音效画像；None 时只跑通用规则（与 v3 逐字节一致）。
+    mood_family = 该章基调的感觉片段（见 chapter_mood_family），给场景长音效的氛围层。
+    sfx_stops = {行号: 停止理由}，由 precision.sfx_stops 算好传进来；None 时不算。
+    judge_verdict = 判断层裁定（只读）；music[start].stop=="keep" 时不写（音乐止）。
+    emotion_state = 整本书共用的 dict（{"credit": 0.0, "used": 0}），实现情绪长音效
+                    约 1/100 的跨章配额；与 precision.fam_seen 同一套路。None 时单章独立。
     """
     paras = chapter["paragraphs"]
     scenes = sfx_events.detect_scenes(paras, cfg)
@@ -368,6 +399,17 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
     start = chapter["line"]
     end = paras[-1]["line"] if paras else start
     scene_by_line = {s["line"]: s for s in scenes}
+    # 场景长音效：场所底噪 + 地理/时间/噪音维度，由 scene_bed 统一搭。
+    # 取正文走 scene_bed.bed_line()；氛围/情绪长音效另走专门的行，别混进同一行。
+    try:
+        st = emotion_state if isinstance(emotion_state, dict) else {}
+        beds = scene_bed.beds(chapter, scenes, mood_family=mood_family,
+                              emotion_state=st)
+    except Exception:
+        # 场景声是「更好」不是「必须」，任何异常都静默降级，绝不中断出稿。
+        beds = {}
+    if sfx_stops is None:
+        sfx_stops = precision.sfx_stops(chapter, scenes)
 
     music_start, music_end = {}, {}
     mi = 0
@@ -395,24 +437,65 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
         if b["ref"]:
             line += "（参考：" + b["ref"] + "）"
         music_start.setdefault(b["start"], []).append(line)
-        music_end.setdefault(b["end"], []).append("（音乐止）")
+        # 音乐止与正式路径 precision.build_graded_plan 同一口径：
+        # 判断层判「续」(stop=keep) 时这里不该停，整行都不写；判「停」或没问过照写。
+        # 只写「（音乐止）」三个字：判断层产的是 stop=停/续，没有 stop_reason 字段；
+        # 成品也不该出现自述来源/判据的说明。
+        # 键兼容 int/str：裁定从 JSON 读回来时是字符串，行号在这里是整数。
+        _mv = (judge_verdict.get("music") or {}) if judge_verdict else {}
+        _v = _mv.get(b["start"]) or _mv.get(str(b["start"])) or {}
+        if _v.get("stop") != "keep":
+            music_end.setdefault(b["end"], []).append("（音乐止）")
         mi += 1
 
     before, after = {}, {}
     for p in paras:
         ln = p["line"]
         pre = []
+        silence_reason = ""   # 全静默执行说明（非空=本行要写停止指令）
 
-        # (a) 场景开头：转场 → 环境音效（最先响起）→ 音乐起 → 正文
+        # (a) 场景开头：转场 → 环境音效（最先响起）→ 情绪长音效/全静默 → 音乐起 → 正文
         sc = scene_by_line.get(ln)
         if sc:
             if sc["transition"]:
                 pre.append(("transition", "（转场）"))
-            merged = list(sc["sounds"])
+            # 场景长音效用 scene_bed 搭出来的那一组（场所底噪 + 地理/时间/噪音），
+            # 不再直接用 sfx_events 给的两条笼统底噪：用户 2026-11-15 的原话是
+            # 「每到一个场景都必须先要『搭建场景』」，两句底噪等于没搭。
+            bed = beds.get(ln) or {}
+            merged = list(bed.get("env") or sc["sounds"])
             for s in events.get(ln, {}).get("sounds", []):
                 if s not in merged:
                     merged.append(s)
-            pre.append(("sfx", "（音效）：" + "，".join(merged[:max_items]) + "。"))
+            # 正文统一走 scene_bed.bed_line()（含 mood、含结尾句号），
+            # 降级路径不再丢 mood；bed_line 只排 env/mood，把吞并的瞬时音塞进 env。
+            v = dict(bed)
+            v["env"] = merged
+            try:
+                body = scene_bed.bed_line(v, max_items)
+            except Exception:
+                # A 组 bed_line 暂时不可用：退回 env + mood 手工拼，绝不中断出稿。
+                body = "，".join(merged[:max_items]) + (
+                    ("；" + str(bed.get("mood") or "").lstrip("；"))
+                    if bed.get("mood") else "") + "。"
+            # bed_line 已含结尾句号，别再补第二个；时间转场单独带出。
+            _shift = precision._time_shift(bed.get("note"))
+            if _shift:
+                _core = body[:-1] if body.endswith("。") else body
+                body = _core + "（" + _shift + "）。"
+            pre.append(("sfx", "（音效）：" + body))
+            # 情绪长音效 / 全静默：持续性的主观声，不写成普通点状（音效）行。
+            # emotion 非空时 emotion_long 恒 True（旧结构无该键则默认放行）。
+            _silence = (bed.get("silence") or "").rstrip("。")
+            _emo = bed.get("emotion") or ""
+            _end = bed.get("emotion_end") or ""
+            if _silence:
+                pre.append(("sfx", "（全静默）：" + _silence + "。"))
+                silence_reason = _silence
+            elif _emo and bed.get("emotion_long", True):
+                pre.append(("sfx",
+                            "（情绪长音效）：" + _emo +
+                            ("；" + _end if _end else "") + "。"))
         elif ln in events:
             # (b) 单点音效：放在发出声音那一行的**上方**
             pre.append(("sfx", "（音效）：" +
@@ -423,9 +506,20 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
             pre.append(("music", m))
         if pre:
             before[ln] = pre
-        # (d) 音乐止独立成行，绝不带转场
-        if music_end.get(ln):
-            after[ln] = [("music", m) for m in music_end[ln]]
+        # (d) 音乐止独立成行，绝不带转场；同一行还有场景长音效的停止时，
+        #     音效止排在音乐止之前（先收环境，再收音乐，听感才顺）。
+        _aft = [("music", m) for m in music_end.get(ln, [])]
+        if silence_reason:
+            # 全静默 = 真停止指令：after 里真的插入（音效止）（音乐止），
+            # 音效止排最前；没有配乐段在此收尾也要补一条音乐止。
+            if not any(t == "（音乐止）" for _, t in _aft):
+                _aft.append(("music", "（音乐止）"))
+            _aft.insert(0, ("sfx", "（音效止）：" +
+                            precision._silence_brief(silence_reason)))
+        elif sfx_stops.get(ln):
+            _aft.insert(0, ("sfx", "（音效止）：" + sfx_stops[ln]))
+        if _aft:
+            after[ln] = _aft
 
     # 用户评审时“新增”的音效/音乐：按行号插入 before（单点类）
     if additions:
@@ -443,7 +537,7 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
         "bgm_segments": sum(len(v) for v in music_start.values()),
         "sfx_lines": sum(1 for v in before.values() for k, _ in v if k == "sfx"),
         "music_lines": sum(1 for v in before.values() for k, _ in v if k == "music")
-                       + sum(len(v) for v in after.values()),
+                       + sum(1 for v in after.values() for k, _ in v if k == "music"),
         "source_lines": sum(1 for p in paras if p["text"].strip()),
     }
     return before, after, stats
@@ -827,7 +921,13 @@ def _pref_split(t):
     return "", t
 
 
-_WHOLE_LINE_PREF = ("（音乐起）", "（配乐）", "（音乐止）", "（转场）")
+# 整行判定的前缀：这些行是一条完整指令（不是声音清单），摘词/改描述必须整条来。
+# 「（音效止）」是场景长音效的收点；「（情绪音效）」「（情绪长音效）」「（全静默）」
+# 这三类也都是完整指令：前者是用户旧项目补丁里已有的前缀（必须保留，删了历史补丁
+# 会被按逗号拆坏），后两者是情绪长音效与全静默的执行说明——不登记的话，回写补丁
+# 时会被当成「（音效）」的声音清单去拆逗号，把理由句拆成半截。
+_WHOLE_LINE_PREF = ("（音乐起）", "（配乐）", "（音乐止）", "（音效止）",
+                    "（情绪音效）", "（情绪长音效）", "（全静默）", "（转场）")
 
 
 def _drop_terms(t, terms):
@@ -891,8 +991,9 @@ def apply_patches(before, after, adds=None, excl=None, positions=None,
     # 2) 改描述：备注文字直接当新描述，保留「（音效）：」这类前缀
     #    两种落地方式，取决于这一行装了几个声：
     #    a) 单条音效行 → 整行替换（前缀保留）。
-    #    b) 组合行／场景搭建行 → **只替换点名的那个声**，否则会把同行
-    #       另外 5 个声一起吞掉（组合行是「一次连续动作的叠加清单」）。
+    #    b) 组合行／场景搭建行 → 与普通条目一致，**整句替换**（前缀保留）。
+    #       组合行虽是「一次连续动作的叠加清单」，也不再只换点名的那个声；
+    #       用户 11-13 拍板把这条与普通条目统一，见下方 _pref_split。
     #    scope=line 的那一行若已被并入组合行（正文变成 L106–L109 一条），
     #    按行号找不到独立条目 —— 解析组合行尾部的区间把它找回来，
     #    否则用户的处置会静默失效（2026-11-11 实测：脚步声略慢 少了一处）。
@@ -1199,6 +1300,10 @@ def main():
     # 同族配乐计数跨章累计：每章从零开始会让每章第一段同族音乐都拿到同一条描述，
     # 全书上千条配乐就会大面积重样（11-14 实测：同一句出现 84 次）。
     fam_seen = {}
+    # 情绪长音效约 1/100 的配额跨章累计：整本书只建这一个 dict，逐章把同一个对象
+    # 传进两条出稿链路（build_graded_plan / build_plan）→ scene_bed.beds。
+    # 与 fam_seen 同一套路；两条链路共用它，避免各自从零算导致每章都冒出心跳。
+    emotion_state = {"credit": 0.0, "used": 0}
     # 判断层缓存：模型（在「判断」步骤里）对候选点做的取舍。
     # 出稿只读不调模型，所以仍是秒级；没有缓存就按规则结果出。
     _pdir = os.path.dirname(os.path.abspath(a.md)) if a.md else ""
@@ -1206,22 +1311,37 @@ def main():
     _patches = judge.patches_from_dir(_patch_dir)
     _jhit = 0
     for ch in targets:
+        # 章号按全书取（不是循环序号）：--chapter N 时 targets 只有一章，
+        # 循环序号永远是 1，会把第 5 章读成第 1 章。判断缓存的 mood 也按它取。
+        try:
+            _no = data["chapters"].index(ch) + 1
+        except ValueError:
+            _no = 0
         # tone 传 None：让 judge 自己读项目基调卡，与生成缓存时的口径完全一致。
         # 传 tone_ctx 会让指纹对不上（它是 (tone_dict, card)，而缓存用 (名字, card)），
         # 结果就是缓存永远查不到、判断层等于没接（实测第二章音乐没被删）。
+        # mood 必须与写侧一致：写缓存时 judge_chapter 带本章基调进指纹，
+        # 出稿不带就永远 miss（判断层裁定静默失效）。只读失败静默降级。
+        try:
+            _mood = judge.get_mood(_pdir, _no) if _pdir else ""
+        except Exception:
+            _mood = ""
         _jv = judge.cached_verdict(_pdir, ch, None, _patches,
-                                   gkey or "") if _pdir else None
+                                   gkey or "", mood=_mood) if _pdir else None
         if _jv:
             _jhit += 1
+        # 逐章基调 → 场景长音效的氛围句。
+        _mf = chapter_mood_family(_pdir, _no)
         if gkey:
             b, f, st = precision.build_graded_plan(
                 ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
                 tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
-                judge_verdict=_jv)
+                judge_verdict=_jv, mood_family=_mf, emotion_state=emotion_state)
         else:
             b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
-                                  sfx_profile=sfx_profile)
+                                  sfx_profile=sfx_profile, mood_family=_mf,
+                                  judge_verdict=_jv, emotion_state=emotion_state)
         before.update(b)
         after.update(f)
         if gkey:

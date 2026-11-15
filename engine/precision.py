@@ -32,6 +32,7 @@ import re
 
 import judge
 import local_analyze
+import scene_bed
 import sfx_events
 import sound_source
 import tone_layer
@@ -663,8 +664,114 @@ def choose_music(chapter, inv, g):
 # ---------------------------------------------------------------------------
 # 8. 编排成插入计划（与 render_docx.build_plan 同构）
 # ---------------------------------------------------------------------------
+def _mood_family(tone, override=""):
+    """基调卡的主基调 → 一句感觉词（场景氛围层用）。
+
+    氛围音效是「这一场要给人什么感受」，和章节基调同源。卡里的主基调是
+    全书默认值，逐章细化由判断层写进 `章节基调.json`：出稿层算好了就从
+    override 传进来，这里只是拿不到时的兜底。
+    """
+    try:
+        import tone_schema as TS
+        card = tone[1] if isinstance(tone, (list, tuple)) and len(tone) > 1 else tone
+        # 卡里没有 `moods`：基调存的是 `tone_tags`（["黑暗"] 这种中文标签）。
+        # 只认 moods 会让氛围层永远不出现，且不报错——典型的静默失效。
+        ms = ((card or {}).get("moods") or (card or {}).get("tone_tags")
+              or (card or {}).get("mood") or "")
+        if isinstance(ms, str):
+            ms = [x.strip() for x in ms.replace("，", ",").split(",") if x.strip()]
+        if ms:
+            # tone_tags 里混着作品类型（实测 `["奇幻","黑暗","热血"]`），
+            # 取第一个能归一成基调的，别把「奇幻」当成基调（会静默落到 daily）。
+            for x in ms:
+                if not TS.mood_key(x):
+                    continue
+                feel = TS.mood_info(x).get("feel") or ""
+                # 按标点截，不要硬截字数：「平稳、不打扰，像背景里的一」这种半句
+                # 塞进成品里读着像断线（实测截到「的一」）。
+                return (re.split(r"[，,；;。]", feel)[0] or feel)[:12]
+    except Exception:
+        pass
+    return ""
+
+
+def _beds_for(chapter, scenes, tone, max_items=6, mood_family="", emotion_state=None):
+    """场景长音效（scene_bed 组合）。失败返回空表，调用方退回旧的四条固定声。
+
+    为什么容错到这种程度：场景声是「更好」，不是「必须」。一个可选模块的异常
+    不该让整本书出不了稿。
+
+    mood_family 逐章传进来（出稿层按 `章节基调.json` 算好）；拿不到才回落到
+    卡里的主基调——那一层是全书默认值，用它顶所有的章会把每章写成同一个感觉。
+
+    emotion_state 是整本书共用的 dict（{"credit": 0.0, "used": 0}），把
+    「情绪长音效约 1/100」的配额做成跨章累计。与 fam_seen 同一套路：由调用方
+    在整本书循环外建一次，逐章把同一个对象传进来。None 时单章独立、不共享。
+    """
+    st = emotion_state if isinstance(emotion_state, dict) else {}
+    try:
+        return scene_bed.beds(chapter, scenes,
+                              mood_family=mood_family or _mood_family(tone),
+                              max_env=min(4, max(3, max_items)),
+                              emotion_state=st)
+    except Exception:
+        # 场景声是「更好」不是「必须」，任何异常都静默降级，绝不中断出稿。
+        return {}
+
+
+def _time_shift(note):
+    """note 里只挑「时间转场：停 X、加 Y」给后期。
+
+    beds() 把时段变化追加在 note 里（契约不许加新字段）；note 还可能带场景边界
+    理由 why，那是内部判据，不该摊给后期。两处渲染链路共用这一个提取口径。
+    """
+    m = re.search(r"时间转场：[^；]+", note or "")
+    return m.group(0) if m else ""
+
+
+def _silence_brief(s):
+    """全静默执行说明 → （音效止）用的短理由：去掉「全静默：」前缀、取首句。"""
+    s = re.sub(r"^全静默[:：]\s*", "", (s or "").strip())
+    return (re.split(r"[，,；;。]", s)[0].strip() or "全静默")[:16]
+
+
+def sfx_stops(chapter, scenes, per_scene=1):
+    """逐行找「场景长音效该在这里停」的位置 → {行号: 理由}。
+
+    场景长音效正常到场景切换自然结束，所以只找少数例外（判据在 scene_bed）：
+    主体听不到（昏迷/死亡/捂耳/离开）、强烈情绪起伏把持续声抽掉一下。
+
+    每场最多 per_scene 条：这两类判据在网文里出现得很密（「愣住」「恐惧」
+    「昏了过去」），不设上限的话几百字就挂一条（音效止），成品会被这些行淹没；
+    停一次就够说明「这一场在这里断了」。
+
+    只在进过场景的行里判：章首第一段之前还没有长音效可停。
+    """
+    if not chapter:
+        return {}
+    starts = sorted(s["line"] for s in (scenes or []) if s.get("build_ok", True))
+    if not starts:
+        return {}
+    out, used, cur = {}, {}, None
+    for p in chapter.get("paragraphs") or []:
+        ln = p.get("line")
+        if ln is None:
+            continue
+        while starts and ln >= starts[0]:
+            cur = starts.pop(0)          # 进入下一个场景：可停点重新计数
+        if cur is None or used.get(cur, 0) >= per_scene:
+            continue
+        why = scene_bed.stop_reason(p.get("text") or "")
+        if not why:
+            continue
+        out[ln] = why
+        used[cur] = used.get(cur, 0) + 1
+    return out
+
+
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
-                      sfx_profile=None, fam_seen=None, judge_verdict=None):
+                      sfx_profile=None, fam_seen=None, judge_verdict=None,
+                      mood_family="", emotion_state=None):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
@@ -716,9 +823,14 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
 
     music, coverage = choose_music(chapter, inv, g)
     if judge_verdict:
-        _no_ev, _no_sc, music, j2 = judge.apply_verdict({}, [], music, judge_verdict)
+        # 护栏参数跟基调卡走：`music_policy.max_cut_ratio / min_keep`。
+        # 不传也能跑（judge 默认 0.6 / 1），传了才能按书调。
+        _mp = (judge._card_of(tone) or {}).get("music_policy")
+        _no_ev, _no_sc, music, j2 = judge.apply_verdict({}, [], music, judge_verdict,
+                                                       policy=_mp)
         jst["music_dropped"] = j2.get("music_dropped", 0)
         jst["music_retuned"] = j2.get("music_retuned", 0)
+        jst["music_guarded"] = j2.get("music_guarded", 0)
         coverage = _covered(music) / span if music else 0.0
 
     # 音乐起若落在场景开头之后 1–2 行，对齐到场景行：保证
@@ -743,17 +855,54 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
             add(s["line"], "transition", "（转场）")
 
     # (b) 场景搭建：环境 + 氛围，一组 ≥3 个具体声，并吞掉同行的瞬时音
+    # 声音组合改由 scene_bed 算：用户 2026-11-15 要求「每到一个场景都必须先要
+    # 搭建场景」——室内外、水体（河/湖/海不同）、地形（山谷/林地/草原/农场不同）、
+    # 时段、季节、人造噪音源都要算进去。只在 scene_map.PLACES 取四个固定声做不到：
+    # 那里「水边」把河海湖塞成一组、「森林」把山谷草原雪原沙漠塞成一组。
+    bed_map = _beds_for(chapter, scenes, tone, max_items,
+                        mood_family=mood_family, emotion_state=emotion_state)
+    # 场景长音效的停止点（少数例外：主体听不到、强烈情绪抽掉持续声）
+    stops = sfx_stops(chapter, scenes)
+    silence_stops = {}   # 全静默行 → 短理由，after 里要真写（音效止）（音乐止）
     for s in builds:
         ln = s["line"]
         if s["transition"]:
             add(ln, "transition", "（转场）")
-        sounds = list(s["sounds"])
+        bed = bed_map.get(ln) or {}
+        sounds = list(bed.get("env") or s["sounds"])
         for x in events.get(ln, {}).get("sounds", []):
             if x not in sounds:
                 sounds.append(x)
+        # 正文统一走 scene_bed.bed_line()（含 mood、含结尾句号），两条链路不再漂移。
+        # bed_line 只排 env/mood，把同行吞并的瞬时音一起塞进 env 再交给它。
+        v = dict(bed)
+        v["env"] = sounds
+        try:
+            body = scene_bed.bed_line(v, max_items)
+        except Exception:
+            # A 组 bed_line 暂时不可用：退回 env + mood 手工拼，绝不中断出稿。
+            body = "，".join(sounds[:max_items]) + (
+                ("；" + str(bed.get("mood") or "").lstrip("；"))
+                if bed.get("mood") else "") + "。"
+        # bed_line 已含结尾句号，把统计备注接在句号之前，别再补第二个句号。
+        core = body[:-1] if body.endswith("。") else body
+        _shift = _time_shift(bed.get("note"))
+        if _shift:
+            core += "（" + _shift + "）"
         add(ln, "sfx_scene",
-            "（音效·场景搭建）：" + "，".join(sounds[:max_items]) +
-            f"（{s['id']}，{len(sounds[:max_items])} 个叠加音效）。")
+            "（音效·场景搭建）：" + core +
+            "（%s，%d 个叠加音效）。" % (s["id"], len(sounds[:max_items])))
+        # 情绪长音效 / 全静默：都是持续性的主观声，不写成普通点状（音效）行。
+        # emotion 非空时 emotion_long 恒 True（旧结构无该键则默认放行）。
+        _silence = (bed.get("silence") or "").rstrip("。")
+        _emo = bed.get("emotion") or ""
+        _end = bed.get("emotion_end") or ""
+        if _silence:
+            add(ln, "sfx", "（全静默）：" + _silence + "。")
+            silence_stops[ln] = _silence_brief(_silence)
+        elif _emo and bed.get("emotion_long", True):
+            add(ln, "sfx",
+                "（情绪长音效）：" + _emo + ("；" + _end if _end else "") + "。")
 
     # (c) 音效组合：复杂动作 / 连续动作整合，用叠加音效数量标复杂度
     for c in combos:
@@ -799,7 +948,27 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         if m.get("source") == "rule":
             line += "〔规则层配乐〕"
         add(m["start"], "music", line)
-        after.setdefault(m["end"], []).append(("music", "（音乐止）"))
+        # 停止判定：模型判「续」＝这里不该停（强烈情绪跨场景延续、同一大场景的
+        # 子场景、虚实转换），不写音乐止；判「停」或没问过，照原样停。
+        # 用户 2026-11-15：「音乐的停止不是 100% 在转场的」。
+        # 成品里只写「（音乐止）」三个字：判断层给的是 stop=停/续，没有
+        # stop_reason 这个字段；也不该把判据/来源的说明摊给后期看。
+        if m.get("stop") != "keep":
+            after.setdefault(m["end"], []).append(("music", "（音乐止）"))
+
+    # 场景长音效的停止：插在该行 after 的最前，排在（音乐止）之前——
+    # 先收环境、再收音乐，听感才顺；同一行两者都有时顺序反了会很怪。
+    for ln, why in stops.items():
+        if ln in silence_stops:      # 全静默那一行只留一条停止指令，别叠两条音效止
+            continue
+        after.setdefault(ln, []).insert(0, ("sfx", "（音效止）：" + why))
+    # 全静默 = 真停止指令：同一行 after 里真的插入（音效止）与（音乐止），
+    # 音效止排最前（先收环境、再收音乐）。没有配乐段在此收尾也要补一条音乐止。
+    for ln, why in silence_stops.items():
+        aft = after.setdefault(ln, [])
+        if not any(t == "（音乐止）" for _, t in aft):
+            aft.append(("music", "（音乐止）"))
+        aft.insert(0, ("sfx", "（音效止）：" + why))
 
     # 同一行内的顺序：转场 → 场景搭建 → 组合／单点 → 音乐起
     order = {"transition": 0, "sfx_scene": 1, "sfx_combo": 2, "sfx": 2, "music": 3}
@@ -814,7 +983,7 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         "music_tracks": len(music),
         "music_coverage": round(coverage, 4),
         "music_lines": sum(1 for v in before.values() for k, _ in v if k == "music")
-                       + sum(len(v) for v in after.values()),
+                       + sum(1 for v in after.values() for k, _ in v if k == "music"),
         "transitions": sum(1 for s in scenes if s["transition"]),
         "source_lines": sum(1 for p in chapter["paragraphs"] if p["text"].strip()),
         "event_candidates": len(events),

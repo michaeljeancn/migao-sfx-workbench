@@ -9,6 +9,8 @@
     python serve.py --list                # 看有哪些模型
     python serve.py 0.5b                  # Qwen2.5-0.5B
     python serve.py 0.6b                  # Qwen3-0.6B
+    python serve.py 1.7b                  # Qwen3-1.7B（约 1.0GB，速度约 4B 的 2-3 倍）
+    python serve.py 4b                    # Qwen3-4B-Instruct-2507（约 2.3GB，判断层推荐）
     python serve.py 0.6b --port 8081 -c 8192
     python serve.py --model 自定义.gguf
 
@@ -38,6 +40,15 @@ MODEL_DIRS = [
 MODELS = {
     "0.5b": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
     "0.6b": "Qwen3-0.6B-Q4_K_M.gguf",
+    # 判断层（规则选出的候选点做取舍）用这两个，0.6B 撑不住。
+    # 1.7b 是 Qwen3 初版（thinking），4b 是 2507 非思考版（输出更稳、无需 /no_think）。
+    "1.7b": "Qwen3-1.7B-Q4_K_M.gguf",
+    "4b": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    # Qwen3.5 是 Gated DeltaNet 混合架构（线性注意力），llama.cpp 需要 build 支持
+    # qwen35 架构名，缺了会直接报 unsupported architecture。
+    # 它默认 thinking，靠 /no_think 软开关关掉，判断层已经在发这个指令。
+    "3.5b": "Qwen3.5-4B-Q4_K_M.gguf",
+    "3.5-9b": "Qwen3.5-9B-Q4_K_M.gguf",
 }
 
 
@@ -95,14 +106,25 @@ def main():
 
     cmd = [exe, "-m", model_path, "--host", args.host, "--port", str(args.port),
            "-ngl", str(args.ngl), "-c", str(args.ctx), "-np", str(args.np)]
+
+    base = os.path.basename(model_path)
+    # Qwen3.5 是混合思考模型，默认会一直想：实测一章生成 1200 token 全撞上限，
+    # 而且思考内容被 llama.cpp 分流到 reasoning_content，正文回来是**空串**，
+    # 判断层一条裁定都解析不到。`-rea off` 在服务端直接关掉，比在提示词里
+    # 塞 /no_think 可靠（软开关只在部分模板里生效）。
+    if base.startswith("Qwen3.5"):
+        cmd += ["-rea", "off"]
+
     if args.extra.strip():
         cmd += args.extra.strip().split()
 
-    no_think = "Qwen3" in os.path.basename(model_path)
+    no_think = "Qwen3" in base and "2507" not in base
     print("权重  : %s" % model_path)
     print("运行时: %s" % exe)
     print("地址  : http://%s:%d/v1" % (args.host, args.port))
-    if no_think:
+    if base.startswith("Qwen3.5"):
+        print("提示  : Qwen3.5 默认思考，已用 -rea off 在服务端关闭")
+    elif no_think:
         print("提示  : Qwen3 默认 thinking，跑工具时请给 sfx_tool.py 加 --no-think")
     print("命令  : %s\n" % " ".join('"%s"' % x if " " in x else x for x in cmd))
     sys.exit(subprocess.run(cmd, cwd=os.path.dirname(exe)).returncode)
