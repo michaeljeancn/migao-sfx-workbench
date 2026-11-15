@@ -2,7 +2,7 @@
   "schema": "migao.assets/1",
   "_说明": [
     "仓库不存二进制：运行时与权重走这份清单，由 tools/bootstrap.py 拉取并校验。",
-    "为什么要这样：模型和 llama.cpp 加起来约 1.2GB，进 git 会把仓库撑坏；",
+    "为什么要这样：模型和 llama.cpp 加起来约 2.9GB，进 git 会把仓库撑坏；",
     "但把整条管线排除在仓库之外更糟——上一个版本就是这么丢掉「模型分析」这一环，",
     "交付包永远静默退回规则模式。清单 + 一条命令，等于把这一环钉进版本库。",
     "换版本时只改 urls / sha256 / size 三处，bootstrap 会自动重下。"
@@ -22,18 +22,18 @@
       "note": "CPU 机器也能用：ggml-cpu-*.dll 一并包含，-ngl 0 即可纯 CPU 推理。"
     },
     {
-      "id": "qwen3-0.6b-q4km",
-      "title": "Qwen3-0.6B Q4_K_M 权重",
-      "dest": "models/Qwen3-0.6B-Q4_K_M.gguf",
+      "id": "qwen3-4b-instruct-2507-q4km",
+      "title": "Qwen3-4B-Instruct-2507 Q4_K_M 权重",
+      "dest": "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
       "archive": null,
       "urls": [
-        "https://modelscope.cn/models/unsloth/Qwen3-0.6B-GGUF/resolve/master/Qwen3-0.6B-Q4_K_M.gguf",
-        "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
+        "https://modelscope.cn/models/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/master/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
       ],
-      "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
-      "size": 396705472,
-      "provides": ["Qwen3-0.6B-Q4_K_M.gguf"],
-      "note": "国内优先走 ModelScope，失败自动回退 HuggingFace。两个源同一份文件，sha256 一致。"
+      "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+      "size": 2497281120,
+      "provides": ["Qwen3-4B-Instruct-2507-Q4_K_M.gguf"],
+      "note": "唯一支持的权重（2026-11-16 定案）：0.5B/0.6B/1.7B/3.5B 已在模型对照中放弃。国内优先走 ModelScope，失败回退 HuggingFace，两源同一份文件、sha256 一致。"
     }
   ]
 }

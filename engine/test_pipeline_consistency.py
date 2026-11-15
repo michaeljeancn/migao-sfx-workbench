@@ -10,7 +10,7 @@
 只测这一段，是因为下游（精度配额 / 基调 / 渲染 / 评审页）是纯 Python 确定性代码，
 变量只有模型这一处。
 
-用法：先 `python serve.py 0.6b`，再
+用法：先 `python serve.py 4b`，再
     python test_pipeline_consistency.py --limit-lines 200 --passes 3
 """
 import argparse

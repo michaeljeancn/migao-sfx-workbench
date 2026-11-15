@@ -11,7 +11,7 @@
   4) REAPER 用户亲自标注的 6 段 Reaper 样音（主书 L1–143）——段级弱指标，测与人类口味的一致度。
 
 用法：
-  # 先起服务：python serve.py 0.5b    （另开终端）
+  # 先起服务：python serve.py 4b     （产品唯一模型；下列旧档位仅复现历史对照）
   python benchmark_models.py --tag 0.5b --out bench_05b.json
   # 换服务：python serve.py 0.6b
   python benchmark_models.py --tag 0.6b --no-think --out bench_06b.json

@@ -527,8 +527,12 @@ def tone_match_guard(card_path, src_path):
 # ---------------------------------------------------------------------------
 _LLM_PROC = None
 
-# 本地模型权重（按优先级）。0.6B 是主选；0.5B 只在只有它时才用。
-_MODEL_FILES = ("Qwen3-0.6B-Q4_K_M.gguf", "qwen2.5-0.5b-instruct-q4_k_m.gguf")
+# 本地模型权重（按优先级）。只认 Qwen3-4B-Instruct-2507（2026-11-16 定案）：
+# 0.5B / 0.6B / 1.7B / 3.5B 在模型对照里都已被放弃——0.6B 撑不起判断层的音乐取舍，
+# 1.7B 是 thinking 版（输出带思考串、易截断），3.5B 是 Gated DeltaNet 混合架构，
+# 当前 llama.cpp 运行时加载不了。整条流水线（分析 + 判断）共用这一个服务，
+# 所以只留 4B 一档；用户自己换模型仍走「设置 → 本地模型」手工指定路径。
+_MODEL_FILES = ("Qwen3-4B-Instruct-2507-Q4_K_M.gguf",)
 _SERVER_NAMES = ("llama-server.exe", "llama-server")
 
 
@@ -695,9 +699,11 @@ def _ensure_llm(st):
     log_path = os.path.join(HERE, "_llm_server.log")
     try:
         logf = open(log_path, "ab")
+        # 上下文 8192 与手动 `serve.py 4b` 对齐：4B 判一章要带基调上下文 + 候选批次，
+        # 4096 在长章（对白密集）里会截断，判断层拿不到结尾就该删的段落。
         _LLM_PROC = subprocess.Popen(
             [exe, "-m", gguf, "--host", "127.0.0.1", "--port", str(port),
-             "-ngl", "99", "-c", "4096", "-np", "1"],
+             "-ngl", "99", "-c", "8192", "-np", "1"],
             cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT)
     except Exception as e:
         st.push("启动模型服务失败（%s），改用规则模式" % e)
@@ -746,11 +752,11 @@ def _md_mode(md):
 def ensure_md(proj, src_path, pdir, st):
     """建议文档.md：缺了就生成，源稿更新过也重生成。返回路径与是否本次生成。
 
-    深度分析优先：找得到本地模型（llama-server + 0.6B 权重）就用它通读正文判场景与情绪，
+    深度分析优先：找得到本地模型（llama-server + Qwen3-4B 权重）就用它通读正文判场景与情绪，
     找不到才降级 `--mode rule`，并在日志里说清。模型跑失败会自动回退规则模式重跑。
     模型任务用 `--narrow`（每行只选一个描述词、其余查表推导）：
-    实测全书约 9 分钟，且覆盖率接近 100%；hybrid（每行输出多字段 JSON）要 70 分钟以上、
-    还有大量空值，不适合当默认。
+    实测全书约 9 分钟（0.6B 时期数据；4B 约慢 3 倍），且覆盖率接近 100%；
+    hybrid（每行输出多字段 JSON）要 70 分钟以上、还有大量空值，不适合当默认。
     端点可用环境变量 MIGAO_LLM_ENDPOINT 覆盖。
     """
     md = os.path.join(pdir, "建议文档.md")
