@@ -17,7 +17,7 @@
 
 ```
 migao-sfx/engine/     ← 代码、配置、说明、数据（入库）
-migao-sfx/models/     ← qwen2.5-0.5b / Qwen3-0.6B 权重（不入库，tools/bootstrap.py 拉取）
+migao-sfx/models/     ← Qwen3-4B-Instruct-2507 权重（不入库，tools/bootstrap.py 拉取）
 migao-sfx/runtime/    ← llama.cpp b12244 Vulkan 版 53 个 exe/dll（不入库，同上）
 migao-sfx/shell/      ← Zig 桌面外壳源码
 ```
@@ -26,6 +26,8 @@ migao-sfx/shell/      ← Zig 桌面外壳源码
 `migao_engine.py` 也会自己向上找到它们并拉起 `llama-server.exe`。
 
 1.5B / 3B 权重已删除（共释放约 3.0 GiB），当前链路不依赖它们。
+
+**2026-11-16 定案：产品只用 Qwen3-4B-Instruct-2507。** 0.5B / 0.6B / 1.7B / 3.5B 在模型对照里全部放弃（0.6B 判不住音乐取舍、1.7B 是 thinking 版、3.5B 混合架构当前运行时加载不了）；`serve.py` 里的旧别名只为复现历史对照保留，`assets.json` 只拉 4B，`migao_engine.py` 也只认 4B。
 
 ---
 
@@ -56,13 +58,13 @@ python tone_layer.py --from-choice style_choice.json --out tone_draft_书名.jso
 # ① 零算力：只用规则，任何机器都能跑
 python sfx_tool.py 某书.txt --out 建议.md
 
-# ② 推荐：Qwen3-0.6B 极窄任务 + GBNF grammar
+# ② 推荐：Qwen3-4B-Instruct-2507 极窄任务 + GBNF grammar
 #    终端 A（前台，Ctrl+C 停止即释放显存）
-python serve.py 0.6b
+python serve.py 4b
 #    终端 B
 python sfx_tool.py 某书.txt --mode server --narrow --no-think --out 建议.md
 
-# ③ 换成对照模型 0.5B（不需要 --no-think）
+# ③ 历史对照：0.5B（已放弃，仅复现对照用；不需要 --no-think）
 python serve.py 0.5b
 python sfx_tool.py 某书.txt --mode server --narrow --out 建议.md
 
@@ -99,10 +101,10 @@ python apply_feedback.py --feedback 我的处置.json --limit-chapters 0 --patch
 显式传 `--tone` 时以命令行为准，不会被选择文件覆盖。运行时会打印基调选择来源与本次生效的 `--tone`。
 基调卡的来源、人工确认与降级口径见 `穿插稿规格_v2.md` 第 15 节。
 
-`python serve.py --list` 看模型与运行时路径；`python serve.py 0.6b --port 8081 -c 8192` 可改参数。
+`python serve.py --list` 看模型与运行时路径；`python serve.py 4b --port 8081 -c 8192` 可改参数。
 服务地址默认 `http://127.0.0.1:8080/v1`，用 `--endpoint` 改。
 
-实测（短书 13184 行 / 73 片）：**0.6B 全本 80 秒、0.5B 82 秒**。
+实测（短书 13184 行 / 73 片）：**0.6B 全本 80 秒、0.5B 82 秒**（两档均已放弃，数据仅作速度对照）。
 
 ---
 

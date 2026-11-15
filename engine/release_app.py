@@ -22,7 +22,7 @@
   python release_app.py --no-build   只重生成页面并同步到壳（不动 exe）
   python release_app.py --verify     只校验现有产物，不重新构建
   python release_app.py --check-fresh 只跑内容新鲜度闸门（不构建、不打包）
-  python release_app.py --regen      重算全书建议 + 第一章评审页（约 18 分钟，需模型服务）
+  python release_app.py --regen      重算全书建议 + 第一章评审页（约 40 分钟起，需模型服务）
 """
 import ast
 import io
@@ -174,7 +174,7 @@ def expected_scripts():
 
 # SCRIPTS 里没被显式分组的模块一律归入 PAGE 组：新增模块不必再手工加两处清单。
 # PAGE 组只「提示重生成页面、不中止」，扩大它安全；MD 组会逼用户重算全书
-# （约 18 分钟），必须保持最小，只放真正参与 md 生成的两个模块。
+# （4B 全书约 40 分钟起），必须保持最小，只放真正参与 md 生成的两个模块。
 _EXTRA_PAGE = tuple(n for n in expected_scripts()
                     if n not in MD_ENGINE_FILES and n not in PAGE_ENGINE_FILES)
 PAGE_ENGINE_FILES = PAGE_ENGINE_FILES + _EXTRA_PAGE
@@ -322,11 +322,11 @@ def step_freshness(regen=False):
         md = os.path.join(PROTO, "建议文档_" + os.path.splitext(os.path.basename(docx))[0] + ".md")
         if not llm_alive():
             die("本地模型服务没起来（127.0.0.1:8080 无监听）。\n"
-                "      先另开一个终端跑： python serve.py 0.6b\n"
+                "      先另开一个终端跑： python serve.py 4b\n"
                 "      再执行本命令。\n"
                 "      禁止退回 --mode rule 重算：规则层不产出作用域/类型/风格，\n"
                 "      全书配乐段会变成 0（2026-11-12 已实测复现）。")
-        log("· 重算建议文档（0.6B 极窄任务，全书约 18–19 分钟）")
+        log("· 重算建议文档（4B 极窄任务，全书视机器约 40–60 分钟）")
         # --offline：素材站只给搜索页链接，不逐条抓条目。整本书几千条建议，
         # 一条一次 HTTP 会把重算卡在网络上（实测卡死 12 分钟、进度条不动）。
         run([sys.executable, "sfx_tool.py", docx, "--mode", "server",
@@ -335,7 +335,7 @@ def step_freshness(regen=False):
         n = bgm_count(md)
         if n <= 0:
             die("重算完成但配乐段为 0：模型层没生效，这份文档不能用。\n"
-                "      检查 serve.py 是否真的加载了 0.6B、--narrow --no-think 是否传对。")
+                "      检查 serve.py 是否真的加载了 4B、--narrow --no-think 是否传对。")
         log("· 配乐段落 %d（模型层已生效）" % n)
         log("· 重算第一章评审页")
         run([sys.executable, "review_harness.py", "--script", docx,
@@ -353,7 +353,7 @@ def step_freshness(regen=False):
     if n_bgm <= 0:
         die("建议文档的配乐段落为 0（%s）：音乐层是空的，不能发布。\n"
             "      这通常是重算时退回了 --mode rule。\n"
-            "      处理：先起 python serve.py 0.6b，再 python release_app.py --regen"
+            "      处理：先起 python serve.py 4b，再 python release_app.py --regen"
             % os.path.basename(md))
     md_mtime = os.path.getmtime(md)
     md_stamp = time.strftime("%m-%d %H:%M", time.localtime(md_mtime))
@@ -387,7 +387,7 @@ def step_freshness(regen=False):
         die("建议文档生成后，生成引擎有语义变化：%s。\n"
             "      %s 生成于 %s，对照提交 %s。\n"
             "      页面会是新的、里面的建议是旧规则算的。\n"
-            "      处理：python release_app.py --regen（重算约 18 分钟，需先起 serve.py 0.6b）\n"
+            "      处理：python release_app.py --regen（重算约 40 分钟起，需先起 serve.py 4b）\n"
             "      注：注释 / docstring / 提示文案改动不会触发这条闸门。"
             % (", ".join(md_changed), os.path.basename(md), md_stamp, snapshot[:12]))
     else:
