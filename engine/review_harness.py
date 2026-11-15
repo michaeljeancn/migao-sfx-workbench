@@ -30,7 +30,7 @@ import tone_layer
 from parse_script_docx import load_script
 
 PROV_CLASS = {
-    "0.6B 模型成品": "prov-model",
+    "模型判断": "prov-model",
     "规则层配乐（占位）": "prov-rule-music",
     "规则层（确定性）": "prov-rule",
     "基调层/规则层": "prov-tone",
@@ -40,7 +40,7 @@ PROV_CLASS = {
 # 只用中性的「怎么来的」，不用「系统暂定 / 本书风格」这类自述：
 # 风格是用户自己选的，每条都强调一遍多余；建议本来就能改，标「暂定」也没意义。
 PROV_DISPLAY = {
-    "0.6B 模型成品": "AI 生成（较可信）",
+    "模型判断": "AI 生成（较可信）",
     "规则层配乐（占位）": "规则补位",
     "规则层（确定性）": "系统规则生成",
     "基调层/规则层": "场景匹配",
@@ -56,12 +56,13 @@ def classify(kind, text):
     if kind == "music" and "（音乐止）" in text:
         # 音乐止是规则按配乐段尾算出来的（render_docx 里 music_end），不是模型写的。
         # 过去落在「音乐」桶、trigger 还是空串：用户删它时没法做同类传播，
-        # 来源还被标成「0.6B 模型成品」。单独成类，用户才能自己拿主意
+        # 来源还被标成「模型判断」。单独成类，用户才能自己拿主意
         # （音乐在哪里收，比模型推荐更该由人定）。
         return "系统规则生成", "音乐止", "（音乐止）"
     if kind == "music":
         placeholder = "〔规则层配乐〕" in text
-        prov = "规则层配乐（占位）" if placeholder else "0.6B 模型成品"
+        # 不写具体模型档位：产品只用 4B，页面再写「0.6B」会让用户以为跑错了模型。
+        prov = "规则层配乐（占位）" if placeholder else "模型判断"
         bucket = "音乐待你确认" if placeholder else "音乐"
         m = re.search(r"（音乐起）：(.*?)(?:（|〔)", text)
         trigger = m.group(1).strip() if m else ""
@@ -96,7 +97,7 @@ def classify(kind, text):
 
 
 def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=None,
-                                fam_seen=None, mood_note=""):
+                                fam_seen=None, mood_note="", mood_feel=""):
     """跑一遍管线，返回该章所有建议点的结构化记录（供评审与反馈两用）。
 
     sfx_profile 必须与出稿时一致（同一个 --sfx），否则评审页看到的音效条数
@@ -105,7 +106,7 @@ def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=Non
     """
     before, after, counts = precision.build_graded_plan(
         chapter, bgms, cfg, grade, tone=tone, sfx_profile=sfx_profile,
-        fam_seen=fam_seen, mood_note=mood_note)
+        fam_seen=fam_seen, mood_note=mood_note, mood_feel=mood_feel)
     recs = []
     uid = 0
     para_by_line = {p["line"]: p for p in chapter["paragraphs"]}
@@ -312,7 +313,7 @@ Object.keys(byLine).map(Number).sort((a,b)=>a-b).forEach(ln=>{{
   const pt=document.createElement('div');pt.className='ptext';
   pt.textContent=(byLine[ln][0].para||'（无正文，建议行）');wrap.appendChild(pt);
   byLine[ln].forEach(r=>{{
-    const pcls=r.provenance==='0.6B 模型成品'?'prov-model':
+    const pcls=r.provenance==='模型判断'?'prov-model':
       r.provenance==='规则层配乐（占位）'?'prov-rule-music':
       r.provenance==='基调层/规则层'?'prov-tone':'prov-rule';
     const kindlabel={{transition:'转场',sfx_scene:'场景氛围搭建',sfx_combo:'音效组合',
@@ -792,12 +793,16 @@ def main():
             {"line": p.get("line"), "text": p.get("text", ""),
              "runs": p.get("runs") or []}
             for p in ch.get("paragraphs", [])])
-        # 评审页的音乐行必须与成品逐字一致：次基调的「暗流」标注也照出稿口径带过来。
-        _mn = render_docx.chapter_mood_note(
-            os.path.dirname(os.path.abspath(a.md)), chno_of.get(id(ch), 0))
+        # 评审页的音乐行必须与成品逐字一致：次基调的「暗流」标注、首条按主基调
+        # 定调，都照出稿口径带过来。
+        _pdir = os.path.dirname(os.path.abspath(a.md))
+        _no = chno_of.get(id(ch), 0)
+        _mn = render_docx.chapter_mood_note(_pdir, _no)
+        _mfl = render_docx.chapter_mood_feel(_pdir, _no)
         r, c = collect_chapter_suggestions(ch, bgms, cfg, a.grade, tone,
                                           sfx_profile=sfx_profile,
-                                          fam_seen=fam_seen, mood_note=_mn)
+                                          fam_seen=fam_seen, mood_note=_mn,
+                                          mood_feel=_mfl)
         recs.extend(r)
         if counts is None:
             counts = dict(c)

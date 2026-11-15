@@ -771,7 +771,7 @@ def sfx_stops(chapter, scenes, per_scene=1):
 
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
                       sfx_profile=None, fam_seen=None, judge_verdict=None,
-                      mood_family="", emotion_state=None, mood_note=""):
+                      mood_family="", emotion_state=None, mood_note="", mood_feel=""):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
@@ -930,17 +930,17 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         if tone:
             # 预取族名时先套用正文情绪纠正，否则拿原始 role_word 算出的族
             # 和 music_line 内部实际用的族不一致，序号会错位。
-            _m2 = dict(m)
-            _hit = tone_layer.scan_emotion(_txt)
-            if _hit:
-                _m2["role_word"], _m2["role"] = _hit
+            # 与 music_line 同一口径取最终描述词，否则族序会和实际渲染错位
+            # （首条按本章基调定调后换了族，轮换序号却还按旧族算）。
+            _m2 = tone_layer.effective_seg(m, _txt, first=(i == 0),
+                                           mood_feel=mood_feel)
             _pre = tone_layer.retarget(_m2, tone[1], tone[0], text=_txt)
             _fam = (_pre or {}).get("family") or ""
             _vary = _fam_seen.get(_fam, 0)
             _fam_seen[_fam] = _vary + 1
         line = tone_layer.music_line_ctx(
             m, tone, first=(i == 0), text=_txt, vary=_vary,
-            mood_note=mood_note)
+            mood_note=mood_note, mood_feel=mood_feel)
         if line is None:                      # 未启用基调：v4 原逻辑，零回归
             desc = "·".join(x for x in (m["bgm_type"], m["bgm_genre"], m["role_word"]) if x)
             line = "（音乐起）：" + desc + "（" + m["role"] + "）"
