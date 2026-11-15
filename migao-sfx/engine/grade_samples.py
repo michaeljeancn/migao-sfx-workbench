@@ -49,7 +49,7 @@ BOOKS = [
     {"label": "主书《我就是大灾变！》第1章",
      "short": "主书",
      "script": _up("我就是大灾变！_完整改稿_对白标注.docx"),
-     "md": os.path.join(HERE, "建议文档_我就是大灾变_v3.md")},
+     "md": os.path.join(HERE, "建议文档_我就是大灾变_v4.md")},
     {"label": "画本《侵蚀游戏》第1章",
      "short": "画本",
      "script": os.path.join(HERE, "侵蚀游戏-画本【第1章-第100章】.docx"),
