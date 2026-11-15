@@ -718,7 +718,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="86e2926f804f · 2026-11-16 00:37">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="64d121135a8b · 2026-11-16 02:44">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -1020,7 +1020,7 @@ var SEED=[];
 var META={};
 var SAMPLE=null; window.__SAMPLE__=null;
 const BUCKETS=["音乐待你确认", "音乐", "音乐止", "场景氛围搭建", "音效组合", "单独音效", "转场", "演员台词被误当音效", "名词被误判发声", "风格不对", "可能漏了音效", "其他"];
-const PROVD={"0.6B 模型成品": "AI 生成（较可信）", "规则层配乐（占位）": "规则补位", "规则层（确定性）": "系统规则生成", "基调层/规则层": "场景匹配", "未知": "未知"};
+const PROVD={"模型判断": "AI 生成（较可信）", "规则层配乐（占位）": "规则补位", "规则层（确定性）": "系统规则生成", "基调层/规则层": "场景匹配", "未知": "未知"};
 // 音乐结束这类信息用户不敏感，不列入评审（只展示音乐开始 / 音效 / 转场等用户更关心的）
 var VIEW=[], byLine={};
 // 用户在某行“新增”的建议（评审页原生能力，不在 SEED 内）
@@ -1061,7 +1061,7 @@ Object.keys(byLine).map(Number).sort((a,b)=>a-b).forEach(ln=>{
   const pt=document.createElement('div');pt.className='ptext';
   pt.textContent=(byLine[ln][0].para||'（无正文，建议行）');wrap.appendChild(pt);
   byLine[ln].forEach(r=>{
-    const pcls=r.provenance==='0.6B 模型成品'?'prov-model':
+    const pcls=r.provenance==='模型判断'?'prov-model':
       r.provenance==='规则层配乐（占位）'?'prov-rule-music':
       r.provenance==='基调层/规则层'?'prov-tone':'prov-rule';
     const kindlabel={transition:'转场',sfx_scene:'场景氛围搭建',sfx_combo:'音效组合',
