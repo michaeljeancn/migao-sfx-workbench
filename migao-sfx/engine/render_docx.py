@@ -398,9 +398,29 @@ def chapter_mood_note(pdir, chapter_no):
         return ""
 
 
+def chapter_mood_feel(pdir, chapter_no):
+    """本章主基调的 feel 词（如「轻快、明快」），给首条音乐段定调用。
+
+    为什么要它：分析阶段按「片」判主导情绪，一段上百行的开场戏只要中段出现一句
+    「让人战栗」，整段就被判成恐惧——音乐一起就是惶恐、阴冷，跟这一章定下的
+    「轻松」完全拧着（11-16 用户实测）。首条音乐段的段首若是清晨、花香这种没有
+    明确情绪的正文，就按本章主基调定调，而不是让后文的一个词决定开场。
+    没判过基调的章返回空串：宁可维持上游判断，也不凭空给一个味道。
+    """
+    if not pdir or not chapter_no:
+        return ""
+    try:
+        key = judge.get_mood(pdir, chapter_no).split("+")[0]
+        if not TS.mood_key(key):
+            return ""
+        return TS.mood_info(key).get("feel") or ""
+    except Exception:
+        return ""
+
+
 def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, additions=None,
                sfx_profile=None, mood_family="", sfx_stops=None, judge_verdict=None,
-               emotion_state=None, mood_note=""):
+               emotion_state=None, mood_note="", mood_feel=""):
     """返回 (before, after, stats)。
 
     before[行号] = 该行**之前**要插入的 [(kind, text)]；after[行号] = 该行之后。
@@ -443,17 +463,15 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
         _vary = 0
         if tone:
             # 先套正文情绪纠正再取族名，才能与 music_line 内部口径一致
-            _m2 = dict(b)
-            _hit = tone_layer.scan_emotion(_txt)
-            if _hit:
-                _m2["role_word"], _m2["role"] = _hit
+            _m2 = tone_layer.effective_seg(b, _txt, first=(mi == 0),
+                                           mood_feel=mood_feel)
             _pre = tone_layer.retarget(_m2, tone[1], tone[0], text=_txt)
             _fam = (_pre or {}).get("family") or ""
             _vary = _fam_seen.get(_fam, 0)
             _fam_seen[_fam] = _vary + 1
         line = tone_layer.music_line_ctx(
             b, tone, first=(mi == 0), text=_txt, vary=_vary,
-            mood_note=mood_note)
+            mood_note=mood_note, mood_feel=mood_feel)
         if line is None:                      # 未启用基调：v3 原逻辑，逐字节零回归
             desc = "·".join(x for x in (b["bgm_type"], b["bgm_genre"], b["role_word"]) if x)
             line = "（音乐起）：" + desc + "（" + b["role"] + "）"
@@ -1355,18 +1373,20 @@ def main():
         _mf = chapter_mood_family(_pdir, _no)
         # 次基调单独取：氛围层只跟主基调，音乐行的「暗流」标注才用它。
         _mn = chapter_mood_note(_pdir, _no)
+        # 主基调的 feel：首条音乐段在段首没有情绪依据时用它定调。
+        _mfl = chapter_mood_feel(_pdir, _no)
         if gkey:
             b, f, st = precision.build_graded_plan(
                 ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
                 tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
                 judge_verdict=_jv, mood_family=_mf, emotion_state=emotion_state,
-                mood_note=_mn)
+                mood_note=_mn, mood_feel=_mfl)
         else:
             b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
                                   sfx_profile=sfx_profile, mood_family=_mf,
                                   judge_verdict=_jv, emotion_state=emotion_state,
-                                  mood_note=_mn)
+                                  mood_note=_mn, mood_feel=_mfl)
         before.update(b)
         after.update(f)
         if gkey:
