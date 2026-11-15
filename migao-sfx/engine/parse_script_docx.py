@@ -266,6 +266,30 @@ def _apply_levels(chapters, levels):
                 e["is_extra"] = (lvl == "龙套")
 
 
+def _drop_toc_duplicates(chapters):
+    r"""删除「目录」造成的重复空章（2026-11-15 修 F2）。
+
+    许多 docx/txt 在正文前有一段目录，形如连续的「第001章 生死」「第002章 …」。
+    这些行同样以「第X章」开头，会被 `_is_heading` 当成章标题 → 造出一批**没有
+    段落**的空章，而正文真正的那一章排在后面。后果：`judge --chapters 1-20`
+    选到的是目录条目（0 段落 → 0 场景 / 0 事件），判断层对整本书「失明」——
+    实测《守夜人之梦界入侵》923 章里 461 章是目录空章，前 20 章全空。
+
+    规则：某章无段落、且标题（去空白/去尾点线后）与后面某个**有段落**的章标题
+    相同 → 判为目录条目丢弃。没有目录的书（每章都有正文）逐字不变；整本全空
+    时不动（避免把空稿误删成 0 章，令下游以为没有章节）。
+    """
+    def _norm(t):
+        s = re.sub(r"\s+", "", t or "")
+        s = re.sub(r"[.．·…\u2026]+$", "", s)   # 目录常见尾部点线
+        return s
+    content = {_norm(c.get("title")) for c in chapters if c.get("paragraphs")}
+    if not content:
+        return chapters
+    return [c for c in chapters
+            if c.get("paragraphs") or _norm(c.get("title")) not in content]
+
+
 def _load_text_script(path, role_md_path=None):
     """纯文本 / Markdown 稿 → 与 docx 分支同构的结构。
 
@@ -351,6 +375,7 @@ def _load_text_script(path, role_md_path=None):
     _cov = (len(_doc & set(levels)) / len(_doc)) if _doc else 0.0
     level_source = ("外部层级表" if (levels and _cov >= 0.2)
                     else ("派生（正文频次）" if levels else "纯文本（无角色表）"))
+    chapters = _drop_toc_duplicates(chapters)
     return {"source": os.path.basename(path), "role_levels": len(levels),
             "level_source": level_source,
             "level_coverage": round(_cov, 3), "global_cast": [], "total": line_no,
@@ -507,6 +532,7 @@ def load_script(docx_path, role_md_path=None):
         else:
             level_source = "内置启发式"
             levels = {}
+    chapters = _drop_toc_duplicates(chapters)
     return {"source": os.path.basename(docx_path),
             "role_levels": len(levels), "level_source": level_source,
             "level_coverage": round(coverage, 3), "global_cast": global_cast or [],
