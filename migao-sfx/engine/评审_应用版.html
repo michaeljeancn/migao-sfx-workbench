@@ -617,24 +617,12 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .tone-grade-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-grade-hint b{color:var(--ink-80);font-weight:600}
 .tone-grade-hint .g-note{display:block;margin-top:3px;color:var(--ink-30)}
-/* 层级说明：大风格 / 整体基调的「这是哪一层」提示，贴在对应控件下面。
+/* 层级说明：作品风格 / 整体基调的「这是哪一层」提示，贴在对应控件下面。
    字号 13 是辅助信息下限，不再往下压。 */
 .tone-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-hint b{color:var(--ink-80);font-weight:600}
 .tone-hint .lead{color:var(--ink);font-weight:600}
 .tone-hint .sub{color:var(--ink-30)}
-/* 音乐政策：一组「多少」的标尺，与制作精度分开——精度管条数上限，政策管该不该有。 */
-.tone-policy{margin-top:2px;padding:14px 16px 16px;border:1px solid var(--oat);
-  border-radius:var(--r-card);background:var(--cream)}
-.tp-head{font-size:13.5px;font-weight:600;color:var(--ink-80);margin-bottom:10px}
-.tp-head span{display:block;font-weight:400;font-size:13px;color:var(--ink-50);
-  margin-top:3px;line-height:1.7}
-.tp-row{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:12px 14px}
-.tp-row label{font-size:13px;color:var(--ink-80)}
-.tone-policy input[type=number]{width:62px;display:inline-block;margin:6px 4px 0 0;
-  padding:6px 8px;font-size:14px;text-align:center}
-.tone-policy .full{margin-top:10px}
-.tone-policy input[type=text]{margin-top:5px;padding:7px 10px;font-size:14px}
 .tone-btns{max-width:712px;margin:26px auto 0;padding:0;display:flex;gap:10px;flex-wrap:wrap}
 .tone-btns button{flex:0 0 auto;padding:9px 16px;border-radius:var(--r-btn);
   border:1px solid var(--oat);background:var(--paper);color:var(--ink);font-size:14px}
@@ -729,7 +717,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="80cdfe93d753 · 2026-11-15 21:16">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="24cde5644a39 · 2026-11-15 22:11">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -807,7 +795,7 @@ body.help-off .help-hint{display:none!important}
   <div class="pane-head em" style="margin-top:0">★ 主文稿决定全书基调与成品；切到主文稿后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动；至少要保留一份。</div>
 </section>
 <section id="pane-tone" class="pane">
-  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 大风格（自动归属）→ 整体基调（全书气质）→ 音乐风格（自己选）」。
+  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 作品风格（自动归属）→ 整体基调（全书气质）→ 音乐风格（自己选）」。
     每一章的基调不在这里定：模型读正文时逐章判断，评审页那一章开头可单独改。
     导入时先选，之后可随时回来改。选择写进项目「风格基调.json」（带原稿哈希与行号基准）。</div>
   <div class="tone-note">
@@ -819,7 +807,7 @@ body.help-off .help-hint{display:none!important}
     <label class="full">书名<input id="tnBook" type="text" placeholder="《书名》"></label>
     <label>频道<select id="tnCh"></select></label>
     <label>作品类型<select id="tnCat"></select></label>
-    <label class="full">大风格（按作品类型自动归属；想改就改，改成「跟随类型」即回到自动）
+    <label class="full">作品风格（按作品类型自动归属；想改就改，改成「跟随类型」即回到自动）
       <select id="tnClass"></select></label>
     <div class="full tone-hint" id="tnClassHint"></div>
     <label>整体基调（主）<select id="tnTone"></select></label>
@@ -827,38 +815,15 @@ body.help-off .help-hint{display:none!important}
     <div class="full tone-hint">整体基调说的是<b>整本书</b>的气质，不是某一段的氛围。
       它用来推默认音乐风格，也是模型判不出某章基调时的兜底；逐章的味道仍由模型读正文给。</div>
     <div class="full tone-hint">章节基调不在这里选：模型通读正文时<b>逐章判断</b>，评审页那一章开头可单独改。这里定的是<b>全书</b>的气质，不代替某一章的味道。</div>
-    <label>主风格<select id="tnSt1"></select></label>
-    <label>搭配风格 1（可不选）<select id="tnSt2"></select></label>
-    <label>搭配风格 2（可不选）<select id="tnSt3"></select></label>
+    <label>音乐风格（主）<select id="tnSt1"></select></label>
+    <label>音乐风格（次选 1，可不选）<select id="tnSt2"></select></label>
+    <label>音乐风格（次选 2，可不选）<select id="tnSt3"></select></label>
     <div class="full tone-hint" id="tnStyleAuto"></div>
     <label>制作精度<select id="tnGrade" title="决定场景搭建、音乐首数、音效条数与音效组合的规模；不影响「什么味」"></select></label>
     <label>样章数量<select id="tnSample">
       <option value="1">第一章</option><option value="3">头三章</option>
     </select></label>
     <div class="full tone-grade-hint" id="tnGradeHint"></div>
-    <div class="full tone-policy">
-      <div class="tp-head">音乐政策
-        <span>判断层拿它当「该留几段」的标尺，出稿护栏拿它当「最多删多少」的底线。留空就用通用默认。</span>
-      </div>
-      <div class="tp-row">
-        <label>每章大致保留
-          <input id="tnKeepLo" type="number" min="0" max="20" step="1"> –
-          <input id="tnKeepHi" type="number" min="0" max="20" step="1"> 段
-        </label>
-        <label>单章至少留
-          <input id="tnMinKeep" type="number" min="1" max="9" step="1"> 段
-        </label>
-        <label>单章最多删
-          <input id="tnMaxCut" type="number" min="10" max="100" step="5"> %
-        </label>
-      </div>
-      <label class="full">这些情况不出乐
-        <input id="tnNoMusic" type="text" placeholder="纯说明、设定交代｜连续对白且没有动作">
-      </label>
-      <label class="full">这些情况可以长铺
-        <input id="tnLongHold" type="text" placeholder="单场对峙、仪式、赶路｜情绪铺陈到一个转折点">
-      </label>
-    </div>
     <label class="full">补充说明<textarea id="tnNote" rows="2" placeholder="例如：少用凯旋式铜管、偏冷、参考曲目…"
       style="width:100%;margin-top:6px;padding:8px 10px;font-size:14px;border:1px solid #dedbd6;
              border-radius:4px;font-family:inherit;line-height:1.8;resize:vertical"></textarea></label>
@@ -1549,7 +1514,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   var FLOW_STEPS=[
     {k:'source',n:'选择原稿',d:'选 txt / md / docx / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
     {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
-    {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'大风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
+    {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'作品风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
     {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
     {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
     {k:'delivered',n:'生成全书音效与音乐推荐（成品）',d:'成品放原稿同级文件夹；逐行推荐表只留项目内部，随时准备给后续 Reaper / VST3 调用。',file:'成品',cmd:'deliver'},
@@ -2299,7 +2264,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
 
   // ===== 本书风格与基调：菜单里可随时回头改，选择真落盘 =====
   var TONEOPTS = {"channels": [{"k": "male", "label": "男频"}, {"k": "female", "label": "女频"}, {"k": "publish", "label": "出版 / 文学"}, {"k": "kids", "label": "儿童 / 少儿"}, {"k": "any", "label": "不区分 / 通用"}], "categories": [{"k": "xuanhuan", "label": "玄幻"}, {"k": "qihuan", "label": "奇幻"}, {"k": "wuxia", "label": "武侠"}, {"k": "xianxia", "label": "仙侠"}, {"k": "dushi", "label": "都市"}, {"k": "xianshi", "label": "现实"}, {"k": "junshi", "label": "军事"}, {"k": "lishi", "label": "历史"}, {"k": "youxi", "label": "游戏"}, {"k": "tiyu", "label": "体育"}, {"k": "kehuan", "label": "科幻"}, {"k": "zhutian", "label": "诸天无限"}, {"k": "xuanyi", "label": "悬疑"}, {"k": "guyan", "label": "古代言情"}, {"k": "xiandai", "label": "现代言情"}, {"k": "xianhuan_xy", "label": "幻想现言"}, {"k": "chuanyue", "label": "古代穿越"}, {"k": "qihuan_f", "label": "奇幻言情"}, {"k": "weilai", "label": "未来游戏悬疑"}, {"k": "danmei_modern", "label": "纯爱 · 现代"}, {"k": "danmei_ancient", "label": "纯爱 · 古代"}, {"k": "danmei_future", "label": "纯爱 · 幻想未来"}, {"k": "baihe", "label": "百合"}, {"k": "wucp", "label": "无 CP"}, {"k": "yansheng", "label": "衍生 / 同人"}, {"k": "erciyuan", "label": "二次元言情"}, {"k": "duanpian", "label": "短篇"}, {"k": "juchang", "label": "女生剧场"}, {"k": "wenxue", "label": "文学小说"}, {"k": "gudian", "label": "古典文学"}, {"k": "waiwen", "label": "外国文学 / 译作"}, {"k": "shige", "label": "诗歌散文"}, {"k": "xiju", "label": "戏剧 / 剧本"}, {"k": "zhuanji", "label": "传记纪实"}, {"k": "sheke", "label": "社科人文"}, {"k": "jingguan", "label": "经管励志"}, {"k": "shenghuo", "label": "生活健康"}, {"k": "jiaocai", "label": "教材教辅 / 工具书"}, {"k": "ertong", "label": "儿童文学"}, {"k": "tonghua", "label": "童话绘本"}, {"k": "kepu", "label": "科普百科"}, {"k": "yuyan", "label": "寓言故事"}, {"k": "erge", "label": "儿歌童谣"}, {"k": "qingshaonian", "label": "青少年成长"}, {"k": "qingxiaoshuo", "label": "轻小说"}, {"k": "other", "label": "其他 / 不确定"}], "moods": [{"k": "daily", "label": "日常"}, {"k": "weird", "label": "诡谲"}, {"k": "warm", "label": "温情"}, {"k": "light", "label": "轻松"}, {"k": "dark", "label": "黑暗"}, {"k": "tragic", "label": "悲壮"}, {"k": "comic", "label": "滑稽"}, {"k": "hot", "label": "热血"}, {"k": "sad", "label": "伤感"}, {"k": "airy", "label": "空灵"}, {"k": "stunning", "label": "惊艳"}], "styles": [{"k": "guofeng", "label": "国风古风"}, {"k": "film", "label": "影视交响"}, {"k": "classical", "label": "古典管弦"}, {"k": "jazz", "label": "蓝调爵士"}, {"k": "pop", "label": "流行嘻哈"}, {"k": "world", "label": "世界民族"}, {"k": "folk", "label": "乡村民谣"}, {"k": "rock", "label": "摇滚朋克"}, {"k": "metal", "label": "金属与核"}, {"k": "edm", "label": "电子舞曲"}, {"k": "ambient", "label": "氛围环境"}, {"k": "acappella", "label": "阿卡贝拉"}, {"k": "kidtoon", "label": "童风滑稽"}, {"k": "game", "label": "游戏动漫"}], "tones": [{"k": "light_humor", "label": "轻松幽默"}, {"k": "romantic", "label": "浪漫唯美"}, {"k": "adventure", "label": "瑰丽冒险"}, {"k": "realistic", "label": "现实批判"}, {"k": "thriller", "label": "悬疑惊悚"}, {"k": "timetravel", "label": "时空穿越"}, {"k": "scifi", "label": "科幻未来"}, {"k": "mystery", "label": "解密探案"}, {"k": "war_epic", "label": "战争史诗"}, {"k": "antihero", "label": "反英雄"}], "classes": [{"k": "cn_classic", "label": "中式古典"}, {"k": "west_classic", "label": "西式古典"}, {"k": "modern", "label": "现代近代"}, {"k": "crossover", "label": "穿越"}, {"k": "mixed", "label": "混杂 / 多世界"}, {"k": "future", "label": "未来科幻"}], "class_of": {"xuanhuan": "cn_classic", "qihuan": "west_classic", "wuxia": "cn_classic", "xianxia": "cn_classic", "dushi": "modern", "xianshi": "modern", "junshi": "modern", "lishi": "cn_classic", "youxi": "mixed", "tiyu": "modern", "kehuan": "future", "zhutian": "mixed", "xuanyi": "modern", "guyan": "cn_classic", "xiandai": "modern", "xianhuan_xy": "modern", "chuanyue": "crossover", "qihuan_f": "west_classic", "weilai": "future", "danmei_modern": "modern", "danmei_ancient": "cn_classic", "danmei_future": "future", "baihe": "modern", "wucp": "mixed", "yansheng": "mixed", "erciyuan": "mixed", "duanpian": "modern", "juchang": "modern", "wenxue": "modern", "gudian": "cn_classic", "waiwen": "west_classic", "shige": "modern", "xiju": "modern", "zhuanji": "modern", "sheke": "modern", "jingguan": "modern", "shenghuo": "modern", "jiaocai": "modern", "ertong": "modern", "tonghua": "west_classic", "kepu": "modern", "yuyan": "cn_classic", "erge": "modern", "qingshaonian": "modern", "qingxiaoshuo": "mixed", "other": "modern"}, "class_hint": {"cn_classic": {"label": "中式古典", "hint": "武侠、仙侠、玄幻、古代言情、历史、宫斗", "music": "音乐重心在国风古风、世界民族、古典管弦，约占 90%；其余 10% 只作偶尔换口味。", "sfx": "音效重心：刀剑、打斗、短促清爽的身体动作、法术/内力；现代类音效（车/机/手机/电器）仍保留 5%（异术可能造出类似的声）"}, "west_classic": {"label": "西式古典", "hint": "西幻、剑与魔法、中世纪、龙与地下城、欧陆宫廷", "music": "音乐重心在古典管弦、影视交响、世界民族，约占 90%；其余 10% 只作偶尔换口味。", "sfx": "音效重心：刀剑/铠甲、魔法、巨兽、城堡空间；现代类音效（车/机/手机/电器）仍保留 5%（异术可能造出类似的声）"}, "modern": {"label": "现代近代", "hint": "都市、言情、现实、职场、校园、近代历史", "music": "音乐没有固定偏向，由你选的风格决定。", "sfx": "音效重心：实录为主、现代设备、城市环境、交通"}, "crossover": {"label": "穿越", "hint": "穿越、重生、反复穿越", "music": "音乐跟随「穿越后的世界」：按那里定，不按原作类型。", "sfx": "音效重心：穿越机制声、两个世界的环境差异"}, "mixed": {"label": "混杂 / 多世界", "hint": "无限流、诸天、全架空、蒸汽朋克、赛博朋克、游戏", "music": "每个世界各一套风格，随世界整套切换。", "sfx": "音效重心：随世界切换、异空间/机制声"}, "future": {"label": "未来科幻", "hint": "太空、星际、末世、赛博、机甲", "music": "音乐重心在古典管弦、电子舞曲、氛围环境，约占 80%；其余 20% 只作偶尔换口味。", "sfx": "音效重心：特殊音效、动效、虚构环境"}}, "tone_styles": {"light_humor": ["pop", "folk", "jazz"], "romantic": ["classical", "ambient", "folk"], "adventure": ["film", "game", "world"], "realistic": ["folk", "jazz", "ambient"], "thriller": ["ambient", "jazz", "metal"], "timetravel": ["film", "guofeng", "ambient"], "scifi": ["edm", "ambient", "classical"], "mystery": ["jazz", "classical", "ambient"], "war_epic": ["film", "metal", "classical"], "antihero": ["rock", "metal", "jazz"]}, "style_alias": {"acoustic": "folk", "kids": "kidtoon", "影视 / 管弦": "film", "古典 / 室内乐": "classical", "爵士 / 布鲁斯": "jazz", "世界 / 民族": "world", "金属 / 核": "metal", "流行 / R&B / Hiphop": "pop", "电子 / 氛围": "ambient", "器乐独奏 / 民谣": "folk", "童趣 / 轻巧": "kidtoon", "游戏原声 / 史诗混合": "game", "electronic": "ambient"}, "sfx": [{"k": "auto", "label": "跟随类型（推荐）"}, {"k": "more", "label": "再多一点特殊音效"}, {"k": "less", "label": "再少一点特殊音效"}, {"k": "cartoon", "label": "卡通滑稽（喜剧向）"}], "grades": [{"k": "simple", "label": "简配（简易版）", "short": "简配", "hint": "场景搭建 0 组 · 音乐 2–3 首（覆盖 40–60%）· 音效 2–4 条 · 无音效组合"}, {"k": "basic", "label": "中配（基础版）", "short": "中配", "hint": "场景搭建 1–2 组 · 音乐 3–4 首（覆盖 60–80%）· 音效 6–10 条 · 无音效组合"}, {"k": "advanced", "label": "精配（进阶版／高配）", "short": "精配", "hint": "场景搭建 2–3 组 · 音乐 5 首左右（覆盖 80% 以上）· 音效 10 条以上 · 音效组合 1–3 套（每套至少 3 个叠加音效）"}, {"k": "full", "label": "完整版（影视后期级）", "short": "完整版", "hint": "不设数量上限：按剧情实际需要配置，场景贴近现实、角色的每个互动动作都有动效，特殊效果主动构思，音乐放在合适的位置。偏影视后期，条数会远多于常规范畴，需人工取舍"}], "grade_note": "数量按成品 8–10 分钟估算，是参考值不是硬限制：单场戏可以铺满，全书均值回到档位区间即可。"};
-  // 大风格的归属表与「留空 → 按整体基调推风格」的映射表都由 Python 侧内联进来
+  // 作品风格的归属表与「留空 → 按整体基调推风格」的映射表都由 Python 侧内联进来
   // （tone_schema 是单一真源，JS 拿不到那个模块，所以只能在生成时抄一份数据）。
   var CLASSOF=(TONEOPTS&&TONEOPTS.class_of)||{};
   var CLASSHINT=(TONEOPTS&&TONEOPTS.class_hint)||{};
@@ -2323,7 +2288,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
     return false;
   }
-  // 同一组下拉不能选同一个：整体基调主/次、主风格 ↔ 搭配风格 1/2。
+  // 同一组下拉不能选同一个：整体基调主/次、音乐风格（主）↔ 次选 1/2。
   // 以前这里没有联动，用户把两个下拉选成同一个，选择文件就原样存着重复项，
   // 出稿时引擎才报错——而且要等基础识别跑完十分钟才看到（2026-11-14 用户实测）。
   // 现在重复项直接置灰，选重了立刻清空第二项。
@@ -2345,8 +2310,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       });
     });
   }
-  // ===== 大风格：由作品类型归属，用户可覆盖 =====
-  // 用户 2026-11-15：「小说的大风格只能是音效和音乐的类型提示，一定程度帮到我们
+  // ===== 作品风格：由作品类型归属，用户可覆盖 =====
+  // 用户 2026-11-15：「小说的作品风格只能是音效和音乐的类型提示，一定程度帮到我们
   // 选择大致范围」——所以这里只解释「归到哪一类、意味着什么占比」，不做选择闸门。
   function effClass(){
     var pick=val('tnClass');
@@ -2359,11 +2324,11 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     el.textContent='';
     var ck=effClass(),c=ck?CLASSHINT[ck]:null;
     if(!c){
-      el.textContent='选了作品类型后，这里会显示它归到哪个大风格，以及这一类对音乐占比与音效重心的要求。';
+      el.textContent='选了作品类型后，这里会显示它归到哪个作品风格，以及这一类对音乐占比与音效重心的要求。';
       return;
     }
     function add(tag,cls,txt){var e=document.createElement(tag);e.className=cls;e.textContent=txt;el.appendChild(e);return e;}
-    add('span','lead','大风格：'+c.label);
+    add('span','lead','作品风格：'+c.label);
     var catLabel='';
     for(var i=0;i<TONEOPTS.categories.length;i++){
       if(TONEOPTS.categories[i].k===val('tnCat'))catLabel=TONEOPTS.categories[i].label;
@@ -2392,18 +2357,18 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     el.textContent='';
     function add(tag,cls,txt){var e=document.createElement(tag);e.className=cls;e.textContent=txt;el.appendChild(e);}
     if(val('tnSt1')){
-      add('span','sub','主风格已自己选，不再按整体基调推导。把「主风格」改回留空，就回到自动。');
+      add('span','sub','音乐风格已自己选，不再按整体基调推导。把上面三个音乐风格改回留空，就回到自动。');
       return;
     }
     var s=autoStyles();
     if(!s.length){
-      add('span','sub','主风格留空、整体基调也没选：按作品类型的常见风格出稿。选一个整体基调，这里会写出具体是哪几种。');
+      add('span','sub','音乐风格留空、整体基调也没选：按作品类型的常见风格出稿。选一个整体基调，这里会写出具体是哪几种。');
       return;
     }
-    add('span','lead','主风格留空 → 将按整体基调推出：');
+    add('span','lead','音乐风格留空 → 将按整体基调推出：');
     add('span','','　'+s.map(function(k){return STYLELABEL[k]||k;}).join('、'));
     el.appendChild(document.createElement('br'));
-    add('span','sub','（取前 3 个做主风格 + 搭配风格；想自己定就直接选上面三个下拉）');
+    add('span','sub','（取前 3 个直接填进上面三个下拉；想自己定就自己选）');
   }
   // ===== 制作精度（四档）=====
   // 精度管「多少」：场景搭建组数、音乐首数与覆盖度、音效条数、音效组合套数。
@@ -2443,27 +2408,6 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var c=cleanBook((ps&&ps.path)||(PROJ&&PROJ.name)||'');
     return c||bookName||'';
   }
-  function setNum(id,v){
-    var e=document.getElementById(id);
-    if(!e||v===undefined||v===null||v==='')return 0;
-    e.value=v;return 1;
-  }
-  // 政策里的多值项用「｜」分隔（占位提示就这么写的），用户也可能敲顿号或逗号
-  function splitPolicyList(s){
-    return String(s||'').split(/[｜|、,，;；]+/)
-      .map(function(x){return x.trim();}).filter(function(x){return !!x;}).slice(0,6);
-  }
-  function readPolicy(){
-    var o={},lo=parseInt(val('tnKeepLo'),10),hi=parseInt(val('tnKeepHi'),10);
-    var mk=parseInt(val('tnMinKeep'),10),mc=parseInt(val('tnMaxCut'),10);
-    if(!isNaN(lo)&&!isNaN(hi)&&hi>=lo)o.keep_per_chapter=[lo,hi];
-    if(!isNaN(mk)&&mk>=1)o.min_keep=mk;
-    if(!isNaN(mc))o.max_cut_ratio=Math.min(1,Math.max(0.1,mc/100));
-    var nm=splitPolicyList(val('tnNoMusic')),lh=splitPolicyList(val('tnLongHold'));
-    if(nm.length)o.no_music_when=nm;
-    if(lh.length)o.long_hold_when=lh;
-    return o;
-  }
   function applyTone(o){
     if(!o||typeof o!=='object')return 0;
     var n=0;
@@ -2486,19 +2430,6 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     if(o.grade){if(PROJ)PROJ.grade=o.grade;if(setSel('tnGrade',o.grade))n++;}
     var nt=document.getElementById('tnNote');if(nt&&o.note){nt.value=o.note;n++;}
     if(setSel('tnSample',String(o.sample_chapters||'')))n++;
-    // 音乐政策：没存过就不填，留空＝用通用默认（judge 里会给）
-    var mp=o.music_policy||{};
-    if(mp&&typeof mp==='object'){
-      var per=mp.keep_per_chapter||[];
-      if(per.length===2){n+=setNum('tnKeepLo',per[0]);n+=setNum('tnKeepHi',per[1]);}
-      n+=setNum('tnMinKeep',mp.min_keep);
-      if(mp.max_cut_ratio!==undefined)n+=setNum('tnMaxCut',Math.round(mp.max_cut_ratio*100));
-      var nm=(mp.no_music_when||[]).join('｜'),lh=(mp.long_hold_when||[]).join('｜');
-      var e1=document.getElementById('tnNoMusic');
-      if(nm&&e1){e1.value=nm;n++;}
-      var e2=document.getElementById('tnLongHold');
-      if(lh&&e2){e2.value=lh;n++;}
-    }
     syncToneSel();   // 老文件里存过 ["hot","hot"] 这类重复项：带出来时顺手清掉第二项
     paintGradeHint();
     paintClassHint();
@@ -2536,7 +2467,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       var s=document.getElementById(id);
       if(s)s.onchange=function(){syncToneSel();paintStyleAuto();};
     });
-    // 换类型 → 大风格提示跟着变（用户没手动改大风格时才跟着类型走）
+    // 换类型 → 作品风格提示跟着变（用户没手动改作品风格时才跟着类型走）
     var cs=document.getElementById('tnCat');
     if(cs)cs.onchange=paintClassHint;
     var cl=document.getElementById('tnClass');
@@ -2549,9 +2480,6 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var b=document.getElementById('tnBook');
     if(b)b.value=deriveBook();
     var nt=document.getElementById('tnNote');if(nt)nt.value='';
-    // 换项目时不能留着上一本的数值：留空＝用通用默认，比带着旧值更安全
-    ['tnKeepLo','tnKeepHi','tnMinKeep','tnMaxCut','tnNoMusic','tnLongHold']
-      .forEach(function(id){var e=document.getElementById(id);if(e)e.value='';});
     // 还没读到配置文件时也要先画一遍，别让两行说明空着
     paintClassHint();
     paintStyleAuto();
@@ -2606,7 +2534,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   if(tnSave)tnSave.addEventListener('click',function(){
     var cat=val('tnCat');
     if(!cat){setToneStat('还没选「作品类型」。不想选就点「跳过，按书名自动匹配」。','err');return;}
-    // 主风格留空＝按整体基调推（用户 2026-11-15 要求的回退路径）。
+    // 音乐风格留空＝按整体基调推（用户 2026-11-15 要求的回退路径）。
     // 推到什么就存什么：出稿时不必再算一遍，也不会出现「界面写的和出稿用的不一样」。
     var picks=uniqList([val('tnSt1'),val('tnSt2'),val('tnSt3')]);
     var auto=!picks.length;
@@ -2617,7 +2545,6 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       styles_auto:auto,
       grade:val('tnGrade')||gradeDefault(),
       note:(document.getElementById('tnNote')||{}).value||'',
-      music_policy:readPolicy(),
       skip:false,tone_mode:'choice'});
   });
   var tnSkip=document.getElementById('tnSkip');

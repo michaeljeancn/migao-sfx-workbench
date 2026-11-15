@@ -25,7 +25,7 @@ def _opts(d):
 
 
 def _class_hints():
-    """大风格 → 界面提示语（音乐占比 / 音效倾向）。
+    """作品风格 → 界面提示语（音乐占比 / 音效倾向）。
 
     用 GENRE_CLASSES 的结构化字段生成给用户看的一句话，不再拼接给模型看的
     长句——那些句子带重复说明（keep_modern 与 note 说的是同一件事），
@@ -65,14 +65,14 @@ def _class_hints():
 TONE_OPTS_JSON = json.dumps({
     "channels": _opts(tone_layer.CHANNELS),
     "categories": _opts(tone_layer.CATEGORIES),
-    # 基调/风格/整体基调/大风格四层枚举一律取 tone_schema（单一真源），
+    # 基调/风格/整体基调/作品风格四层枚举一律取 tone_schema（单一真源），
     # 不在界面里另抄一份：抄一份必然和判断层漂移（用户 2026-11-15 定的新清单）。
     "moods": _opts(tone_schema.CHAPTER_MOODS),      # 章节基调 11 项（评审页逐章改）
     "styles": _opts(tone_schema.MUSIC_STYLES),      # 音乐风格 14 项
     "tones": _opts(tone_schema.BOOK_TONES),         # 整体基调 10 项（全书气质）
-    "classes": _opts(tone_schema.GENRE_CLASSES),    # 大风格 6 项（由类型映射）
-    "class_of": dict(tone_schema.CATEGORY_CLASS),   # 类型 → 大风格
-    "class_hint": _class_hints(),                   # 大风格 → 音乐占比 / 音效倾向
+    "classes": _opts(tone_schema.GENRE_CLASSES),    # 作品风格 6 项（由类型映射）
+    "class_of": dict(tone_schema.CATEGORY_CLASS),   # 类型 → 作品风格
+    "class_hint": _class_hints(),                   # 作品风格 → 音乐占比 / 音效倾向
     "tone_styles": {k: (v.get("styles") or [])
                     for k, v in tone_schema.BOOK_TONES.items()},
     # 老项目「风格基调.json」里存的是旧 key / 旧中文标签：读回来时先按 tone_schema
@@ -630,24 +630,12 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .tone-grade-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-grade-hint b{color:var(--ink-80);font-weight:600}
 .tone-grade-hint .g-note{display:block;margin-top:3px;color:var(--ink-30)}
-/* 层级说明：大风格 / 整体基调的「这是哪一层」提示，贴在对应控件下面。
+/* 层级说明：作品风格 / 整体基调的「这是哪一层」提示，贴在对应控件下面。
    字号 13 是辅助信息下限，不再往下压。 */
 .tone-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-hint b{color:var(--ink-80);font-weight:600}
 .tone-hint .lead{color:var(--ink);font-weight:600}
 .tone-hint .sub{color:var(--ink-30)}
-/* 音乐政策：一组「多少」的标尺，与制作精度分开——精度管条数上限，政策管该不该有。 */
-.tone-policy{margin-top:2px;padding:14px 16px 16px;border:1px solid var(--oat);
-  border-radius:var(--r-card);background:var(--cream)}
-.tp-head{font-size:13.5px;font-weight:600;color:var(--ink-80);margin-bottom:10px}
-.tp-head span{display:block;font-weight:400;font-size:13px;color:var(--ink-50);
-  margin-top:3px;line-height:1.7}
-.tp-row{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:12px 14px}
-.tp-row label{font-size:13px;color:var(--ink-80)}
-.tone-policy input[type=number]{width:62px;display:inline-block;margin:6px 4px 0 0;
-  padding:6px 8px;font-size:14px;text-align:center}
-.tone-policy .full{margin-top:10px}
-.tone-policy input[type=text]{margin-top:5px;padding:7px 10px;font-size:14px}
 .tone-btns{max-width:712px;margin:26px auto 0;padding:0;display:flex;gap:10px;flex-wrap:wrap}
 .tone-btns button{flex:0 0 auto;padding:9px 16px;border-radius:var(--r-btn);
   border:1px solid var(--oat);background:var(--paper);color:var(--ink);font-size:14px}
@@ -821,7 +809,7 @@ MIDPANES = """  </div>
   <div class="pane-head em" style="margin-top:0">★ 主文稿决定全书基调与成品；切到主文稿后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动；至少要保留一份。</div>
 </section>
 <section id="pane-tone" class="pane">
-  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 大风格（自动归属）→ 整体基调（全书气质）→ 音乐风格（自己选）」。
+  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 作品风格（自动归属）→ 整体基调（全书气质）→ 音乐风格（自己选）」。
     每一章的基调不在这里定：模型读正文时逐章判断，评审页那一章开头可单独改。
     导入时先选，之后可随时回来改。选择写进项目「风格基调.json」（带原稿哈希与行号基准）。</div>
   <div class="tone-note">
@@ -833,7 +821,7 @@ MIDPANES = """  </div>
     <label class="full">书名<input id="tnBook" type="text" placeholder="《书名》"></label>
     <label>频道<select id="tnCh"></select></label>
     <label>作品类型<select id="tnCat"></select></label>
-    <label class="full">大风格（按作品类型自动归属；想改就改，改成「跟随类型」即回到自动）
+    <label class="full">作品风格（按作品类型自动归属；想改就改，改成「跟随类型」即回到自动）
       <select id="tnClass"></select></label>
     <div class="full tone-hint" id="tnClassHint"></div>
     <label>整体基调（主）<select id="tnTone"></select></label>
@@ -841,38 +829,15 @@ MIDPANES = """  </div>
     <div class="full tone-hint">整体基调说的是<b>整本书</b>的气质，不是某一段的氛围。
       它用来推默认音乐风格，也是模型判不出某章基调时的兜底；逐章的味道仍由模型读正文给。</div>
     <div class="full tone-hint">章节基调不在这里选：模型通读正文时<b>逐章判断</b>，评审页那一章开头可单独改。这里定的是<b>全书</b>的气质，不代替某一章的味道。</div>
-    <label>主风格<select id="tnSt1"></select></label>
-    <label>搭配风格 1（可不选）<select id="tnSt2"></select></label>
-    <label>搭配风格 2（可不选）<select id="tnSt3"></select></label>
+    <label>音乐风格（主）<select id="tnSt1"></select></label>
+    <label>音乐风格（次选 1，可不选）<select id="tnSt2"></select></label>
+    <label>音乐风格（次选 2，可不选）<select id="tnSt3"></select></label>
     <div class="full tone-hint" id="tnStyleAuto"></div>
     <label>制作精度<select id="tnGrade" title="决定场景搭建、音乐首数、音效条数与音效组合的规模；不影响「什么味」"></select></label>
     <label>样章数量<select id="tnSample">
       <option value="1">第一章</option><option value="3">头三章</option>
     </select></label>
     <div class="full tone-grade-hint" id="tnGradeHint"></div>
-    <div class="full tone-policy">
-      <div class="tp-head">音乐政策
-        <span>判断层拿它当「该留几段」的标尺，出稿护栏拿它当「最多删多少」的底线。留空就用通用默认。</span>
-      </div>
-      <div class="tp-row">
-        <label>每章大致保留
-          <input id="tnKeepLo" type="number" min="0" max="20" step="1"> –
-          <input id="tnKeepHi" type="number" min="0" max="20" step="1"> 段
-        </label>
-        <label>单章至少留
-          <input id="tnMinKeep" type="number" min="1" max="9" step="1"> 段
-        </label>
-        <label>单章最多删
-          <input id="tnMaxCut" type="number" min="10" max="100" step="5"> %
-        </label>
-      </div>
-      <label class="full">这些情况不出乐
-        <input id="tnNoMusic" type="text" placeholder="纯说明、设定交代｜连续对白且没有动作">
-      </label>
-      <label class="full">这些情况可以长铺
-        <input id="tnLongHold" type="text" placeholder="单场对峙、仪式、赶路｜情绪铺陈到一个转折点">
-      </label>
-    </div>
     <label class="full">补充说明<textarea id="tnNote" rows="2" placeholder="例如：少用凯旋式铜管、偏冷、参考曲目…"
       style="width:100%;margin-top:6px;padding:8px 10px;font-size:14px;border:1px solid #dedbd6;
              border-radius:4px;font-family:inherit;line-height:1.8;resize:vertical"></textarea></label>
@@ -1178,7 +1143,7 @@ JS = """
   var FLOW_STEPS=[
     {k:'source',n:'选择原稿',d:'选 txt / md / docx / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
     {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
-    {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'大风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
+    {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'作品风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
     {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
     {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
     {k:'delivered',n:'生成全书音效与音乐推荐（成品）',d:'成品放原稿同级文件夹；逐行推荐表只留项目内部，随时准备给后续 Reaper / VST3 调用。',file:'成品',cmd:'deliver'},
@@ -1928,7 +1893,7 @@ JS = """
 
   // ===== 本书风格与基调：菜单里可随时回头改，选择真落盘 =====
   var TONEOPTS = __TONE_OPTS__;
-  // 大风格的归属表与「留空 → 按整体基调推风格」的映射表都由 Python 侧内联进来
+  // 作品风格的归属表与「留空 → 按整体基调推风格」的映射表都由 Python 侧内联进来
   // （tone_schema 是单一真源，JS 拿不到那个模块，所以只能在生成时抄一份数据）。
   var CLASSOF=(TONEOPTS&&TONEOPTS.class_of)||{};
   var CLASSHINT=(TONEOPTS&&TONEOPTS.class_hint)||{};
@@ -1952,7 +1917,7 @@ JS = """
     for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
     return false;
   }
-  // 同一组下拉不能选同一个：整体基调主/次、主风格 ↔ 搭配风格 1/2。
+  // 同一组下拉不能选同一个：整体基调主/次、音乐风格（主）↔ 次选 1/2。
   // 以前这里没有联动，用户把两个下拉选成同一个，选择文件就原样存着重复项，
   // 出稿时引擎才报错——而且要等基础识别跑完十分钟才看到（2026-11-14 用户实测）。
   // 现在重复项直接置灰，选重了立刻清空第二项。
@@ -1974,8 +1939,8 @@ JS = """
       });
     });
   }
-  // ===== 大风格：由作品类型归属，用户可覆盖 =====
-  // 用户 2026-11-15：「小说的大风格只能是音效和音乐的类型提示，一定程度帮到我们
+  // ===== 作品风格：由作品类型归属，用户可覆盖 =====
+  // 用户 2026-11-15：「小说的作品风格只能是音效和音乐的类型提示，一定程度帮到我们
   // 选择大致范围」——所以这里只解释「归到哪一类、意味着什么占比」，不做选择闸门。
   function effClass(){
     var pick=val('tnClass');
@@ -1988,11 +1953,11 @@ JS = """
     el.textContent='';
     var ck=effClass(),c=ck?CLASSHINT[ck]:null;
     if(!c){
-      el.textContent='选了作品类型后，这里会显示它归到哪个大风格，以及这一类对音乐占比与音效重心的要求。';
+      el.textContent='选了作品类型后，这里会显示它归到哪个作品风格，以及这一类对音乐占比与音效重心的要求。';
       return;
     }
     function add(tag,cls,txt){var e=document.createElement(tag);e.className=cls;e.textContent=txt;el.appendChild(e);return e;}
-    add('span','lead','大风格：'+c.label);
+    add('span','lead','作品风格：'+c.label);
     var catLabel='';
     for(var i=0;i<TONEOPTS.categories.length;i++){
       if(TONEOPTS.categories[i].k===val('tnCat'))catLabel=TONEOPTS.categories[i].label;
@@ -2021,18 +1986,18 @@ JS = """
     el.textContent='';
     function add(tag,cls,txt){var e=document.createElement(tag);e.className=cls;e.textContent=txt;el.appendChild(e);}
     if(val('tnSt1')){
-      add('span','sub','主风格已自己选，不再按整体基调推导。把「主风格」改回留空，就回到自动。');
+      add('span','sub','音乐风格已自己选，不再按整体基调推导。把上面三个音乐风格改回留空，就回到自动。');
       return;
     }
     var s=autoStyles();
     if(!s.length){
-      add('span','sub','主风格留空、整体基调也没选：按作品类型的常见风格出稿。选一个整体基调，这里会写出具体是哪几种。');
+      add('span','sub','音乐风格留空、整体基调也没选：按作品类型的常见风格出稿。选一个整体基调，这里会写出具体是哪几种。');
       return;
     }
-    add('span','lead','主风格留空 → 将按整体基调推出：');
+    add('span','lead','音乐风格留空 → 将按整体基调推出：');
     add('span','','　'+s.map(function(k){return STYLELABEL[k]||k;}).join('、'));
     el.appendChild(document.createElement('br'));
-    add('span','sub','（取前 3 个做主风格 + 搭配风格；想自己定就直接选上面三个下拉）');
+    add('span','sub','（取前 3 个直接填进上面三个下拉；想自己定就自己选）');
   }
   // ===== 制作精度（四档）=====
   // 精度管「多少」：场景搭建组数、音乐首数与覆盖度、音效条数、音效组合套数。
@@ -2072,27 +2037,6 @@ JS = """
     var c=cleanBook((ps&&ps.path)||(PROJ&&PROJ.name)||'');
     return c||bookName||'';
   }
-  function setNum(id,v){
-    var e=document.getElementById(id);
-    if(!e||v===undefined||v===null||v==='')return 0;
-    e.value=v;return 1;
-  }
-  // 政策里的多值项用「｜」分隔（占位提示就这么写的），用户也可能敲顿号或逗号
-  function splitPolicyList(s){
-    return String(s||'').split(/[｜|、,，;；]+/)
-      .map(function(x){return x.trim();}).filter(function(x){return !!x;}).slice(0,6);
-  }
-  function readPolicy(){
-    var o={},lo=parseInt(val('tnKeepLo'),10),hi=parseInt(val('tnKeepHi'),10);
-    var mk=parseInt(val('tnMinKeep'),10),mc=parseInt(val('tnMaxCut'),10);
-    if(!isNaN(lo)&&!isNaN(hi)&&hi>=lo)o.keep_per_chapter=[lo,hi];
-    if(!isNaN(mk)&&mk>=1)o.min_keep=mk;
-    if(!isNaN(mc))o.max_cut_ratio=Math.min(1,Math.max(0.1,mc/100));
-    var nm=splitPolicyList(val('tnNoMusic')),lh=splitPolicyList(val('tnLongHold'));
-    if(nm.length)o.no_music_when=nm;
-    if(lh.length)o.long_hold_when=lh;
-    return o;
-  }
   function applyTone(o){
     if(!o||typeof o!=='object')return 0;
     var n=0;
@@ -2115,19 +2059,6 @@ JS = """
     if(o.grade){if(PROJ)PROJ.grade=o.grade;if(setSel('tnGrade',o.grade))n++;}
     var nt=document.getElementById('tnNote');if(nt&&o.note){nt.value=o.note;n++;}
     if(setSel('tnSample',String(o.sample_chapters||'')))n++;
-    // 音乐政策：没存过就不填，留空＝用通用默认（judge 里会给）
-    var mp=o.music_policy||{};
-    if(mp&&typeof mp==='object'){
-      var per=mp.keep_per_chapter||[];
-      if(per.length===2){n+=setNum('tnKeepLo',per[0]);n+=setNum('tnKeepHi',per[1]);}
-      n+=setNum('tnMinKeep',mp.min_keep);
-      if(mp.max_cut_ratio!==undefined)n+=setNum('tnMaxCut',Math.round(mp.max_cut_ratio*100));
-      var nm=(mp.no_music_when||[]).join('｜'),lh=(mp.long_hold_when||[]).join('｜');
-      var e1=document.getElementById('tnNoMusic');
-      if(nm&&e1){e1.value=nm;n++;}
-      var e2=document.getElementById('tnLongHold');
-      if(lh&&e2){e2.value=lh;n++;}
-    }
     syncToneSel();   // 老文件里存过 ["hot","hot"] 这类重复项：带出来时顺手清掉第二项
     paintGradeHint();
     paintClassHint();
@@ -2165,7 +2096,7 @@ JS = """
       var s=document.getElementById(id);
       if(s)s.onchange=function(){syncToneSel();paintStyleAuto();};
     });
-    // 换类型 → 大风格提示跟着变（用户没手动改大风格时才跟着类型走）
+    // 换类型 → 作品风格提示跟着变（用户没手动改作品风格时才跟着类型走）
     var cs=document.getElementById('tnCat');
     if(cs)cs.onchange=paintClassHint;
     var cl=document.getElementById('tnClass');
@@ -2178,9 +2109,6 @@ JS = """
     var b=document.getElementById('tnBook');
     if(b)b.value=deriveBook();
     var nt=document.getElementById('tnNote');if(nt)nt.value='';
-    // 换项目时不能留着上一本的数值：留空＝用通用默认，比带着旧值更安全
-    ['tnKeepLo','tnKeepHi','tnMinKeep','tnMaxCut','tnNoMusic','tnLongHold']
-      .forEach(function(id){var e=document.getElementById(id);if(e)e.value='';});
     // 还没读到配置文件时也要先画一遍，别让两行说明空着
     paintClassHint();
     paintStyleAuto();
@@ -2235,7 +2163,7 @@ JS = """
   if(tnSave)tnSave.addEventListener('click',function(){
     var cat=val('tnCat');
     if(!cat){setToneStat('还没选「作品类型」。不想选就点「跳过，按书名自动匹配」。','err');return;}
-    // 主风格留空＝按整体基调推（用户 2026-11-15 要求的回退路径）。
+    // 音乐风格留空＝按整体基调推（用户 2026-11-15 要求的回退路径）。
     // 推到什么就存什么：出稿时不必再算一遍，也不会出现「界面写的和出稿用的不一样」。
     var picks=uniqList([val('tnSt1'),val('tnSt2'),val('tnSt3')]);
     var auto=!picks.length;
@@ -2246,7 +2174,6 @@ JS = """
       styles_auto:auto,
       grade:val('tnGrade')||gradeDefault(),
       note:(document.getElementById('tnNote')||{}).value||'',
-      music_policy:readPolicy(),
       skip:false,tone_mode:'choice'});
   });
   var tnSkip=document.getElementById('tnSkip');
