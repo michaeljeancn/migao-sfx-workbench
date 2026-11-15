@@ -771,7 +771,7 @@ def sfx_stops(chapter, scenes, per_scene=1):
 
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
                       sfx_profile=None, fam_seen=None, judge_verdict=None,
-                      mood_family="", emotion_state=None):
+                      mood_family="", emotion_state=None, mood_note=""):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
@@ -939,7 +939,8 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
             _vary = _fam_seen.get(_fam, 0)
             _fam_seen[_fam] = _vary + 1
         line = tone_layer.music_line_ctx(
-            m, tone, first=(i == 0), text=_txt, vary=_vary)
+            m, tone, first=(i == 0), text=_txt, vary=_vary,
+            mood_note=mood_note)
         if line is None:                      # 未启用基调：v4 原逻辑，零回归
             desc = "·".join(x for x in (m["bgm_type"], m["bgm_genre"], m["role_word"]) if x)
             line = "（音乐起）：" + desc + "（" + m["role"] + "）"

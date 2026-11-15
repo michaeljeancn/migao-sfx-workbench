@@ -305,12 +305,43 @@ def run_sfx_profile():
     return ok, n
 
 
+def run_mood_note():
+    """⑤ 次基调：本章「主+次」的次项要进成品音乐行（只标首条、重复不标）。"""
+    import tone_layer as tl
+
+    print("=== ⑤ 次基调 → 音乐行暗流标注 ===")
+    ok = 0
+    card = {"families": {"松弛与日常": {"type": "氛围", "genre": "轻",
+                                        "cue": "温暖、宁静", "search": "warm"}},
+            "alt_ratio": 0}
+    seg = {"role": "氛围", "role_word": "轻快", "start": 10,
+           "bgm_type": "", "bgm_genre": ""}
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok += bool(cond)
+        print("[%s] %s%s" % ("PASS" if cond else "FAIL", name,
+                              "" if cond else "  " + detail))
+
+    a = tl.music_line(seg, card, {}, first=True, mood_note="诡谲")
+    check("首条音乐行带暗流", "；暗流：诡谲" in (a or ""), str(a))
+    b = tl.music_line(seg, card, {}, first=False, mood_note="诡谲")
+    check("后续音乐行不重复标暗流", "暗流" not in (b or ""), str(b))
+    c = tl.music_line(dict(seg, role_word="诡谲"), card, {}, first=True, mood_note="诡谲")
+    check("描述词就是次基调时不再标注", "暗流" not in (c or ""), str(c))
+    d = tl.music_line(seg, card, {}, first=True, mood_note="诡谲、紧张")
+    check("多个次基调按顿号并列", "；暗流：诡谲、紧张" in (d or ""), str(d))
+    print(f"小计：{ok}/4 通过\n")
+    return ok, 4
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
     e, f = run_sfx_profile()
+    g, h = run_mood_note()
     run_book_snapshots()
-    passed, total = a + c + e, b + d + f
+    passed, total = a + c + e + g, b + d + f + h
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1
