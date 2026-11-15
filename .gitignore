@@ -68,6 +68,8 @@ __pycache__/
 /migao-sfx/.toolchain/
 
 # ---------------------------------------------------------------- 构建产物
+# 仓库根的 .build/ 是评审页重生成时的回收站（旧源页 .bak、兜底模板等，含书稿正文）
+/.build/
 /migao-sfx/.build/
 /migao-sfx/shell/zig-out/
 /migao-sfx/shell/.zig-cache/
