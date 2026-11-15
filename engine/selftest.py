@@ -335,13 +335,45 @@ def run_mood_note():
     return ok, 4
 
 
+def run_opening_mood():
+    """⑥ 首条音乐段按本章主基调定调（段首没有情绪依据时）。"""
+    import tone_layer as tl
+
+    print("=== ⑥ 首条音乐段按本章基调定调 ===")
+    ok = 0
+    seg = {"role": "情绪", "role_word": "恐惧", "start": 3, "bgm_type": "",
+           "bgm_genre": ""}
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok += bool(cond)
+        print("[%s] %s%s" % ("PASS" if cond else "FAIL", name,
+                              "" if cond else "  " + detail))
+
+    plain = "清晨的阳光透过窗户，花香顺着清风漫步在屋中，令人心旷神怡。"
+    jealous = "他抑制不住从心底泛起的恐惧，冷汗湿透了后背。"
+
+    a = tl.effective_seg(seg, plain, first=True, mood_feel="轻快、明快")
+    check("段首无情绪依据 → 用本章基调定调",
+          a["role_word"] == "轻快" and a["role"] == "氛围", str(a))
+    b = tl.effective_seg(seg, plain, first=False, mood_feel="轻快、明快")
+    check("非首条不动（各段各有场景）", b["role_word"] == "恐惧", str(b))
+    c = tl.effective_seg(seg, jealous, first=True, mood_feel="轻快、明快")
+    check("正文段首有情绪 → 听正文的", c["role_word"] == "恐惧", str(c))
+    d = tl.effective_seg(seg, plain, first=True, mood_feel="")
+    check("没判过基调 → 维持上游判断", d["role_word"] == "恐惧", str(d))
+    print(f"小计：{ok}/4 通过\n")
+    return ok, 4
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
     e, f = run_sfx_profile()
     g, h = run_mood_note()
+    i, k = run_opening_mood()
     run_book_snapshots()
-    passed, total = a + c + e + g, b + d + f + h
+    passed, total = a + c + e + g + i, b + d + f + h + k
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

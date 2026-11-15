@@ -530,7 +530,43 @@ def scan_emotion(text):
 _UNMATCHED = []
 
 
-def music_line(seg, card, tone, first=False, text="", vary=0, mood_note=""):
+def effective_seg(seg, text="", first=False, mood_feel=""):
+    """这段配乐最终该用哪个描述词。单一口径，渲染与族序预取都调它。
+
+    两条覆盖规则，顺序不能反：
+    ① 正文情绪优先：模型/规则给的风格常与正文脱节（惊慌→开心、不同场景→空旷），
+       段首正文有明确情绪词就用它替换。
+    ② 首条按本章主基调定调：分析阶段按「片」判主导情绪，一段上百行的开场戏只要
+       中段出现一句「让人战栗」，整段就被判成恐惧——清晨阳光与花香全被吞掉
+       （11-16 用户实测：第一章开场明明写「心神怡」，配乐却是惶恐、阴冷）。
+       段首才是音乐起的那一刻；段首没说过情绪，就用本章定下的味道开场。
+    两者都不命中时原样返回（不猜）。
+    """
+    hit = scan_emotion(text)
+    if hit:
+        word, role = hit
+        if (seg.get("role_word") or "").strip() != word:
+            seg = dict(seg)
+            seg["role_word"] = word
+            seg["role"] = role
+    elif first and mood_feel:
+        # 本章主基调定调：首条音乐段的描述词，正文段首没有情绪依据时按基调走。
+        # 分析阶段是按「片」判主导情绪的——一段 139 行的开场戏，只要中段出现一句
+        # 「让人战栗」，整段就被判成恐惧，清晨阳光与花香全被吞掉（11-16 用户实测：
+        # 第一章开场写着「心神怡」，配乐却是「惶恐、阴冷（情绪·恐惧）」）。
+        # 段首才是音乐起的那一刻，段首没说过情绪，就用本章定调，而不是让后文的
+        # 一个词决定整段。正文段首真有情绪（上面 hit 命中）时仍然听正文的。
+        _words = [w.strip() for w in re.split("[、,，]", mood_feel) if w.strip()]
+        _cur = (seg.get("role_word") or "").strip()
+        if _words and _cur not in _words:
+            seg = dict(seg)
+            seg["role_word"] = _words[0]
+            seg["role"] = "氛围"
+    return seg
+
+
+def music_line(seg, card, tone, first=False, text="", vary=0, mood_note="",
+               mood_feel=""):
     """生成「（音乐起）」主体文本；card 为 None 时返回 None（调用方走原逻辑）。
 
     输出格式（用户 2026-11-15 定）：
@@ -542,16 +578,8 @@ def music_line(seg, card, tone, first=False, text="", vary=0, mood_note=""):
     禁用清单：把「本书风格：…；基调：…；少用：…」塞进某一行的音乐指令里，
     等于在推荐里自述来历，用户读到的仍是重复他自己选过的东西。
     """
-    _ = first  # 见 scope：首条音乐行用它决定是否标本章暗流
-    # 正文情绪优先：模型/规则给的风格常与正文脱节（惊慌→开心、不同场景→空旷）。
-    # 若正文有明确情绪用词，就用它替换 role_word，落到对应家族，纠正上游误判。
-    hit = scan_emotion(text)
-    if hit:
-        word, role = hit
-        if (seg.get("role_word") or "").strip() != word:
-            seg = dict(seg)
-            seg["role_word"] = word
-            seg["role"] = role
+    # first 现在有两个用处：标本章暗流（见 scope）、首条按主基调定调（见 effective_seg）。
+    seg = effective_seg(seg, text, first, mood_feel)
     r = retarget(seg, card, tone, text=text, vary=vary)
     if r is None:
         return None
@@ -620,7 +648,8 @@ def resolve_tone(spec, *paths):
     return make_ctx(tone, *paths)
 
 
-def music_line_ctx(seg, ctx, first=False, text="", vary=0, mood_note=""):
+def music_line_ctx(seg, ctx, first=False, text="", vary=0, mood_note="",
+                    mood_feel=""):
     """渲染器唯一入口：ctx 为 None / 无卡时返回 None，调用方据此回退原逻辑。"""
     if not ctx:
         return None
@@ -628,7 +657,7 @@ def music_line_ctx(seg, ctx, first=False, text="", vary=0, mood_note=""):
     if card is None:
         return None
     return music_line(seg, card, tone, first=first, text=text, vary=vary,
-                       mood_note=mood_note)
+                      mood_note=mood_note, mood_feel=mood_feel)
 
 
 def tone_header(card, name=""):

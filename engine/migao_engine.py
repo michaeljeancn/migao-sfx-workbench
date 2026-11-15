@@ -846,6 +846,88 @@ def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
         return False
 
 
+def _llm_backend(st):
+    """按当前设置构造判断层 backend（与 judge.run_project 同一套口径）。
+
+    只给「评审前判样章基调」用：评审页要显示这一章什么味，成品首条音乐段也
+    要拿它定调。拿不到模型就返回 None，调用方跳过，不阻断评审。
+    """
+    endpoint = _ensure_llm(st)
+    if not endpoint:
+        return None
+    try:
+        import local_analyze as L
+    except Exception:
+        return None
+    llm, vault = _llm_cfg()
+    remote = llm.get("remote") or {}
+    model, timeout, api_key = "local", 400, ""
+    if (llm.get("mode") or "auto") == "remote":
+        model = remote.get("model") or "local"
+        try:
+            timeout = int(remote.get("timeout") or 400)
+        except Exception:
+            timeout = 400
+        if vault is not None:
+            try:
+                api_key = vault.api_key()
+            except Exception:
+                api_key = ""
+    return L.LocalServerBackend(base_url=endpoint, model=model, api_key=api_key,
+                                timeout=timeout, max_tokens=1200)
+
+
+def _judge_sample_moods(pdir, nch, st):
+    """给样章判基调：评审页显示用，也让首条音乐段按这一章的味道定调。
+
+    为什么放在评审前：章节基调以前只在出稿（判断层）时才判，于是评审页永远
+    显示「模型没判这一章」，音乐行也拿不到基调——一段上百行的开场戏，分析阶段
+    只要在中间读到一句「让人战栗」，整段就被判成恐惧，用户看到的就是
+    「清晨阳光 + 惶恐、阴冷」（11-16 用户实测）。评审是用户唯一能改基调的地方，
+    基调必须先于评审存在。
+
+    只判样章那 1–3 章（每章一次模型调用），全书基调仍由出稿时的判断层负责。
+    模型不在线就跳过：评审照出，只是基调留空、音乐行维持上游判断。
+    """
+    try:
+        import judge
+        import parse_script_docx as P
+    except Exception as e:
+        st.push("章节基调：跳过（%s）" % e)
+        return
+    proj = read_json(os.path.join(pdir, "项目.json"), {})
+    primary = proj.get("primary") or 0
+    sources = proj.get("sources") or []
+    src = ""
+    if sources and 0 <= int(primary) < len(sources):
+        src = sources[int(primary)].get("path") or ""
+    if not src and sources:
+        src = sources[0].get("path") or ""
+    if not src or not os.path.exists(src):
+        st.push("章节基调：跳过（找不到主稿）")
+        return
+    try:
+        data = P.load_script(src)
+        chs = data.get("chapters") or []
+    except Exception as e:
+        st.push("章节基调：跳过（读稿失败 %s）" % e)
+        return
+    n = max(1, min(int(nch or 1), len(chs)))
+    pairs = [(i, chs[i - 1]) for i in range(1, n + 1)]
+    backend = _llm_backend(st)
+    if backend is None:
+        st.push("章节基调：模型不在线，本次不判（评审页基调留空，出稿时会再判）")
+        return
+    try:
+        out = judge.judge_moods(pdir, pairs, None, backend, log=st.push)
+    except Exception as e:
+        st.push("章节基调：判失败（%s），评审页基调留空" % e)
+        return
+    if out:
+        st.push("章节基调：" + "；".join(
+            "第 %d 章 %s" % (no, judge.get_mood(pdir, no)) for no in sorted(out)))
+
+
 def step_analyze(ctx, st):
     # ctx = (proj, src, src_path, pdir)；ensure_md 要的是 (proj, src_path, pdir, st)。
     # 这里以前写成 ctx[:3]，把 src（一个 dict）当成了 src_path、把 src_path 当成了
@@ -869,6 +951,10 @@ def step_review(ctx, st):
 
     md, _ = ensure_md(proj, src_path, pdir, st)
     lo = SPAN["review"][0]
+
+    # 样章基调必须先于评审页：页面上「本章基调」那一行、以及首条音乐段的定调
+    # 都读它。模型不在线时静默跳过（评审照出）。
+    _judge_sample_moods(pdir, int((proj.get("settings") or {}).get("sample_chapters") or 1), st)
 
     out_dir = os.path.join(pdir, "评审")
     os.makedirs(out_dir, exist_ok=True)
