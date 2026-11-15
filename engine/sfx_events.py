@@ -298,11 +298,25 @@ EVENT_RULES = [
      "re": r"多年前|那一年|记得那(?:天|时)|往事(?:浮现|涌)|回忆(?:起|涌)",
      "sounds": ["闪回 whoosh（反向）", "混响拉远"]},
     {"id": "narr_heartbeat", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "inner",
-     "re": r"心跳(?:加快|加速|如鼓|声)|怦然心动|心口(?:一紧|发紧)",
+     "re": r"心跳(?:加快|加速|声)|怦然心动|心口(?:一紧|发紧)",
      "sounds": ["心跳（近麦）", "血液流动低频"]},
     {"id": "narr_silence", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "inner",
      "re": r"沉默(?:了)?(?:片刻|良久|许久|下来)|安静下来|没有人说话|一片死寂|空气(?:仿佛)?凝固",
      "sounds": ["空气底噪收窄", "耳鸣（安静时的自鸣）"]},
+    # 表现心情的短音效／主观听觉：用户口径明确「这类属于单点音效，不在场景
+    # 长音效范围内」，不进 scene_bed 的 1/100、不被其收编，留在 narrative
+    # 单点链路。收词刻意避开 scene_bed.EMOTION_CUES（心跳如鼓/心脏狂跳…）
+    # 与 SILENCE_CUES（万籁俱寂/连风都停了/彻底心碎…），不与之抢词。
+    {"id": "narr_tinnitus", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "inner",
+     "re": r"耳鸣|嗡的一声|耳边(?:一嗡|嗡|发嗡)|耳朵里(?:嗡|轰)|嗡鸣|脑子里嗡",
+     "sounds": ["耳鸣（高频自鸣）", "骤然抽空的留白"]},
+    {"id": "narr_hold_breath", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "inner",
+     "re": r"屏住呼吸|屏息|不敢出声|不敢喘|连呼吸都(?:停|屏|放轻)|大气都不敢出|噤声|抿住嘴",
+     "sounds": ["呼吸屏住的静默", "衣料与身体的极轻摩擦"]},
+    {"id": "narr_sound_vanish", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "inner",
+     "re": r"世界突然安静|什么也听不见|声音全都消失|声音(?:戛然而止|突然消失|一下没了)|四周(?:骤然|突然)安静",
+     "exclude": r"万籁俱寂|连风都停了|彻底心碎",
+     "sounds": ["环境声骤然抽空", "高频留白"]},
     {"id": "narr_meeting", "kind": "action", "cls": "narrative", "fams": ["narrative"], "sub": "crowd",
      "re": r"会议室|开会|会议(?:室|上)|汇报(?:工作|进度)|在座",
      "sounds": ["会议室人声远景（低通）", "椅子挪动与纸页"]},

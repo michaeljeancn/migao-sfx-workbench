@@ -47,12 +47,18 @@ PROV_DISPLAY = {
     "未知": "未知",
 }
 # 问题类型：面向后期人员，不用“桶”等开发术语
-BUCKETS = ["音乐待你确认", "音乐", "场景氛围搭建", "音效组合", "单独音效", "转场",
+BUCKETS = ["音乐待你确认", "音乐", "音乐止", "场景氛围搭建", "音效组合", "单独音效", "转场",
            "演员台词被误当音效", "名词被误判发声", "风格不对", "可能漏了音效", "其他"]
 
 
 def classify(kind, text):
     """从 (kind, text) 反推来源、可疑桶、同类触发词。"""
+    if kind == "music" and "（音乐止）" in text:
+        # 音乐止是规则按配乐段尾算出来的（render_docx 里 music_end），不是模型写的。
+        # 过去落在「音乐」桶、trigger 还是空串：用户删它时没法做同类传播，
+        # 来源还被标成「0.6B 模型成品」。单独成类，用户才能自己拿主意
+        # （音乐在哪里收，比模型推荐更该由人定）。
+        return "系统规则生成", "音乐止", "（音乐止）"
     if kind == "music":
         placeholder = "〔规则层配乐〕" in text
         prov = "规则层配乐（占位）" if placeholder else "0.6B 模型成品"
@@ -72,6 +78,11 @@ def classify(kind, text):
         m = re.search(r"）：(.*?)（", text, re.S)
         trigger = m.group(1).strip() if m else ""
         return prov, bucket, trigger
+    if kind == "sfx" and text.startswith(("（情绪长音效）", "（全静默）")):
+        # 情绪长音效（持续铺）与全静默（停止动作）属场景长音效体系，
+        # 不是点状单点音效：归「场景氛围搭建」，trigger 取整句，别按逗号截半截。
+        m = re.search(r"）：(.*?)。", text, re.S)
+        return "基调层/规则层", "场景氛围搭建", (m.group(1).strip() if m else "")
     if kind == "sfx":
         prov = "规则层（确定性）"
         bucket = "单独音效"
@@ -268,15 +279,21 @@ const ADDS=[];
 // 「音乐」必须能手工新增：用户要在没有建议的行（例第 37 行）插一段配乐。
 // 前缀与管线里 music 行的写法一致（tone_layer.music_line 用「（音乐起）：」）。
 const KINDMAP={{'单独音效':'sfx','音效组合':'sfx_combo','场景氛围搭建':'sfx_scene',
-  '转场':'transition','音乐':'music'}};
+  '转场':'transition','音乐':'music','音乐止':'music'}};
 const PREFIX={{'单独音效':'（音效）：','音效组合':'（音效·组合）：',
-  '场景氛围搭建':'（场景）：','转场':'（转场）：','音乐':'（音乐起）：'}};
-const ADDABLE=['单独音效','音效组合','场景氛围搭建','转场','音乐'];
+  '场景氛围搭建':'（场景）：','转场':'（转场）：','音乐':'（音乐起）：',
+  '音乐止':'（音乐止）'}};
+// 「音乐止」与「音乐」同 kind（都是 music 行），但是另一种建议：
+// 一段配乐该在哪里收，用户比模型更有数。
+const ADDABLE=['单独音效','音效组合','场景氛围搭建','转场','音乐','音乐止'];
 var CARDINFO={{}};   // uid → {{line,kind}}，供“新增其他类型”确定行号/排除同类
 let ADDUID=0;
 // 只有拿到本项目的数据才会构建两列；没有数据时保持空壳
 function buildReviewDOM(){{
-VIEW = SEED.filter(function(r){{return !(r.kind==='music' && r.after);}});
+VIEW = SEED.slice();
+// 音乐止不再滤掉（过去是 SEED.filter 排除 kind==='music' && after）。
+// 音乐在哪里收，比模型推荐更该由人定：评审页要能看到每一处音乐止，
+// 能改位置、能删、也能在别处手动加一条。
 byLine={{}};
 VIEW.forEach(function(r){{byLine[r.line]=byLine[r.line]||[];byLine[r.line].push(r);}});
 // 索引
@@ -536,7 +553,7 @@ function onDisp(uid){{
   }}else if(val==='add'){{
     sub.style.display='block';
     const info=CARDINFO[uid]||{{}};
-    const opts=ADDABLE.filter(function(t){{return KINDMAP[t]!==info.kind;}});
+    const opts=ADDABLE.filter(function(t){{return t==='音乐止'||KINDMAP[t]!==info.kind;}});
     sub.innerHTML='<span class="acts-label">在本行再加一条【不同类型】的建议（本条保留不动）：</span>'+
       '<select id="addkind'+uid+'">'+opts.map(function(t){{return '<option>'+t+'</option>';}}).join('')+'</select> '+
       '<input id="addtext'+uid+'" class="addinput" placeholder="描述，例如：传送门的嗡鸣声"> '+
@@ -553,6 +570,7 @@ function onDisp(uid){{
 // 描述自己带了「（xx）：」前缀（例如写「（音乐止）」）就不再套一层，避免出现双前缀。
 function addText(type,desc){{
   desc=String(desc||'').trim();
+  if(type==='音乐止')return '（音乐止）';   // 音乐止只是一行标记，不带描述
   return /^（[^）]{{1,8}}）：/.test(desc)?desc:(PREFIX[type]||'（音效）：')+desc;
 }}
 // 新增条目的 uid 用 'a' 前缀：不能与 SEED 的数字 uid 撞车（评审页靠 uid 定位 DOM）。
@@ -562,9 +580,10 @@ function confirmAddInline(uid){{
   const sel=document.getElementById('addkind'+uid), inp=document.getElementById('addtext'+uid);
   if(!sel||!inp)return;
   const type=sel.value, desc0=inp.value.trim();
-  if(!desc0){{alert('请填写要新增的描述');return;}}
-  if(KINDMAP[type]===info.kind){{alert('同一类型请用「修改」，不要重复新增');return;}}
-  const desc=(KINDMAP[type]==='music')?enrichMusicDesc(desc0):desc0;
+  const isEnd=(type==='音乐止');
+  if(!desc0 && !isEnd){{alert('请填写要新增的描述');return;}}
+  if(!isEnd && KINDMAP[type]===info.kind){{alert('同一类型请用「修改」，不要重复新增');return;}}
+  const desc=isEnd?'':((KINDMAP[type]==='music')?enrichMusicDesc(desc0):desc0);
   const entry={{line:info.line,type:type,kind:KINDMAP[type],text:addText(type,desc),
     note:'',bucket:type,disposition:'add',uid:nextAddUid(),after:false,provenance:'用户新增'}};
   ADDS.push(entry);
@@ -601,11 +620,12 @@ window.__reviewAdds=function(){{return ADDS;}};
 window.__addTypes=function(){{return ADDABLE.slice();}};
 window.__addSuggestion=function(line,type,desc){{
   desc=String(desc||'').trim();
-  if(!desc)return {{ok:false,msg:'先写一句描述再添加'}};
   if(!KINDMAP[type])return {{ok:false,msg:'请选择建议类型'}};
+  const isEnd=(type==='音乐止');            // 音乐止不需要描述，只要行号
+  if(!desc && !isEnd)return {{ok:false,msg:'先写一句描述再添加'}};
   const ln=Number(line);
   if(!isFinite(ln)||ln<1)return {{ok:false,msg:'行号不对'}};
-  if(KINDMAP[type]==='music')desc=enrichMusicDesc(desc);
+  if(!isEnd && KINDMAP[type]==='music')desc=enrichMusicDesc(desc);
   const entry={{line:ln,type:type,kind:KINDMAP[type],text:addText(type,desc),
     note:'',bucket:type,disposition:'add',uid:nextAddUid(),after:false,provenance:'用户新增'}};
   ADDS.push(entry);
@@ -617,10 +637,11 @@ window.__updateSuggestion=function(uid,type,desc){{
   const e=ADDS.find(function(x){{return String(x.uid)===String(uid);}});
   if(!e)return {{ok:false,msg:'这条新增已经不在了'}};
   desc=String(desc||'').trim();
-  if(!desc)return {{ok:false,msg:'先写一句描述再保存'}};
   if(!KINDMAP[type])return {{ok:false,msg:'请选择建议类型'}};
+  const isEnd=(type==='音乐止');
+  if(!desc && !isEnd)return {{ok:false,msg:'先写一句描述再保存'}};
   e.type=type;e.kind=KINDMAP[type];e.bucket=type;
-  if(KINDMAP[type]==='music')desc=enrichMusicDesc(desc);
+  if(!isEnd && KINDMAP[type]==='music')desc=enrichMusicDesc(desc);
   e.text=addText(type,desc);
   const c=document.getElementById('addcard'+uid);
   if(c){{
@@ -759,10 +780,14 @@ def main():
     recs = []
     counts = None
     fam_seen = {}          # 同族配乐跨章累计，评审页与成品口径一致
+    # 章序（从 1 起，全书口径）：章节基调存在项目根的 章节基调.json 里，
+    # 键就是章序字符串。评审页只出 1 章或头 3 章，但键必须对得上全书。
+    chno_of = {id(c): i for i, c in enumerate(data["chapters"], 1)}
     for ch in chapters_to_do:
         # 章标题作为分隔标记插入（用标题自身的行号，与正文段落不冲突）。
         sample_lines.append({"line": ch.get("line"), "text": ch.get("title", ""),
-                             "sep": True, "runs": []})
+                             "sep": True, "runs": [],
+                             "chapter": chno_of.get(id(ch), 0)})
         sample_lines.extend([
             {"line": p.get("line"), "text": p.get("text", ""),
              "runs": p.get("runs") or []}

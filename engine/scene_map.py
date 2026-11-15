@@ -201,6 +201,13 @@ def _polarity(text):
     return 1 if pos > neg else -1
 
 
+def _mood_word(text, sign):
+    """取一个代表词，让判断层看到「凭什么判这是情绪反转」。"""
+    pat = MOOD_POS if sign > 0 else MOOD_NEG
+    m = pat.search(text or "")
+    return m.group(0) if m else ""
+
+
 def detect(paragraphs, config=None):
     """返回 (scenes, transitions)。
 
@@ -232,23 +239,34 @@ def detect(paragraphs, config=None):
 
         hit_place = None
         hit_enter = hit_leave = False
+        # 记下**命中的那个词**：判断层要拿 why 去复核，只写「进入未指明场所」
+        # 等于让它凭空猜（实测 4B 对这种候选全盖章「是」）。
+        enter_word = leave_word = ""
         for cl in _clauses(t):
             kind, w = place_in(cl)
             if kind and hit_place is None:
                 hit_place = kind
-            if ENTER_RE.search(cl):
-                hit_enter = True
-            if LEAVE_RE.search(cl):
-                hit_leave = True
+            if not enter_word:
+                mw = ENTER_RE.search(cl)
+                if mw:
+                    hit_enter, enter_word = True, mw.group(0)
+            if not leave_word:
+                mw = LEAVE_RE.search(cl)
+                if mw:
+                    hit_leave, leave_word = True, mw.group(0)
         # 整行没命中场所词时，再试一次整行（分句可能把「走进」和「大厅」切开）
         if hit_place is None:
             kind, w = place_in(t)
             if kind:
                 hit_place = kind
-        if not hit_enter and ENTER_RE.search(t):
-            hit_enter = True
-        if not hit_leave and LEAVE_RE.search(t):
-            hit_leave = True
+        if not enter_word:
+            mw = ENTER_RE.search(t)
+            if mw:
+                hit_enter, enter_word = True, mw.group(0)
+        if not leave_word:
+            mw = LEAVE_RE.search(t)
+            if mw:
+                hit_leave, leave_word = True, mw.group(0)
 
         # 每行命中的场所都记下来：它是「这段戏发生在哪」的直接证据。
         # 章首段往往没有位移动词（「我在实验室里坐了一整夜」直接开始），
@@ -257,11 +275,14 @@ def detect(paragraphs, config=None):
             place_hint[ln] = hit_place
 
         if hit_leave and hit_place:
-            boundaries.append((ln, "place", hit_place, "离开「%s」" % hit_place))
+            boundaries.append((ln, "place", hit_place,
+                               "离开「%s」（命中「%s」）" % (hit_place, leave_word or "离开")))
         elif hit_enter and hit_place:
-            boundaries.append((ln, "place", hit_place, "进入「%s」" % hit_place))
+            boundaries.append((ln, "place", hit_place,
+                               "进入「%s」（命中「%s」）" % (hit_place, enter_word or "进入")))
         elif hit_enter and not hit_place:
-            boundaries.append((ln, "place", None, "进入未指明场所"))
+            boundaries.append((ln, "place", None,
+                               "有位移词「%s」，但没写出场所" % (enter_word or "?")))
         else:
             m = TIME_RE.search(t)
             if m:
@@ -270,7 +291,9 @@ def detect(paragraphs, config=None):
                 pol = _polarity(t)
                 if (pol and last_polarity and pol != last_polarity
                         and (last_mood_line is None or ln - last_mood_line >= MOOD_GAP)):
-                    boundaries.append((ln, "mood", hit_place, "情绪反转"))
+                    _w = _mood_word(t, pol)
+                    boundaries.append((ln, "mood", hit_place,
+                                       "情绪反转（%s）" % (_w or "极性翻转")))
                     last_mood_line = ln
                 if pol:
                     last_polarity = pol

@@ -147,6 +147,37 @@ MD_ENGINE_FILES = ("sfx_tool.py", "local_analyze.py")
 # 影响评审页与出稿 Word 的模块；这组变化只需重生成页面（分钟级），不该逼用户重算全书。
 PAGE_ENGINE_FILES = ("review_harness.py", "render_docx.py",
                      "precision.py", "sfx_events.py", "tone_layer.py")
+
+
+def expected_scripts():
+    """引擎脚本清单的唯一真源：build_engine.py 里的 SCRIPTS 字面量。
+
+    11-15 实测：_engine_dist/engine.json 与交付包里都是 11-14 的旧清单，
+    新增的 scene_bed.py / tone_schema.py / book_rules.py 根本没进包；
+    而 step_verify 只遍历 engine.json 列出的脚本，于是「缺模块」也不会被拦，
+    用户双击 exe 跑的是旧引擎、全程零报错。这里不再维护第二份清单。
+    """
+    path = os.path.join(PROTO, "build_engine.py")
+    try:
+        tree = ast.parse(io.open(path, "rb").read())
+    except Exception:
+        return []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "SCRIPTS" for t in node.targets):
+            try:
+                return [str(x) for x in ast.literal_eval(node.value)]
+            except Exception:
+                return []
+    return []
+
+
+# SCRIPTS 里没被显式分组的模块一律归入 PAGE 组：新增模块不必再手工加两处清单。
+# PAGE 组只「提示重生成页面、不中止」，扩大它安全；MD 组会逼用户重算全书
+# （约 18 分钟），必须保持最小，只放真正参与 md 生成的两个模块。
+_EXTRA_PAGE = tuple(n for n in expected_scripts()
+                    if n not in MD_ENGINE_FILES and n not in PAGE_ENGINE_FILES)
+PAGE_ENGINE_FILES = PAGE_ENGINE_FILES + _EXTRA_PAGE
 REVIEW_PAGE = os.path.join(PROTO, "评审_主书_第一章.html")
 
 # 纯输出语句不参与计算；改这些函数里的提示文案不该触发新鲜度闸门。
@@ -555,6 +586,19 @@ def check_pane_structure(path):
 
 def step_verify(stamp):
     log("\n[6/6] 校验五处页面指纹 + 可运行性闸门")
+    # 引擎清单放在最前面查：旧 engine.json 会让下面的逐脚本校验静默跳过新模块，
+    # 而 --verify 常在页面指纹不一致时提前退出，放后面就永远看不到这条。
+    man = json.load(open(ENGINE_MANIFEST, encoding="utf-8"))
+    expected = expected_scripts()
+    if expected:
+        missing = [n for n in expected if n not in man["scripts"]]
+        if missing:
+            die("引擎清单过期：build_engine.SCRIPTS 有 %d 项，"
+                "_engine_dist/engine.json 缺 %d 项（%s）。\n"
+                "      这些脚本不会被打进交付包，旧清单还会让逐脚本校验静默跳过。\n"
+                "      处理：先跑 python build_engine.py，再发布"
+                % (len(expected), len(missing), ", ".join(missing)))
+        log("  engine.json  %d 个脚本与源码清单一致" % len(expected))
     # 先查可运行性：缺资源时给出用户能直接照做的错误，而不是泛化的「旧版本页面」。
     # 2026-11-12 真机实测：把构建输出 exe 同级的 index.html 移走，--verify 退出码 1 并中止。
     for exe_path, label in ((RUN_EXE, "交付包 exe"), (EXE, "构建输出 exe")):
@@ -599,7 +643,6 @@ def step_verify(stamp):
 
     # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
     # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。
-    man = json.load(open(ENGINE_MANIFEST, encoding="utf-8"))
     for base, label in ((os.path.join(PKG_DIR, "bin"), "交付包"),
                         (os.path.join(SHELL, "zig-out", "bin"), "构建输出")):
         py = os.path.join(base, "engine", "python", "python.exe")
@@ -607,11 +650,16 @@ def step_verify(stamp):
         for p in (py, script):
             if not os.path.exists(p):
                 die("可运行性：%s 同级缺少 %s → 点「保存基调」会没有任何反应" % (label, p))
-        bad = [n for n, want in man["scripts"].items()
-               if sha256_file(os.path.join(base, "engine", "app", n))[:12] != want]
+        app_dir = os.path.join(base, "engine", "app")
+        check_names = expected or list(man["scripts"])
+        absent = [n for n in check_names if not os.path.exists(os.path.join(app_dir, n))]
+        if absent:
+            die("可运行性：%s 的 engine/app 缺脚本：%s" % (label, ", ".join(absent)))
+        bad = [n for n in check_names
+               if sha256_file(os.path.join(app_dir, n))[:12] != man["scripts"].get(n)]
         if bad:
             die("引擎脚本与 _engine_dist 不一致（%s）：%s" % (label, ", ".join(bad)))
-        log("  %-12s engine OK（%d 个脚本 + Python 运行时）" % (label + "引擎", len(man["scripts"])))
+        log("  %-12s engine OK（%d 个脚本 + Python 运行时）" % (label + "引擎", len(check_names)))
     return True
 
 
