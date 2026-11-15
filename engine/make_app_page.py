@@ -990,7 +990,7 @@ FOOTER = """<footer class="statusbar">
 <div class="modal" id="setModal" hidden>
   <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="about-name">设置</div>
-    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。不填也能用：默认自动找本地模型，找不到就走规则。</div>
+    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3-4B-Instruct-2507：软件自己找，找不到就走规则。</div>
     <div class="proj-grid">
       <div class="k">分析引擎</div>
       <select id="stMode">
@@ -1002,7 +1002,7 @@ FOOTER = """<footer class="statusbar">
       <div class="k">本地运行时</div>
       <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
       <div class="k">本地模型</div>
-      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 文件的完整路径；留空＝自动查找">
+      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3-4B-Instruct-2507">
       <div class="k">云端地址</div>
       <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
       <div class="k">模型名</div>
@@ -3305,14 +3305,14 @@ JS = """
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
-      +'<h3>七、设置：换模型 / 接云端大模型</h3>'
-      +'<div class="step">平时不用管：软件会自己找本地模型，找不到就用规则方式出稿（快，但判断粗一些）。'
-      +'想换模型或接云端服务，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「工具 → 设置…」。'
+      +'<h3>七、设置：接云端大模型（本地固定 4B）</h3>'
+      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3-4B-Instruct-2507</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
+      +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「工具 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
       +'① <b>分析引擎</b>四选一：自动（默认）／只用本地／用云端／关掉模型只走规则。<br>'
-      +'② <b>本地模型</b>：填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找；' 
-      +'点「自动检测模型」能看你电脑上已经找到的是哪两个，再决定要不要改。<br>'
+      +'② <b>本地模型</b>：填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找 4B；' 
+      +'点「自动检测模型」能看你电脑上找到的是哪一个，再决定要不要改。<br>'
       +'③ <b>云端接口</b>：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
       +'Key 只有这台电脑能解开（Windows 本机加密），换电脑要重新填。<br>'
       +'④ 设置存在 <code>%APPDATA%\\米糕声音坊\\音效工作台\\设置.json</code>，<b>不随项目走</b>；'
