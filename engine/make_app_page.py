@@ -330,6 +330,7 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   padding:8px 12px;background:var(--paper);border:1px solid var(--oat);
   border-radius:var(--r-card)}
 .ms-chmood .k{font-size:13.5px;font-weight:600;color:var(--ink-80)}
+.ms-chmood .k2{font-size:13px;color:var(--ink-50);margin-left:-3px}
 .ms-chmood select{font-size:13.5px;padding:5px 9px;border:1px solid var(--oat);
   border-radius:var(--r-btn);background:var(--paper);color:var(--ink);font-family:inherit}
 .ms-chmood select:focus{outline:2px solid var(--fin);outline-offset:1px;border-color:var(--fin)}
@@ -2287,15 +2288,21 @@ JS = """
     var no=(ch&&ch.chapter)?String(ch.chapter):'';
     if(!no)return '';
     var cur=chMoodOf(no);
-    var opts='<option value=""'+(cur?'':' selected')+'>未判（选一个）</option>'
-      +(TONEOPTS.moods||[]).map(function(x){
-        return '<option value="'+x.k+'"'+((cur&&cur.mood===x.k)?' selected':'')+'>'
-          +esc(x.label)+'</option>';
-      }).join('');
+    // 主/次两个下拉：一章可以同时是「轻松为主、底下有诡谲的暗流」，
+    // 单下拉表达不了（用户 2026-11-15 的第一章就是这个组合）。
+    function sel(cls,val,ph){
+      var v=val||'';
+      var o='<option value=""'+(v?'':' selected')+'>'+esc(ph)+'</option>'
+        +(TONEOPTS.moods||[]).map(function(x){
+          return '<option value="'+x.k+'"'+(v===x.k?' selected':'')+'>'
+            +esc(x.label)+'</option>';
+        }).join('');
+      return '<select class="'+cls+'" data-ch="'+esc(no)+'">'+o+'</select>';
+    }
     return '<div class="ms-chmood" data-ch="'+esc(no)+'">'
       +'<span class="k">本章基调</span>'
-      +'<select class="chmood" data-ch="'+esc(no)+'" '
-      +'title="这一章的音乐与音效基调；改了只影响这一章">'+opts+'</select>'
+      +'<span class="k2">主</span>'+sel('chmood',cur?cur.mood:'','未判（选一个）')
+      +'<span class="k2">次</span>'+sel('chmood2',(cur&&cur.mood2)?cur.mood2:'','无（只一种味）')
       +'<span class="src'+(cur?(' '+esc(cur.src||'')):'')+'" data-src="'+esc(no)+'">'
       +esc(chMoodSrcText(cur))+'</span>'
       +'<span class="tip">第 '+esc(no)+' 章 · 只影响这一章，不动全书</span></div>';
@@ -2325,16 +2332,20 @@ JS = """
   // 所以写前要**重读一次**再并入这一章——出稿时判断层可能刚判好别的章，
   // 拿着打开项目时那份旧表整份覆盖，会把模型刚写的结果冲掉。
   // src:"user" 是铁律标记：judge.set_mood 见到 user 记录就不许模型再改。
-  function setChapterMood(no,key){
+  function setChapterMood(no,key,key2){
     no=String(no||'');
     if(!no)return;
     function patch(base){
       if(!base||typeof base!=='object')base={};
       base.schema='migao.chapter_moods/1';
       base.chapters=(base.chapters&&typeof base.chapters==='object')?base.chapters:{};
-      if(key)base.chapters[no]={mood:key,src:'user',conf:1.0,
-        note:(base.chapters[no]||{}).note||''};
-      else delete base.chapters[no];
+      if(key){
+        var rec={mood:key,src:'user',conf:1.0,
+          note:(base.chapters[no]||{}).note||''};
+        // 次基调只在和主基调不同时存，避免「主轻松、次轻松」这种无意义记录。
+        if(key2&&key2!==key)rec.mood2=key2;
+        base.chapters[no]=rec;
+      }else delete base.chapters[no];
       return base;
     }
     CHMOOD=patch(CHMOOD||{});
@@ -2439,8 +2450,14 @@ JS = """
       // 基调是书级信息，和逐条处置不是一件事，漏点确认也不该丢。
       box.addEventListener('change',function(e){
         var s=e.target;
-        if(!s||!s.classList||!s.classList.contains('chmood'))return;
-        setChapterMood(s.getAttribute('data-ch'),s.value);
+        if(!s||!s.classList)return;
+        // 主、次两个下拉都走这里：永远**一起读**再提交，
+        // 这样先选次、后选主也不会把次丢掉（写入侧只认一次完整状态）。
+        if(!s.classList.contains('chmood')&&!s.classList.contains('chmood2'))return;
+        var no=s.getAttribute('data-ch');
+        var m=document.querySelector('.chmood[data-ch="'+no+'"]');
+        var m2=document.querySelector('.chmood2[data-ch="'+no+'"]');
+        setChapterMood(no,m?m.value:'',m2?m2.value:'');
       });
     }
     syncBlocks();

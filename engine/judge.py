@@ -550,16 +550,27 @@ def _mood_line(mood):
 
     为什么值得单独给一行：整章基调是「这一章整体什么感觉」，而逐段候选只能
     看到 ±几行。不给它，模型会把一章里唯一的轻松段落也按全书基调压暗。
+
+    mood 可能是「主+次」复合串（"light+weird"）：主基调定取舍，次基调只当暗流。
+    没有这一层，一章「轻松为主、底下发凉」的戏会被判成纯轻松，音乐就飘了。
     """
     try:
         import tone_schema as TS
-        mi = TS.mood_info(mood) if mood else None
     except Exception:
-        mi = None
-    if not mi:
         return ""
-    return "【本章基调】%s（%s）——判断时以此为准：%s\n\n" % (
-        mi["label"], mi["hint"], mi["verdict"])
+    keys = [p for p in str(mood or "").split("+") if TS.mood_key(p)]
+    infos = [TS.mood_info(k) for k in keys]
+    if not infos:
+        return ""
+    if len(infos) == 1:
+        mi = infos[0]
+        return "【本章基调】%s（%s）——判断时以此为准：%s\n\n" % (
+            mi["label"], mi["hint"], mi["verdict"])
+    a, b = infos[0], infos[1]
+    return ("【本章基调】%s为主（%s），底下另有%s的暗流（%s）——"
+            "以%s为准：%s；%s只作底色，不要喧宾夺主\n\n" % (
+                a["label"], a["hint"], b["label"], b["hint"],
+                a["label"], a["verdict"], b["label"]))
 
 
 # ---------------------------------------------------------------------------
@@ -1255,8 +1266,39 @@ MOOD_SCHEMA = "migao.chapter_moods/1"
 _MOOD_SYS = (
     "你是有声书编辑。读一段小说节选，判断这一章**整体**是什么基调。\n"
     "基调只描述这一章读起来的整体感觉，不是全书风格，也不是某个段落的气氛。\n"
-    "只能从给定选项里挑一个词，不要自创、不要解释、不要输出别的字。\n"
+    "判断时站在主角的位置上：看他此刻是什么心情，不是旁人看着有多可怕。\n"
+    "只能从给定选项里挑词，不要自创、不要解释。\n"
 )
+
+
+def _mood_tone_ctx(card):
+    """整体基调 → 判章节基调时的校准块（含「这一章该怎么读」的视角）。
+
+    用户 2026-11-15：整体基调是「瑰丽冒险+反英雄」，模型却把 76% 的章判成
+    「诡谲」。根因是这里——判基调的 prompt 只喂了【可选基调】【标题】【节选】，
+    从来没用过 card 里的整体基调，每章都在真空里判。真空里读怪物和血腥，当然
+    只剩「诡谲」；可这本书的主角是反英雄，他根本不害怕。
+    视角文本来自 tone_schema._TONE_POV（跟基调种类走，不针对某本书）。
+    """
+    try:
+        import tone_schema as TS
+    except Exception:
+        return ""
+    tones = card.get("book_tones") or card.get("tones") or []
+    rows, pows = [], []
+    for t in tones:
+        d = TS.BOOK_TONES.get(t) or {}
+        if not d:
+            continue
+        rows.append("%s（%s）" % (d.get("label") or t, d.get("hint") or ""))
+        if d.get("pov"):
+            pows.append(d["pov"])
+    if not rows:
+        return ""
+    out = "【全书基调】%s\n" % " + ".join(rows)
+    for p in pows:
+        out += "【判断视角】%s\n" % p
+    return out
 
 
 def mood_path(pdir):
@@ -1304,15 +1346,29 @@ def save_moods(pdir, data):
 
 
 def get_mood(pdir, ch):
-    """某章已定的基调 key（可能为空串）。"""
+    """某章已定的基调。有次基调时返回「主+次」复合串（"light+weird"）。
+
+    复合串是刻意的：判断层的上下文、指纹、出稿查缓存都只搬这一个字符串，
+    主/次任一变化都会让指纹变、旧裁定自动作废，不用在四处各传一个参数。
+    """
     d = load_moods(pdir)
-    return (((d.get("chapters") or {}).get(str(ch)) or {}).get("mood")) or ""
+    rec = ((d.get("chapters") or {}).get(str(ch)) or {})
+    main = (rec.get("mood") or "").strip()
+    sub = (rec.get("mood2") or "").strip()
+    if not main:
+        return ""
+    if sub and sub != main:
+        return main + "+" + sub
+    return main
 
 
-def set_mood(pdir, ch, mood, src="model", conf=0.0, note="", force=False):
+def set_mood(pdir, ch, mood, src="model", conf=0.0, note="", force=False,
+             mood2=""):
     """写一章基调。**用户改过的默认不许被模型覆盖**——memory 里的铁律：
     用户改过就是肯定他要那种感觉，模型没有资格推翻。
 
+    mood2 是可选的次基调（如「轻松为主、底下有诡谲的暗流」），跟主基调一起存，
+    出稿时只影响这一章的判断上下文与指纹。
     返回写入后的记录（dict）。被拒绝覆盖时返回旧记录，不报错。
     """
     d = load_moods(pdir)
@@ -1322,6 +1378,9 @@ def set_mood(pdir, ch, mood, src="model", conf=0.0, note="", force=False):
         return old
     rec = {"mood": mood, "src": src,
            "conf": round(float(conf or 0), 2), "note": note or ""}
+    m2 = (mood2 or "").strip()
+    if m2 and m2 != mood:
+        rec["mood2"] = m2
     d.setdefault("chapters", {})[k] = rec
     save_moods(pdir, d)
     return rec
@@ -1346,50 +1405,117 @@ def _digest(chapter, n=40):
     return "\n".join(out)
 
 
-def parse_mood(raw):
-    """从模型回复里取基调 key。按标签长度优先匹配，避免「空」吃掉「空灵」。"""
-    best, blen = "", 0
+_RE_MOOD_MAIN = re.compile(r"主(?:基调)?\s*[:：]\s*([^\n｜|，,。]+)")
+_RE_MOOD_SUB = re.compile(r"次(?:基调)?\s*[:：]\s*([^\n｜|，,。]+)")
+
+
+def _pick_mood(s):
+    """在一小段文字里找基调 key，按标签长度优先，避免短标签吃掉长标签。"""
     try:
         import tone_schema as TS
-        items = TS.CHAPTER_MOODS.items()
     except Exception:
         return ""
-    text = raw or ""
-    for k, v in items:
+    best, blen = "", 0
+    for k, v in TS.CHAPTER_MOODS.items():
         lab = v.get("label") or ""
-        if lab and lab in text and len(lab) > blen:
+        if lab and lab in (s or "") and len(lab) > blen:
             best, blen = k, len(lab)
     return best
 
 
+def parse_moods(raw):
+    """从模型回复里取 (主基调, 次基调)。次基调可以为空。
+
+    先认「主：X / 次：Y」这种结构（正常路径）；模型不听话时退回「全文出现过的
+    标签」，按出现先后取第一个当主、下一个不同的当次。
+    用户 2026-11-15：一章可以同时是「轻松+诡谲」（轻松优先），单标签表达不了。
+    """
+    try:
+        import tone_schema as TS
+    except Exception:
+        return "", ""
+    text = raw or ""
+    main = sub = ""
+    m = _RE_MOOD_MAIN.search(text)
+    if m:
+        main = _pick_mood(m.group(1))
+    s = _RE_MOOD_SUB.search(text)
+    if s:
+        sub = _pick_mood(s.group(1))
+    if not main:
+        pos = []
+        for k, v in TS.CHAPTER_MOODS.items():
+            lab = v.get("label") or ""
+            i = text.find(lab) if lab else -1
+            if i >= 0:
+                pos.append((i, -len(lab), k))
+        pos.sort()
+        if pos:
+            main = pos[0][2]
+            for _, _, k in pos[1:]:
+                if k != main:
+                    sub = k
+                    break
+    if sub == main:
+        sub = ""
+    return main, sub
+
+
+def parse_mood(raw):
+    """兼容旧调用：只要主基调。"""
+    return parse_moods(raw)[0]
+
+
 def judge_moods(pdir, pairs, tone, backend, log=None, force=False,
                 no_think=True):
-    """逐章判基调。pairs = [(章序, chapter), ...]，返回 {章序: key}。
+    """逐章判基调。pairs = [(章序, chapter), ...]，返回 {章序: 复合基调}。
 
     已有 user 记录、或已有 model 记录且非 force 的章，不重复调模型——
     判基调是额外一次调用，20 章就是 20 次，能省则省。
+
+    **user 记录连 force 也不动**：用户只对样章负责（他看得到的那一两章），
+    全书其余章节永远是模型的活。force 只是「重判模型判过的章」，不是「推翻用户」。
     """
     try:
         import tone_schema as TS
     except Exception:
         return {}
-    card = _card_of(tone) or {}
+    # load_tone_card 返回 (名字, 卡) 元组，必须过一遍 _card_of 才是卡本体。
+    card = _card_of(tone) or _card_of(load_tone_card(pdir)) or {}
+    # 整体基调没取到就退回项目卡：传 None 的调用点（run_project）本来就不带卡，
+    # 而「这本书是什么气质」恰恰是判每章基调的底座，不能缺。
     tones = card.get("book_tones") or card.get("tones") or []
+    ctx = _mood_tone_ctx(card)
     opts = "\n".join("%s（%s）" % (v["label"], v["hint"])
                      for v in TS.CHAPTER_MOODS.values())
     out = {}
+    dist = {}
     for no, ch in pairs:
         cur = (load_moods(pdir).get("chapters") or {}).get(str(no)) or {}
-        if cur.get("mood") and not force:
-            out[no] = cur["mood"]
+        if cur.get("mood") and (cur.get("src") == "user" or not force):
+            out[no] = get_mood(pdir, no)
+            dist[out[no].split("+")[0]] = dist.get(out[no].split("+")[0], 0) + 1
             continue
-        prompt = ("【可选基调】\n%s\n\n【本章标题】%s\n\n【本章节选】\n%s\n\n"
-                  "只输出一个基调词。" % (opts, ch.get("title") or "", _digest(ch)))
-        key, conf = "", 0.0
+        prompt = (
+            ctx
+            + "【可选基调】\n" + opts + "\n\n"
+            + "【本章标题】%s\n\n" % (ch.get("title") or "")
+            + "【本章节选】\n%s\n\n" % _digest(ch)
+            + "【判断要求】\n"
+            + "1. 基调是这一章读起来的整体感觉，不是全书气质，也不是某一段的气氛。\n"
+            + "2. 站在主角的位置：他此刻是什么心情，不是旁人看着有多可怕。\n"
+            + "3. 全书基调只是底色，不要求每章都贴近它；这一章明显更轻、更亮、更燃，就照实判。\n"
+            + "4. 不要因为前几章是某个味就一路沿用，每章按自己的正文判。\n"
+            + "5. 看这一章**主导发生的事和主导情绪**，不是它的题材名词——魔法、亡灵、\n"
+            + "   贵族、神灵这些词本身不是基调。\n"
+            + "6. 「惊艳」只给真正出现奇观、被震到的那一下；设定交代、术语解释不算。\n\n"
+            + "【回答格式】\n主：<一个基调词>\n"
+            + "次：<另一层并存的味，没有就不写这一行>\n")
+        key, key2, conf = "", "", 0.0
         try:
             raw = backend.complete(_MOOD_SYS + ("/no_think\n" if no_think else ""),
                                    prompt)
-            key = parse_mood(raw)
+            key, key2 = parse_moods(raw)
             conf = 0.8 if key else 0.0
         except Exception as e:
             if log:
@@ -1401,11 +1527,27 @@ def judge_moods(pdir, pairs, tone, backend, log=None, force=False,
             # 让界面知道这不是模型判的，用户可以放心改。
             key = TS.tone_mood(tones) if tones else "daily"
             src, conf = "default", 0.0
-        set_mood(pdir, no, key, src=src, conf=conf)
-        out[no] = key
+        rec = set_mood(pdir, no, key, src=src, conf=conf, mood2=key2)
+        out[no] = get_mood(pdir, no)
+        dist[key] = dist.get(key, 0) + 1
         if log:
+            lab = TS.mood_info(key)["label"]
+            if key2:
+                lab += " + " + TS.mood_info(key2)["label"]
             log("章节基调：第 %d 章 %s → %s（%s）"
-                % (no, ch.get("title") or "", TS.mood_info(key)["label"], src))
+                % (no, ch.get("title") or "", lab,
+                   (rec or {}).get("src") or src))
+    # 塌缩体检：单一基调占 6 成以上就说明判断层又在「一本书一个味」，
+    # 这是用户 2026-11-15 明确指出的问题（当时 76% 诡谲），不能静默过去。
+    # 阈值定 60% 而不是 50%：瑰丽冒险类的奇观长篇「惊艳」占一半是合理的，
+    # 50% 会天天误报，报多了就等于没报。
+    if dist and log and sum(dist.values()) >= 10:
+        top, n = max(dist.items(), key=lambda kv: kv[1])
+        if n * 10 >= sum(dist.values()) * 6:
+            log("章节基调：⚠ %s 占 %d/%d（%.0f%%）——单一基调过密，"
+                "检查整体基调与判断视角是否生效"
+                % (TS.mood_info(top)["label"], n, sum(dist.values()),
+                   100.0 * n / sum(dist.values())))
     return out
 
 
