@@ -67,7 +67,7 @@ TONE_OPTS_JSON = json.dumps({
     "categories": _opts(tone_layer.CATEGORIES),
     # 基调/风格/整体基调/大风格四层枚举一律取 tone_schema（单一真源），
     # 不在界面里另抄一份：抄一份必然和判断层漂移（用户 2026-11-15 定的新清单）。
-    "moods": _opts(tone_schema.CHAPTER_MOODS),      # 章节基调 11 项（每章默认值）
+    "moods": _opts(tone_schema.CHAPTER_MOODS),      # 章节基调 11 项（评审页逐章改）
     "styles": _opts(tone_schema.MUSIC_STYLES),      # 音乐风格 14 项
     "tones": _opts(tone_schema.BOOK_TONES),         # 整体基调 10 项（全书气质）
     "classes": _opts(tone_schema.GENRE_CLASSES),    # 大风格 6 项（由类型映射）
@@ -630,7 +630,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .tone-grade-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-grade-hint b{color:var(--ink-80);font-weight:600}
 .tone-grade-hint .g-note{display:block;margin-top:3px;color:var(--ink-30)}
-/* 层级说明：大风格 / 整体基调 / 章节基调的「这是哪一层」提示，贴在对应控件下面。
+/* 层级说明：大风格 / 整体基调的「这是哪一层」提示，贴在对应控件下面。
    字号 13 是辅助信息下限，不再往下压。 */
 .tone-hint{font-size:13px;line-height:1.75;color:var(--ink-50);margin-top:-8px}
 .tone-hint b{color:var(--ink-80);font-weight:600}
@@ -821,7 +821,8 @@ MIDPANES = """  </div>
   <div class="pane-head em" style="margin-top:0">★ 主文稿决定全书基调与成品；切到主文稿后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动；至少要保留一份。</div>
 </section>
 <section id="pane-tone" class="pane">
-  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 大风格（自动归属）→ 整体基调（全书气质）→ 章节基调（每章的默认值）→ 音乐风格（自己选）」。
+  <div class="pane-head">风格基调编辑：顺序是「作品类型 → 大风格（自动归属）→ 整体基调（全书气质）→ 音乐风格（自己选）」。
+    每一章的基调不在这里定：模型读正文时逐章判断，评审页那一章开头可单独改。
     导入时先选，之后可随时回来改。选择写进项目「风格基调.json」（带原稿哈希与行号基准）。</div>
   <div class="tone-note">
     选择写进<b>当前项目的 风格基调.json</b>（带原稿内容哈希与行号基准），样章数量一并保存；
@@ -838,10 +839,8 @@ MIDPANES = """  </div>
     <label>整体基调（主）<select id="tnTone"></select></label>
     <label>整体基调（次，可不选）<select id="tnTone2"></select></label>
     <div class="full tone-hint">整体基调说的是<b>整本书</b>的气质，不是某一段的氛围。
-      它只在下面「主风格」留空时用来推默认风格。</div>
-    <label>章节基调默认（主）<select id="tnMood"></select></label>
-    <label>章节基调默认（次，可不选）<select id="tnMood2"></select></label>
-    <div class="full tone-hint">这是<b>每一章</b>的默认基调，某一章不一样时，到评审页那一章的开头单独改，不会动到别的章。</div>
+      它用来推默认音乐风格，也是模型判不出某章基调时的兜底；逐章的味道仍由模型读正文给。</div>
+    <div class="full tone-hint">章节基调不在这里选：模型通读正文时<b>逐章判断</b>，评审页那一章开头可单独改。这里定的是<b>全书</b>的气质，不代替某一章的味道。</div>
     <label>主风格<select id="tnSt1"></select></label>
     <label>搭配风格 1（可不选）<select id="tnSt2"></select></label>
     <label>搭配风格 2（可不选）<select id="tnSt3"></select></label>
@@ -1289,10 +1288,9 @@ JS = """
     if(!PROJ)return Promise.resolve('');
     return readJson(toneFilePath()).then(function(o){
       if(!o||typeof o!=='object')return '（这一页还没存过风格基调）';
-      var p=[],ms=(o.moods||[]).filter(Boolean),ss=(o.styles||[]).filter(Boolean);
+      var p=[],ss=(o.styles||[]).filter(Boolean);
       if(o.channel)p.push(toneLabel('channels',o.channel));
       if(o.category)p.push(toneLabel('categories',o.category));
-      if(ms.length)p.push(ms.map(function(k){return toneLabel('moods',k);}).join(' / '));
       if(ss.length)p.push(ss.map(function(k){return toneLabel('styles',k);}).join(' / '));
       if(o.grade)p.push('精度 '+gradeShort(o.grade));
       if(o.skip)p.push('按书名自动匹配');
@@ -1954,10 +1952,10 @@ JS = """
     for(var i=0;i<e.options.length;i++){if(e.options[i].value===v){e.value=v;return true;}}
     return false;
   }
-  // 同一组下拉不能选同一个：整体基调主/次、章节基调默认主/次、主风格 ↔ 搭配风格 1/2。
-  // 以前这里没有联动，用户把两个下拉选成同一个，选择文件就原样存着 ["hot","hot"]，
-  // 出稿时引擎报「主基调和第二基调不能是同一个」——而且要等基础识别跑完十分钟
-  // 才看到这句（2026-11-14 用户实测）。现在重复项直接置灰，选重了立刻清空第二项。
+  // 同一组下拉不能选同一个：整体基调主/次、主风格 ↔ 搭配风格 1/2。
+  // 以前这里没有联动，用户把两个下拉选成同一个，选择文件就原样存着重复项，
+  // 出稿时引擎才报错——而且要等基础识别跑完十分钟才看到（2026-11-14 用户实测）。
+  // 现在重复项直接置灰，选重了立刻清空第二项。
   function uniqList(a){var o=[];a.forEach(function(x){if(x&&o.indexOf(x)<0)o.push(x);});return o;}
   function pairLock(a,b){
     var s1=val(a),s2=document.getElementById(b);
@@ -1967,7 +1965,6 @@ JS = """
   }
   function syncToneSel(){
     pairLock('tnTone','tnTone2');
-    pairLock('tnMood','tnMood2');
     var ids=['tnSt1','tnSt2','tnSt3'];
     ids.forEach(function(id,i){
       var s=document.getElementById(id);if(!s)return;
@@ -2107,9 +2104,6 @@ JS = """
     // 整体基调（全书气质）：选了才带出，空着就是没选
     var ts=(o.tones||[]).filter(Boolean);
     if(ts.length){setSel('tnTone',ts[0]);if(ts[1])setSel('tnTone2',ts[1]);n++;}
-    // 章节基调默认（每章默认值，不是全书调性）
-    var ms=(o.moods||[]).filter(Boolean);
-    if(ms.length){setSel('tnMood',ms[0]);if(ms[1])setSel('tnMood2',ms[1]);n++;}
     // 风格：存的时候是自动推出来的（styles_auto），就不能回填成「用户自己选的」，
     // 否则下次打开看着像手动选了，用户改整体基调整本也不跟着变。
     // 老文件里的旧 key / 旧中文标签先按 tone_schema 的别名表归一，再回填。
@@ -2164,12 +2158,10 @@ JS = """
     fillSel('tnClass',[{k:'',label:'跟随类型'}].concat(TONEOPTS.classes));
     fillSel('tnTone',TONEOPTS.tones,'未选');
     fillSel('tnTone2',TONEOPTS.tones,'不选');
-    fillSel('tnMood',TONEOPTS.moods,'未选');
-    fillSel('tnMood2',TONEOPTS.moods,'不填');
     fillSel('tnSt1',TONEOPTS.styles,'留空 → 按整体基调推');
     fillSel('tnSt2',TONEOPTS.styles,'不填');
     fillSel('tnSt3',TONEOPTS.styles,'不填');
-    ['tnTone','tnTone2','tnMood','tnMood2','tnSt1','tnSt2','tnSt3'].forEach(function(id){
+    ['tnTone','tnTone2','tnSt1','tnSt2','tnSt3'].forEach(function(id){
       var s=document.getElementById(id);
       if(s)s.onchange=function(){syncToneSel();paintStyleAuto();};
     });
@@ -2250,7 +2242,6 @@ JS = """
     saveTone({book:val('tnBook')||deriveBook(),channel:val('tnCh'),category:cat,
       genre_class:val('tnClass')||'',
       tones:uniqList([val('tnTone'),val('tnTone2')]),
-      moods:uniqList([val('tnMood'),val('tnMood2')]),
       styles:auto?autoStyles():picks,
       styles_auto:auto,
       grade:val('tnGrade')||gradeDefault(),

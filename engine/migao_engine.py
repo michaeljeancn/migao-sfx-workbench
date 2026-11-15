@@ -432,6 +432,7 @@ def resolve_tone(pdir):
     全局 `book_tone.local.json` 从此只当模板库（新书预填 / 对照），不参与出稿。
     """
     import tone_layer  # 同目录，延迟导入便于 --help 秒退
+    import tone_schema as TS  # 整体基调 → 章节基调兜底（tone_mood）
 
     sel_path = os.path.join(pdir, "风格基调.json")
     card_path = os.path.join(pdir, "基调卡.json")
@@ -446,16 +447,24 @@ def resolve_tone(pdir):
 
     sel = read_json(sel_path)
     if isinstance(sel, dict) and not (sel.get("skip") or (sel.get("tone_mode") == "auto")):
+        # 章节基调不再由「风格基调编辑」页选（用户 2026-11-15）：那一页只定全书气质
+        # （tones）。卡里的兜底基调跟着整体基调走（tone_schema.tone_mood），逐章基调由
+        # 判断层写 章节基调.json、评审页只改当前章。老选择文件里残留的 moods 一律忽略，
+        # 否则它会继续冒充「全书默认章节基调」，和整体基调打架。
+        # 只认合法的整体基调 key：存着旧 key 时不要凭空发一个 daily 冒充「页面选择」。
+        _tones = [t for t in (sel.get("tones") or []) if t in TS.BOOK_TONES]
         card = tone_layer.draft_from_choice(
             sel.get("book") or "未命名",
             channel=sel.get("channel") or "",
             category=sel.get("category") or "",
-            moods=sel.get("moods") or [],
+            # 兜底基调：整体基调有合法值就由它推，没有就交给分类默认（draft_from_choice
+            # 里那句「按分类的常见调性」）——两条路都不再是「用户给整书定章节基调」。
+            moods=([TS.tone_mood(_tones)] if _tones else []),
             styles=sel.get("styles") or [],
             # 整体基调（全书气质）：界面「风格基调编辑」里选的那两个。
             # 风格留空时后端也会用它推默认风格（tone_schema.tone_styles），
             # 所以即使 styles 为空也必须传：不然「按整体基调推」这条路径就断了。
-            tones=sel.get("tones") or [],
+            tones=_tones,
             # 大风格可手改（「跟随类型」时为空串，draft_from_choice 会自动映射）。
             # 不传就会在下次保存时被类型默认值冲掉。
             genre_class=sel.get("genre_class") or "",
