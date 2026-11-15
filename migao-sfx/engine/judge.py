@@ -30,7 +30,7 @@ import time
 
 import tone_layer
 
-JUDGE_VERSION = "1"
+JUDGE_VERSION = "2"
 CACHE_NAME = "判断缓存.json"
 
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
@@ -508,9 +508,9 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
             head += "\n【本段内用户已做的处置（定论）】\n" + "\n".join(seg_p)
         blocks.append(head + "\n" + _frag(text_at, _seg_lines(m, text_at)))
         if m.get("tr"):
-            asks.append("M%d 留|删 停|续 [作用域]" % i)
+            asks.append("M%d 留|删 停|续 [作用域] [描述词]" % i)
         else:
-            asks.append("M%d 留|删 [作用域]" % i)
+            asks.append("M%d 留|删 [作用域] [描述词]" % i)
 
     for i, t in enumerate(cands["transitions"], 1):
         blocks.append("[T%d] 候选转场 L%d（规则判为「%s」：%s）\n%s" % (
@@ -525,6 +525,23 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
         asks.append("S%d 留|删" % i)
 
     rb = _rules_block(rules)
+    # 描述词修正：候选的描述词是 md（0.6B 分析阶段）给的，它按字面词判断——写「死灵
+    # 学派」的晴天早晨也会给「诡谲、阴森」。本章基调是 4B 通读后判的，比它可信，
+    # 所以允许在明显打架时改一个词。只给基调自己的感觉词，**不给自由发挥的空间**；
+    # 拿不准就不写、沿用候选（真阴森的段落照样能留诡谲）。
+    word_hint = ""
+    if mood:
+        try:
+            import tone_schema as _TS
+            _mi = _TS.mood_info(str(mood).split("+")[0])
+            _feels = [x for x in str(_mi.get("feel") or "")
+                      .replace("，", "、").split("、") if x]
+        except Exception:
+            _feels = []
+        if _feels:
+            word_hint = ("【描述词修正】候选的描述词如果和本章基调明显不符，"
+                         "可以在回答里补一个描述词，只能从「%s」里挑；"
+                         "拿不准就不写，沿用候选。\n\n" % "、".join(_feels))
     # 分批抬头：一批 6 项时模型看不到「这一章还有别的音乐」，
     # 于是会把「本批这几段」当成整章——整章清空有一半成因在这里。
     scope = ""
@@ -534,13 +551,14 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
     body = (
         "【本书基调】\n" + _tone_block(tone) + "\n\n"
         + _mood_line(mood)
+        + word_hint
         + (("【本书规则】\n" + rb + "\n\n") if rb else "")
         + "【评审取舍（示例）】\n" + _patch_block(patches) + "\n\n"
         "【候选点】" + scope + "\n" + "\n\n".join(blocks) + "\n\n"
         "【回答格式】每个候选一行，按顺序，不要解释、不要多余文字、不要新增候选：\n"
         + "\n".join(asks) + "\n"
         "示例（只给格式，内容按实际候选判断）：\n"
-        "M1 留 氛围\nM2 删\nM3 留 续\nT1 是 地点\nS1 删\n"
+        "M1 留 氛围\nM2 留 氛围 明快\nM3 删\nT1 是 地点\nS1 删\n"
     )
     return body
 
@@ -612,10 +630,25 @@ def parse_reply(text, cands):
             # 作用域只认三个值，风格词一律沿用候选——0.6B 会凭空写「风格」「氛围感」
             # 这类词，放进去就是给成品塞垃圾描述（实测 M1 被写成「留 氛围 风格」）。
             role = next((x for x in tail if x in ("环境", "氛围", "情绪")), "")
+            # 描述词只能来自 tone_layer 的受控词表（88 个音乐情绪标签词）。
+            # 词表外一律忽略、沿用候选：用户明确否决文学性描写，宁可不动，
+            # 也不让模型把「阴森到骨子里」这种句子塞进成品。
+            word = seg["role_word"]
+            try:
+                import tone_layer as _TL
+                _vocab = _TL.MUSIC_MOOD_WORDS
+            except Exception:
+                _vocab = ()
+            for x in tail:
+                if x in ("环境", "氛围", "情绪"):
+                    continue
+                if x in _vocab:
+                    word = x
+                    break
             out["music"][seg["start"]] = {
                 "keep": keep,
                 "role": role or seg["role"],
-                "word": seg["role_word"],
+                "word": word,
                 "stop": stop,
             }
         elif tag == "T":
