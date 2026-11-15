@@ -1194,14 +1194,12 @@ def load_tone_choice(here, script_path):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    ap = argparse.ArgumentParser(description="在完整改稿上生成音效穿插稿 Word v3")
-    ap.add_argument("--script", default=os.path.join(here, "..", "我就是大灾变！_完整改稿_对白标注.docx"))
-    ap.add_argument("--roles", default=os.path.join(here, "..", "角色分配表.md"))
-    ap.add_argument("--md", default=os.path.join(here, "建议文档_我就是大灾变_v4.md"),
-                    help="配乐成品 md（默认 v4，当前现行版）。故意不给 v3：v3 是 11-11 12:03 的旧产物，"
-                         "当初「工具正常、全书已出」的假成功就是它造成的。")
+    ap = argparse.ArgumentParser(description="在完整改稿上生成音效穿插稿 Word（不写死某本书）")
+    ap.add_argument("--script", required=True, help="待渲染文稿（.docx/.odt/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--roles", default=None, help="角色分配表 .md；缺省时按文稿位置就近解析")
+    ap.add_argument("--md", default=None, help="配乐成品 md；本书无 0.6B 成品时可省略")
     ap.add_argument("--material", default=os.path.join(here, "sfx_material.json"))
-    ap.add_argument("--out", default=os.path.join(here, "样章_第一章_完整稿穿插_v3.docx"))
+    ap.add_argument("--out", default=os.path.join(here, "样章_第一章_穿插稿.docx"))
     ap.add_argument("--chapter", type=int, default=1, help="第几章（1 起）")
     ap.add_argument("--all", action="store_true", help="全书（默认只出样章）")
     ap.add_argument("--flat", action="store_true", help="调试：纯文本重渲染，不保留改稿格式")
