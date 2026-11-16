@@ -422,6 +422,15 @@ def _identity_conflict(a_type, a_genre, b_type, b_genre):
                 (a_genre and b_genre and a_genre != b_genre))
 
 
+def _role_conflict(a, b):
+    """作用域冲突只认「环境」这一条硬边界。
+
+    环境乐是「有源可听」（现场演奏/播放/吟唱），它有明确的起止，和 氛围/情绪
+    不是同一首曲子能兼顾的东西；氛围 ↔ 情绪只是味道变化，仍按旧规则只标注不切段。
+    """
+    return bool(a and b and (a == "环境") != (b == "环境"))
+
+
 def _smooth_music_identity(cues, k=2):
     """去毛刺：孤立一行的类型/风格突变（前后 k 行一致、只有这一行不同）不换乐。
     窄任务模式下 type/genre 由描述词查表推导，描述词逐行抖动会造成大量假切段；
@@ -455,7 +464,7 @@ def _merge_short_segments(segs, min_span, gap):
             adjacent = (seg["start"] - prev["end"]) <= gap
             conflict = _identity_conflict(prev.get("type"), prev.get("genre"),
                                           seg.get("type"), seg.get("genre"))
-            if adjacent and not conflict:
+            if adjacent and not conflict and not _role_conflict(prev.get("role"), seg.get("role")):
                 merged = dict(prev)
                 merged["end"] = max(prev["end"], seg["end"])
                 merged["envs"] = sorted(set(prev.get("envs", [])) | set(seg.get("envs", [])))
@@ -475,7 +484,8 @@ def _merge_short_segments(segs, min_span, gap):
             nxt = out[i + 1]
             if ((nxt["start"] - s["end"]) <= gap and
                     not _identity_conflict(s.get("type"), s.get("genre"),
-                                           nxt.get("type"), nxt.get("genre"))):
+                                           nxt.get("type"), nxt.get("genre")) and
+                    not _role_conflict(s.get("role"), nxt.get("role"))):
                 merged = dict(nxt)
                 merged["start"] = s["start"]
                 merged["envs"] = sorted(set(s.get("envs", [])) | set(nxt.get("envs", [])))
@@ -499,6 +509,32 @@ def _new_seg(ln, envs, r, w, t, g):
             "role_seq": [(ln, r, w)], "count": 1}
 
 
+def apply_env_fact(chapters, lines):
+    """把「有人在奏乐」这条硬事实钉进作用域，不交给模型自由裁量。
+
+    模型的 narrow 任务只是给每行挑一个描述词，作用域再由描述词查表反推：
+    「乐队吹奏着舒心的曲调」里「舒心/轻松」落在氛围桶，环境乐就被标成氛围/情绪，
+    段内又被段首的情绪盖住（2026-11-16 用户指正：王宫花园 73 行的段，乐队那句
+    播出的是「悲愤」）。情绪/氛围该由模型判（它读得懂上下文），但「有没有人
+    在奏乐」是可用规则钉死的物理事实——tone_layer.scan_scene_music 已带双条件
+    （声源词 + 发声行为词）且剥掉比喻，命中就直接改作用域。
+    """
+    import tone_layer
+    n = 0
+    for ch in chapters:
+        for c in ch["cues"]:
+            ln = c.get("line") or 0
+            if not (0 < ln <= len(lines)):
+                continue
+            hit = tone_layer.scan_scene_music(lines[ln - 1])
+            if hit and hit[1] == "环境":
+                c["role"] = "环境"
+                if hit[0]:
+                    c["role_word"] = hit[0]
+                n += 1
+    return n
+
+
 def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=150,
                        smooth=2, window=3):
     """把 cue 的 role/role_word/type/genre 聚合成「配乐段落」。
@@ -507,7 +543,10 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
       · 取当前行起 window 行的类型/风格多数票，与当前段主导身份比较；
         单行/两行的口味抖动会被窗口吸收，不再触发换曲（窄任务模型逐行标注更丰富，
         逐行比较会把配乐切得极碎，实测 0.6B 单行段高达 67%）。
-      · 作用域(环境/氛围/情绪) 变化 → **只标注不切段**（记入 role_changes）。
+      · 作用域(环境/氛围/情绪) 变化 → 一般只标注不切段（记入 role_changes）；
+        但**环境是硬边界**：进入环境乐（有源可听）或从中离开必须切段。环境乐与
+        情绪乐不可能「一段一乐」兼顾——2026-11-16 用户指正：王宫花园里「乐队
+        吹奏着舒心的曲调」被段首的「悲愤」吞掉 55 行，成品播的还是悲愤音景。
       · 跨度超过 max_span 或行间隔超过 gap → 切段，避免一整章只有一段；
       · 之后把 < min_span 行的碎段并入相邻兼容段。
     window=1 时退化为逐行比较（旧行为，供对照实验）。
@@ -535,6 +574,14 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
                 continue
             keys = {(x.get("bgm_type") or "", x.get("bgm_genre") or "") for x in win}
             win_ids.append(next(iter(keys)) if len(keys) == 1 else ("", ""))
+    # 【环境是硬边界】作用域也按同样窗口确认：连续 window 行都是环境才算真环境乐，
+    # 避免模型单行误标「环境」把一段配乐切碎。
+    win_roles = []
+    if window > 1:
+        for i in range(len(cues)):
+            win = cues[i:i + window]
+            rs = {x.get("role") or "" for x in win}
+            win_roles.append(next(iter(rs)) if len(win) == window and len(rs) == 1 else "")
     segs, cur = [], None
     for idx, c in enumerate(cues):
         ln = c["line"]
@@ -551,7 +598,11 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
         cmp_t, cmp_g = win_ids[idx] if win_ids else (t, g)
         conflict = _identity_conflict(_seg_vote(cur["type_votes"]),
                                       _seg_vote(cur["genre_votes"]), cmp_t, cmp_g)
-        if adj and not too_long and not conflict:
+        # 环境行单行即成立：它已被 tone_layer 双条件（声源+发声行为）钉死，
+        # 不是逐行口味抖动；其余作用域仍需窗口确认，避免把配乐切碎。
+        cmp_r = "环境" if r == "环境" else (win_roles[idx] if win_roles else r)
+        env_boundary = _role_conflict(_seg_vote(cur["role_votes"]), cmp_r)
+        if adj and not too_long and not conflict and not env_boundary:
             cur["end"] = ln
             for k, v in (("type_votes", t), ("genre_votes", g),
                          ("role_votes", r), ("role_word_votes", w)):
@@ -1158,6 +1209,11 @@ def main():
             print(f"[3/5] LLM 模式({args.mode})：原型未接模型，降级到规则预筛")
         else:
             print(f"[3/5] 规则模式：无需外部依赖")
+
+    # 【环境是硬事实】先钉作用域，再聚合配乐段（否则环境乐会被段首情绪吞掉）
+    env_fixed = apply_env_fact(chapters, lines_lim)
+    if env_fixed:
+        print(f"      环境乐硬事实校正：{env_fixed} 行（有源可听 → 作用域=环境）")
 
     custom_sites = load_custom_sites(args.custom)
     globals()["_OFFLINE"] = bool(args.offline)

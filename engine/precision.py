@@ -665,10 +665,21 @@ def choose_music(chapter, inv, g):
     kmax = min(hi_t if hi_t is not None else len(pool), len(pool))
     mid = (lo_c + min(hi_c, 0.95)) / 2
 
+    # 环境乐（有源可听）是硬事实，不能被「覆盖率/首数」优化挤掉：先锁定，
+    # 再在其余段里挑组合。11-16 实测：第 45 章王宫花园的乐队段被规则补位段替掉，
+    # 宴会「欢声雷动」播成了「情绪·恐惧」。
+    env_fixed = [b for b in pool if (b.get("role") or "") == "环境"]
+    if env_fixed and len(env_fixed) <= kmax:
+        rest_pool = [b for b in pool if (b.get("role") or "") != "环境"]
+        klo = max(0, kmin - len(env_fixed))
+        khi = max(0, kmax - len(env_fixed))
+    else:
+        env_fixed, rest_pool, klo, khi = [], pool, kmin, kmax
+
     best, best_key = None, None
-    for k in range(kmin, kmax + 1):
-        for combo in itertools.combinations(pool, k):
-            segs = _clamp_segments(combo, start, end)
+    for k in range(klo, khi + 1):
+        for combo in itertools.combinations(rest_pool, k):
+            segs = _clamp_segments(list(env_fixed) + list(combo), start, end)
             if not segs:
                 continue
             cov = _covered(segs) / span
@@ -861,6 +872,10 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
     for m in music:
         near = [s for s in sorted(build_lines) if m["start"] < s <= m["start"] + 2]
         if near and near[0] <= m["end"]:
+            # 只挪「插入位置」，不挪「判定用文本的起点」：段首那句常常就是环境证据
+            # （「王宫花园中……乐队吹奏着舒心的曲调」），起点一挪这句就被切出窗口，
+            # 环境乐退回情绪（11-16 实测：花园乐队段播成了「情绪·恐惧」）。
+            m.setdefault("_text_start", m["start"])
             m["start"] = near[0]
     music = _clamp_segments(music, start, end)
     coverage = _covered(music) / span
@@ -947,7 +962,8 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
     # 都拿到主 cue，全书 1201 条配乐里有 84 条一模一样。传同一个 dict 进来即可。
     _fam_seen = fam_seen if fam_seen is not None else {}
     for i, m in enumerate(music):
-        _txt = tone_layer.segment_text(chapter, m)
+        _mtext = dict(m, start=m["_text_start"]) if m.get("_text_start") else m
+        _txt = tone_layer.segment_text(chapter, _mtext)
         _vary = 0
         if tone:
             # 预取族名时先套用正文情绪纠正，否则拿原始 role_word 算出的族

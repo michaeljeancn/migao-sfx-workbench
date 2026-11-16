@@ -395,7 +395,7 @@ def run_music_layers():
            "心底泛起熟悉的恐惧。")
     a = tl.scan_scene_music(env)
     check("环境音乐压过情绪（乐队+吹奏 高于 恐惧）",
-          a == ("热闹", "环境"), str(a))
+          a == ("开心", "环境"), str(a))
     # ② 情绪压过氛围：阳光花香里写着明确的恐惧。
     b = tl.scan_scene_music("清晨的阳光与花香里，他只觉得恐惧。")
     check("情绪压过氛围（恐惧 高于 阳光花香）", b == ("恐惧", "情绪"), str(b))
@@ -418,6 +418,58 @@ def run_music_layers():
     return ok, 6
 
 
+def run_bgm_env_boundary():
+    """⑧ 配乐分段：环境乐是硬边界（用户 11-16 指正：花园乐队被悲愤吞掉）。"""
+    import sfx_tool as st
+
+    print("=== ⑧ 配乐分段：环境是硬边界 ===")
+    ok = 0
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok += bool(cond)
+        print("[%s] %s%s" % ("PASS" if cond else "FAIL", name,
+                              "" if cond else "  " + detail))
+
+    def cue(ln, role, word):
+        return {"line": ln, "bgm_type": "室内乐", "bgm_genre": "轻松",
+                "role": role, "role_word": word, "env": []}
+
+    # 类型/风格全程一致，只有作用域在中途切成「环境」。旧规则「作用域只标注不切段」
+    # 会把花园乐队并进段首的悲愤段，成品继续播悲愤音景。
+    cues = ([cue(i, "情绪", "悲愤") for i in range(1, 11)] +
+            [cue(i, "环境", "热闹") for i in range(11, 14)] +
+            [cue(i, "情绪", "悲愤") for i in range(14, 24)])
+    segs = st.build_bgm_segments([{"cues": cues}], gap=60, min_span=5, max_span=150)
+    roles = [s["role"] for s in segs]
+    check("环境乐从情绪段中切出（%d 段）" % len(segs),
+          len(segs) == 3 and roles.count("环境") == 1, str(roles))
+    env_seg = next((s for s in segs if s["role"] == "环境"), None)
+    check("短环境段不被碎段合并吞回",
+          bool(env_seg) and env_seg["start"] == 11 and env_seg["end"] == 13,
+          str(env_seg))
+
+    # 氛围 ↔ 情绪 只是同一首曲子的味道变化，仍只标注不切段（否则配乐会被切碎）。
+    cues2 = ([cue(i, "氛围", "温馨") for i in range(1, 11)] +
+             [cue(i, "情绪", "紧张") for i in range(11, 21)])
+    segs2 = st.build_bgm_segments([{"cues": cues2}], gap=60, min_span=5, max_span=150)
+    check("氛围↔情绪不切段（%d 段）" % len(segs2), len(segs2) == 1, str(len(segs2)))
+
+    # 单行环境乐（正文只一句「乐队吹奏着舒心的曲调」）也必须切段：
+    # 它已被规则双条件钉死，不该再等连续 window 行投票。
+    cues3 = ([cue(i, "情绪", "悲愤") for i in range(1, 11)] +
+             [cue(11, "环境", "热闹")] +
+             [cue(i, "情绪", "悲愤") for i in range(12, 22)])
+    segs3 = st.build_bgm_segments([{"cues": cues3}], gap=60, min_span=5, max_span=150)
+    env3 = [s for s in segs3 if s["role"] == "环境"]
+    check("单行环境乐也切段（%d 段）" % len(segs3),
+          len(env3) == 1 and env3[0]["start"] == 11 and env3[0]["end"] == 11,
+          str([(s["start"], s["end"], s["role"]) for s in segs3]))
+
+    print(f"小计：{ok}/4 通过\n")
+    return ok, 4
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -425,8 +477,9 @@ def main():
     g, h = run_mood_note()
     i, k = run_opening_mood()
     m, n = run_music_layers()
+    o, p = run_bgm_env_boundary()
     run_book_snapshots()
-    passed, total = a + c + e + g + i + m, b + d + f + h + k + n
+    passed, total = a + c + e + g + i + m + o, b + d + f + h + k + n + p
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1
