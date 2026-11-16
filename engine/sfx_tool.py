@@ -440,11 +440,17 @@ def _smooth_music_identity(cues, k=2):
         return (c.get("bgm_type") or "", c.get("bgm_genre") or "")
     n = len(out)
     for i in range(n):
+        # 正文写明了编制的行是硬事实（锁在 type_locked 上），既不参与去毛刺，
+        # 也不作为「多数声音」去抹平邻行：单行「乐队吹奏」不是口味抖动。
+        if out[i].get("type_locked"):
+            continue
         cur = key(out[i])
         if cur == ("", ""):
             continue
-        prev = [key(out[j]) for j in range(max(0, i - k), i) if key(out[j]) != ("", "")]
-        nxt = [key(out[j]) for j in range(i + 1, min(n, i + k + 1)) if key(out[j]) != ("", "")]
+        prev = [key(out[j]) for j in range(max(0, i - k), i)
+                if key(out[j]) != ("", "") and not out[j].get("type_locked")]
+        nxt = [key(out[j]) for j in range(i + 1, min(n, i + k + 1))
+               if key(out[j]) != ("", "") and not out[j].get("type_locked")]
         if (prev and nxt and prev[-1] == nxt[0] and cur != prev[-1]
                 and all(x == prev[-1] for x in prev) and all(x == nxt[0] for x in nxt)):
             out[i]["bgm_type"], out[i]["bgm_genre"] = prev[-1]
@@ -473,6 +479,8 @@ def _merge_short_segments(segs, min_span, gap):
                 merged["role_seq"] = list(prev.get("role_seq", [])) + list(seg.get("role_seq", []))
                 merged["count"] = prev.get("count", 1) + seg.get("count", 1)
                 merged["ref_note"] = prev.get("ref_note") or seg.get("ref_note")
+                merged["type_locked"] = (bool(prev.get("type_locked")) or
+                                         bool(seg.get("type_locked")))
                 out[-1] = _finalize_seg(merged)
                 continue
         out.append(seg)
@@ -494,6 +502,8 @@ def _merge_short_segments(segs, min_span, gap):
                 merged["role_seq"] = list(s.get("role_seq", [])) + list(nxt.get("role_seq", []))
                 merged["count"] = s.get("count", 1) + nxt.get("count", 1)
                 merged["ref_note"] = s.get("ref_note") or nxt.get("ref_note")
+                merged["type_locked"] = (bool(s.get("type_locked")) or
+                                         bool(nxt.get("type_locked")))
                 out[i + 1] = _finalize_seg(merged)
                 i += 1
                 continue
@@ -502,11 +512,11 @@ def _merge_short_segments(segs, min_span, gap):
     return final
 
 
-def _new_seg(ln, envs, r, w, t, g):
+def _new_seg(ln, envs, r, w, t, g, lock=False):
     return {"start": ln, "end": ln, "envs": envs,
             "role_votes": [r] if r else [], "role_word_votes": [w] if w else [],
             "type_votes": [t] if t else [], "genre_votes": [g] if g else [],
-            "role_seq": [(ln, r, w)], "count": 1}
+            "role_seq": [(ln, r, w)], "count": 1, "type_locked": bool(lock)}
 
 
 def apply_env_fact(chapters, lines):
@@ -531,6 +541,12 @@ def apply_env_fact(chapters, lines):
                 c["role"] = "环境"
                 if hit[0]:
                     c["role_word"] = hit[0]
+                # 正文写明了编制（乐队吹奏/竖琴/管风琴…）→ 类型由正文定，
+                # 查表与口味档都不许改；只说「奏着曲调」则留空，交给口味档。
+                instr = tone_layer.scan_env_instrument(lines[ln - 1])
+                if instr:
+                    c["bgm_type"] = instr
+                    c["type_locked"] = True
                 n += 1
     return n
 
@@ -589,9 +605,10 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
         g = c.get("bgm_genre") or ""
         r = c.get("role") or ""
         w = c.get("role_word") or ""
+        lock = bool(c.get("type_locked"))
         envs = set(c.get("env") or [])
         if cur is None:
-            cur = _new_seg(ln, envs, r, w, t, g)
+            cur = _new_seg(ln, envs, r, w, t, g, lock)
             continue
         adj = (ln - cur["end"]) <= gap
         too_long = (ln - cur["start"]) > max_span
@@ -610,10 +627,11 @@ def build_bgm_segments(chapters, gap=60, reference=None, min_span=5, max_span=15
                     cur[k].append(v)
             cur["role_seq"].append((ln, r, w))
             cur["envs"] |= envs
+            cur["type_locked"] = bool(cur.get("type_locked")) or lock
             cur["count"] += 1
         else:
             segs.append(_finalize_seg(cur))
-            cur = _new_seg(ln, envs, r, w, t, g)
+            cur = _new_seg(ln, envs, r, w, t, g, lock)
     if cur:
         segs.append(_finalize_seg(cur))
     segs = _merge_short_segments(segs, min_span, gap)
@@ -676,6 +694,7 @@ def build_sfx_links(cue):
 BGM_TYPE_EN = {"交响乐": "orchestral", "交响金属": "symphonic metal", "钢琴": "piano",
                "弦乐": "strings", "电子": "electronic", "合唱": "choir", "管风琴": "organ",
                "民谣吉他": "folk guitar", "战鼓": "war drums", "环境音景": "ambient",
+               "管乐": "wind ensemble",
                "弦乐四重奏": "string quartet", "独奏大提琴": "cello",
                # 风格选择页会用到的大类（不补这几项，检索词会退化成中文）
                "爵士": "jazz", "摇滚": "rock", "流行": "pop",
@@ -785,7 +804,8 @@ def apply_reference_profile(seg, reference):
         lr = rule.get("line_range")
         if lr and len(lr) == 2:
             if lr[0] <= start <= lr[1]:
-                if rule.get("type"):
+                # 正文写明编制时，类型是硬事实，口味档只改风格
+                if rule.get("type") and not seg.get("type_locked"):
                     seg["type"] = rule["type"]
                 if rule.get("genre"):
                     seg["genre"] = rule["genre"]
@@ -809,7 +829,7 @@ def apply_reference_profile(seg, reference):
             continue
         if when_genre and genre not in when_genre:
             continue
-        if rule.get("type"):
+        if rule.get("type") and not seg.get("type_locked"):
             seg["type"] = rule["type"]
         if rule.get("genre"):
             seg["genre"] = rule["genre"]
