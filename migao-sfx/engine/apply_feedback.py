@@ -256,6 +256,13 @@ def main():
         elif disp == "rewrite":
             matches = [r for r in all_recs
                        if r["trigger"] == trig and r["kind"] in fam]
+            if e["kind"] == "music":
+                # 音乐行有固定结构（「（音乐起）：描述词（作用域·词；暗流）」），整行替换会
+                # 把结构冲掉（变成「（音乐起）：管风琴」）。用户在音乐条上写的类型/风格，
+                # 由 render_docx.apply_chapter1_style 学成规则、同步全书同类段；
+                # 音乐行要改的本来就是类型/风格，不是文案。
+                print(f"  音乐改描述 {trig!r} → 学类型/风格并同步同类段（备注：{note}）")
+                continue
             scope = "all" if re.search(r"(全文|全书)", note or "") else "line"
             new_text = clean_rewrite_text(note)
             tone_ov.append({"line": e.get("line"), "trigger": trig,
