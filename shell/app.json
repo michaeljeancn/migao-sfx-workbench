@@ -171,6 +171,10 @@
             "title": "重新载入界面"
         },
         {
+            "id": "migao.view.progress",
+            "title": "显示后台运行进度"
+        },
+        {
             "id": "migao.tone",
             "title": "风格基调编辑"
         },
@@ -420,6 +424,13 @@
                     "modifiers": [
                         "primary"
                     ]
+                },
+                {
+                    "separator": true
+                },
+                {
+                    "label": "显示后台运行进度",
+                    "command": "migao.view.progress"
                 }
             ]
         },
