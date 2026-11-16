@@ -157,7 +157,7 @@ def parse_bgm(md_path):
 # ---------------------------------------------------------------------------
 # 描述词里能识别的中文「类型/风格」词表（与 sfx_tool.BGM_TYPE_EN/GENRE_EN 同源，内联避免反向依赖）。
 _CH1_TYPE_CN = ["交响金属", "环境音景", "弦乐四重奏", "独奏大提琴", "民谣吉他", "交响乐",
-                "钢琴", "弦乐", "电子", "合唱", "管风琴", "战鼓", "爵士", "摇滚",
+                "钢琴", "弦乐", "电子", "合唱", "管风琴", "战鼓", "管乐", "爵士", "摇滚",
                 "流行", "世界民族", "打击乐", "古琴", "古筝", "笛子", "二胡", "琵琶",
                 "小提琴", "大提琴", "竖琴", "合成器", "八音盒", "风笛", "人声", "哼鸣", "钟声"]
 _CH1_GENRE_CN = ["史诗", "黑暗", "氛围", "神圣", "诡谲", "悲壮", "伤感", "欢快", "紧张",
@@ -180,7 +180,7 @@ def _ch1_words_from_text(text):
     return types, genres
 
 
-def apply_chapter1_style(bgms, feedback):
+def apply_chapter1_style(bgms, feedback, chapters=None):
     """从用户评审过的样章推导口味档，并套用到全书其余章节同 role 的段落。
 
     返回 (重映射段数, 规则数)。无反馈 / 无明确口味时返回 (0, 0)。
@@ -256,6 +256,16 @@ def apply_chapter1_style(bgms, feedback):
         return 0, 0
 
     n = 0
+    # 段落起始正文：判「环境乐有没有写明编制」用，只取段首 12 行（与 tone_layer 同窗口）
+    _clean = {}
+    for _ch in (chapters or []):
+        for _p in (_ch.get("paragraphs") or []):
+            if _p.get("line"):
+                _clean[_p["line"]] = _p.get("clean", "")
+
+    def _head_text(ln):
+        return "".join(_clean.get(x, "") for x in range(ln, ln + 12))
+
     for b in bgms:
         s = b.get("start", 0)
         if sample_min <= s <= sample_max:   # 样章段：参考源，原样不动
@@ -267,8 +277,11 @@ def apply_chapter1_style(bgms, feedback):
         cur_t = (b.get("bgm_type") or "").strip()
         cur_g = (b.get("bgm_genre") or "").strip()
         changed = False
+        # 正文写明了编制（乐队吹奏/竖琴/管风琴…）→ 类型是硬事实，口味档只改风格。
+        # 只说「奏着曲调」时 instr 为空，照旧按口味档特化（用户 11-16）。
+        instr = tone_layer.scan_env_instrument(_head_text(s)) if role == "环境" else ""
         # 整对 / 仅 type 规则：仅在「该 (type,genre) 样章从未用过」时才改（保留多样性）
-        if r.get("type"):
+        if r.get("type") and not instr:
             if (cur_t, cur_g) not in wl_pairs.get(role, set()):
                 b["bgm_type"] = r["type"]
                 changed = True
@@ -1298,7 +1311,7 @@ def main():
         except Exception:
             _fb = None
         if _fb:
-            _n, _p = apply_chapter1_style(bgms, _fb)
+            _n, _p = apply_chapter1_style(bgms, _fb, data.get("chapters"))
             if _p:
                 print(f"样章风格重套：按评审过的样章口味，重映射 {_n} 段配乐（全书其余章节），规则 {_p} 条")
     print("改稿 %s | %d 段 / %d 章 | 层级 %s | 配乐 %s %d 段 | 按书配置 %s | 档位 %s | 基调 %s" % (

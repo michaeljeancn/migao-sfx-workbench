@@ -466,8 +466,40 @@ def run_bgm_env_boundary():
           len(env3) == 1 and env3[0]["start"] == 11 and env3[0]["end"] == 11,
           str([(s["start"], s["end"], s["role"]) for s in segs3]))
 
-    print(f"小计：{ok}/4 通过\n")
-    return ok, 4
+    # 编制锁定：正文写明了乐器，类型就是硬事实（用户 11-16：「如果有明确的说明，
+    # 当然不应该覆盖，但如果只是说奏乐，那就无所谓了」）。
+    import tone_layer as TL
+    check("写明编制→管乐（乐队吹奏）",
+          TL.scan_env_instrument("王宫花园中，乐队的乐师们正吹奏着舒心的曲调。") == "管乐",
+          TL.scan_env_instrument("王宫花园中，乐队的乐师们正吹奏着舒心的曲调。"))
+    check("只说奏乐→不限编制",
+          TL.scan_env_instrument("远处传来演奏声，曲调舒缓。") == "",
+          TL.scan_env_instrument("远处传来演奏声，曲调舒缓。"))
+
+    # 口味档不许改「正文写明编制」的环境段类型，但风格照旧可以染（对照见下一项）
+    cues4 = ([cue(i, "情绪", "悲愤") for i in range(1, 9)] +
+             [dict(cue(9, "环境", "开心"), bgm_type="管乐", type_locked=True)] +
+             [cue(i, "情绪", "悲愤") for i in range(10, 20)])
+    ref4 = [{"when_role": ["环境"], "type": "钢琴", "genre": "古典"}]
+    segs4 = st.build_bgm_segments([{"cues": cues4}], gap=60, min_span=5,
+                                  max_span=150, reference=ref4)
+    env4 = [x for x in segs4 if x["role"] == "环境"]
+    check("口味档不覆盖正文写明的编制",
+          bool(env4) and env4[0]["type"] == "管乐" and env4[0]["genre"] == "古典",
+          str([(x["role"], x["type"], x["genre"]) for x in segs4]))
+
+    # 对照：正文没说编制时，口味档照旧可以特化——守卫不能过宽
+    cues5 = ([cue(i, "情绪", "悲愤") for i in range(1, 9)] +
+             [dict(cue(9, "环境", "演奏"), bgm_type="弦乐")] +
+             [cue(i, "情绪", "悲愤") for i in range(10, 20)])
+    segs5 = st.build_bgm_segments([{"cues": cues5}], gap=60, min_span=5,
+                                  max_span=150, reference=ref4)
+    env5 = [x for x in segs5 if x["role"] == "环境"]
+    check("没写编制时口味档仍可特化",
+          bool(env5) and env5[0]["type"] == "钢琴", str(env5))
+
+    print(f"小计：{ok}/8 通过\n")
+    return ok, 8
 
 
 def main():
