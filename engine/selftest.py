@@ -336,10 +336,10 @@ def run_mood_note():
 
 
 def run_opening_mood():
-    """⑥ 首条音乐段按本章主基调定调（段首没有情绪依据时）。"""
+    """⑥ 正文判定与本章基调的覆盖顺序（三层都不命中才轮到基调）。"""
     import tone_layer as tl
 
-    print("=== ⑥ 首条音乐段按本章基调定调 ===")
+    print("=== ⑥ 正文判定 / 本章基调的覆盖顺序 ===")
     ok = 0
     seg = {"role": "情绪", "role_word": "恐惧", "start": 3, "bgm_type": "",
            "bgm_genre": ""}
@@ -352,18 +352,70 @@ def run_opening_mood():
 
     plain = "清晨的阳光透过窗户，花香顺着清风漫步在屋中，令人心旷神怡。"
     jealous = "他抑制不住从心底泛起的恐惧，冷汗湿透了后背。"
+    # 三层全不命中：纯对白，没有场景要素也没有情绪词。
+    dialog = "\u3000\u3000\u201c你来了。\u201d他抬起头，把杯子放下。"
 
     a = tl.effective_seg(seg, plain, first=True, mood_feel="轻快、明快")
-    check("段首无情绪依据 → 用本章基调定调",
-          a["role_word"] == "轻快" and a["role"] == "氛围", str(a))
+    check("段首有场景要素 → 氛围接住（不是基调）",
+          a["role_word"] == "温馨" and a["role"] == "氛围", str(a))
     b = tl.effective_seg(seg, plain, first=False, mood_feel="轻快、明快")
-    check("非首条不动（各段各有场景）", b["role_word"] == "恐惧", str(b))
+    check("非首条同样按正文判（氛围层不分首末）",
+          b["role_word"] == "温馨" and b["role"] == "氛围", str(b))
     c = tl.effective_seg(seg, jealous, first=True, mood_feel="轻快、明快")
-    check("正文段首有情绪 → 听正文的", c["role_word"] == "恐惧", str(c))
-    d = tl.effective_seg(seg, plain, first=True, mood_feel="")
-    check("没判过基调 → 维持上游判断", d["role_word"] == "恐惧", str(d))
-    print(f"小计：{ok}/4 通过\n")
-    return ok, 4
+    check("正文有明确情绪 → 听正文的", c["role_word"] == "恐惧", str(c))
+    d = tl.effective_seg(seg, dialog, first=True, mood_feel="轻快、明快")
+    check("三层全不命中 + 首条 → 用本章基调定调",
+          d["role_word"] == "轻快" and d["role"] == "氛围", str(d))
+    e = tl.effective_seg(seg, dialog, first=False, mood_feel="轻快、明快")
+    check("三层全不命中 + 非首条 → 维持上游判断",
+          e["role_word"] == "恐惧", str(e))
+    f = tl.effective_seg(seg, dialog, first=True, mood_feel="")
+    check("没判过基调且三层不命中 → 维持上游判断",
+          f["role_word"] == "恐惧", str(f))
+    print(f"小计：{ok}/6 通过\n")
+    return ok, 6
+
+
+def run_music_layers():
+    """⑦ 环境 / 情绪 / 氛围三层：优先级 环境 > 情绪 > 氛围（用户 11-16 定）。"""
+    import tone_layer as tl
+
+    print("=== ⑦ 音乐三层判定（环境 > 情绪 > 氛围）===")
+    ok = 0
+    seg = {"role": "", "role_word": "", "start": 3, "bgm_type": "", "bgm_genre": ""}
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok += bool(cond)
+        print("[%s] %s%s" % ("PASS" if cond else "FAIL", name,
+                              "" if cond else "  " + detail))
+
+    # ① 环境压过情绪：场景里有人在奏乐，角色同时在害怕。
+    env = ("王宫花园里，乐队吹奏着舒心的曲调。他站在廊下，"
+           "心底泛起熟悉的恐惧。")
+    a = tl.scan_scene_music(env)
+    check("环境音乐压过情绪（乐队+吹奏 高于 恐惧）",
+          a == ("热闹", "环境"), str(a))
+    # ② 情绪压过氛围：阳光花香里写着明确的恐惧。
+    b = tl.scan_scene_music("清晨的阳光与花香里，他只觉得恐惧。")
+    check("情绪压过氛围（恐惧 高于 阳光花香）", b == ("恐惧", "情绪"), str(b))
+    # ③ 氛围兜底：没有情绪词，场景要素必须接住。
+    c = tl.scan_scene_music("清晨的阳光透过窗户，花香顺着清风漫步在屋中。")
+    check("没有情绪时氛围接住（阳光花香 → 温馨）", c == ("温馨", "氛围"), str(c))
+    # ④ 比喻不算环境音乐。
+    d = tl.scan_scene_music("死亡、战争、杀戮成为了这个世界的主旋律。")
+    check("「成为…主旋律」是比喻，不算环境音乐", d is None, str(d))
+    # ⑤ 无乐器的吟唱是施法咒语，不是音乐。
+    e = tl.scan_scene_music("他神色肃穆，吟唱道：夜晚的主宰，亡灵的女王。")
+    check("无乐器的吟唱不算环境音乐",
+          e is None or e[1] != "环境", str(e))
+    # ⑥ 环境成立但判不出场景族：只改作用域，味道沿用上游。
+    f = tl.effective_seg(dict(seg, role="情绪", role_word="紧张"),
+                         "洛朗弹奏着手中的竖琴。", first=False)
+    check("环境判不出场景 → 只改作用域、味道沿用上游",
+          f["role"] == "环境" and f["role_word"] == "紧张", str(f))
+    print(f"小计：{ok}/6 通过\n")
+    return ok, 6
 
 
 def main():
@@ -372,8 +424,9 @@ def main():
     e, f = run_sfx_profile()
     g, h = run_mood_note()
     i, k = run_opening_mood()
+    m, n = run_music_layers()
     run_book_snapshots()
-    passed, total = a + c + e + g + i, b + d + f + h + k
+    passed, total = a + c + e + g + i + m, b + d + f + h + k + n
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

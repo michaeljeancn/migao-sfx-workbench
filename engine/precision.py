@@ -419,7 +419,14 @@ _MODERN_HEURISTIC = [
 
 
 def rule_music(text):
-    """既有规则层的启发式：环境/动作标签 → (作用域,描述词,类型,风格)。"""
+    """规则层兜底：环境/动作标签 → (作用域, 描述词, 类型, 风格)。
+
+    作用域由正文三层判定定（环境 > 情绪 > 氛围，与渲染层同一个函数），
+    味道（描述词/类型/风格）仍由启发式给——两者是两件事：作用域说的是
+    「这段音乐在场景里干什么」，味道说的是「它听起来像什么」。
+    以前这里把两者混在一起翻关键词表，于是「夜」一律判诡谲、
+    「阳光花香」什么都不命中，最后只能落到末尾的「氛围·空旷」。
+    """
     actions, envs = local_analyze._rule_tag(text)
     tags = list(envs) + list(actions)
     t = text or ""
@@ -427,6 +434,9 @@ def rule_music(text):
     # 不该因为同段里有「痛苦/平静」之类的词就落到空旷或悲伤。
     if re.search(r"枪口|扳机|左轮|手枪|枪械|刀锋|匕首|利刃|掐住|扼住|抵住|瞄准", t):
         return ["情绪", "紧张", "战鼓", "紧张"]
+
+    # ---- 先算味道基准 ----
+    base = None
     # 「笑」不能一律当开心。local_analyze 会把 冷笑/嘲笑/嗤笑/狞笑/苦笑 统一
     # 归一成「笑」标签（音效侧需要这个事件，那是声源，保留不动），但配乐侧
     # 必须区分：冷笑是压迫/诡谲，不是欢快。只有确证正面（笑容/大笑/欢声）才给开心。
@@ -435,14 +445,26 @@ def rule_music(text):
         pos = re.search(r"笑容|微笑|大笑|笑出声|欢声|欢笑|开怀|喜笑|笑闹|乐不可支", t)
         cool = re.search(r"淡淡|轻描淡写|不置可否|意味深长|玩味|勾唇|唇角|眯起|眯眼", t)
         if neg or (not pos and cool):
-            return ["情绪", "诡谲", "电子", "诡谲"]
-        if not pos:
+            base = ["氛围", "诡谲", "电子", "诡谲"]
+        elif not pos:
             # 光秃秃的「一笑 / 轻笑 / 笑了一声」不足以判开心，退回中性
-            return ["氛围", "宁静", "钢琴", "氛围"]
-    for kw, quad in _MODERN_HEURISTIC + list(local_analyze._ROLE_HEURISTIC):
-        if kw in tags:
-            return quad
-    return ["氛围", "空旷", "环境音景", "氛围"]
+            base = ["氛围", "宁静", "钢琴", "氛围"]
+    if base is None:
+        for kw, quad in _MODERN_HEURISTIC + list(local_analyze._ROLE_HEURISTIC):
+            if kw in tags:
+                base = list(quad)
+                break
+    if base is None:
+        base = ["氛围", "空旷", "环境音景", "氛围"]
+
+    # ---- 再用正文三层判定定作用域 ----
+    hit = tone_layer.scan_scene_music(t)
+    if hit and hit[0]:
+        return [hit[1], hit[0], base[2], base[3]]
+    if hit:
+        # 环境音乐源成立但判不出场景族：作用域保留「环境」，味道沿用基准。
+        return [hit[1], base[1], base[2], base[3]]
+    return base
 
 
 def synthetic_segments(chapter, k, start, end, coverage_mid):

@@ -30,7 +30,7 @@ import time
 
 import tone_layer
 
-JUDGE_VERSION = "2"
+JUDGE_VERSION = "3"
 CACHE_NAME = "判断缓存.json"
 
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
@@ -253,7 +253,11 @@ _SYS = (
     "音效只来自动作、环境、氛围、情绪；名词本身不发声（提到「龙」「马」「玻璃」不等于有声音）。\n"
     "主要角色的笑、哭、喊由配音演员录制，不算音效；只有群众、怪物、道具发出的才算。\n"
     "转场只在这三种情况下成立：地点转换、时间跳跃、情绪反转。平淡的叙述不是转场。\n"
-    "音乐只在情绪或氛围确实需要时出现；纯说明、纯对白、纯动作清单不需要音乐。\n"
+    "音乐有三种作用：环境（场景里在演奏/播放/吟唱，有源可听）、"
+    "氛围（场景总体感觉：热闹/宁静/压抑/庄严）、情绪（替角色说内心）。\n"
+    "环境音乐是场景的一部分，不能因为「它不反映情绪」判删；"
+    "情绪也不是唯一依据——没有明确情绪时，氛围本身就是起乐的理由"
+    "（光线、气味、天气、空间、场所都算）。只有纯说明、纯对白、纯动作清单才不需要音乐。\n"
     + _stop_rules_text()
     + "环境底噪与场景长音效已经由规则层铺好（室内外、地形、时间、季节、噪音源），\n"
     "你只判单点音效，不要重复给环境声。\n"
@@ -489,12 +493,25 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
 
     for i, m in enumerate(cands["music"], 1):
         seg_p = _seg_patches(m, patches)
-        lbl = m["role_word"] or m["genre"] or "未定"
+        # 作用域与描述词以正文为准：分析阶段的标签是按「片」给的，与段首未必相符
+        # （139 行的开场戏里一句「战栗」就能把整段标成情绪·恐惧）。判断层若按错
+        # 标签裁，环境音乐会被当成「不反映情绪」删掉、氛围段会被当成情绪段处理。
+        # 用与渲染层同一个函数，判断层看到的就成品最终要写的那一个。
+        _role = m.get("role") or "氛围"
+        _word = m.get("role_word") or ""
+        try:
+            _hit = tone_layer.scan_scene_music(
+                tone_layer.segment_text(chapter, m))
+            if _hit and _hit[0]:
+                _role, _word = _hit[1], _hit[0]
+        except Exception:
+            pass                              # 判不出来就用分析阶段的标签
+        lbl = _word or m["genre"] or "未定"
         if m["genre"] and m["genre"] != lbl:
             lbl += "·" + m["genre"]          # role_word 与 genre 相同时别写成「诡谲·诡谲」
         head = "[M%d] 音乐段 L%d–L%d，当前候选：%s（%s）" % (
-            i, m["start"], m["end"], lbl, m["role"] or "氛围")
-        fam = _family_line(card, m.get("role_word") or m.get("genre") or "")
+            i, m["start"], m["end"], lbl, _role)
+        fam = _family_line(card, _word or m.get("genre") or "")
         if fam:
             head += "\n" + fam
         if m.get("tr"):
