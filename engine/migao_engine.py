@@ -986,6 +986,10 @@ def step_review(ctx, st):
 
 
 def step_deliver(ctx, st):
+    # 进度区间：判断层是出稿最慢的一步（全书 30+ 分钟，占九成以上时间），
+    # 过去它钉死在 38% 不动，用户以为卡住。给它大头并能逐章推进；
+    # 应用处置与写入 Word 都是秒级到分钟级，各占一小段。
+    JUDGE_PCT_LO, JUDGE_PCT_HI = 12, 88
     proj, src, src_path, pdir = ctx
     # 同 step_review：基调/精度先解析，选择文件有问题时秒级报错，不白跑基础识别
     tone, tone_note = resolve_tone(pdir)
@@ -1020,7 +1024,7 @@ def step_deliver(ctx, st):
             "--md", md,
             "--patch-dir", patch_dir,
             "--limit-chapters", "0",
-        ], st, "应用你的评审处置", SPAN["deliver"][0], 38)
+        ], st, "应用你的评审处置", SPAN["deliver"][0], JUDGE_PCT_LO)
         have_patch = any(
             os.path.exists(os.path.join(patch_dir, f))
             for f in ("additions_patch.json", "exclusions_patch.json",
@@ -1037,7 +1041,15 @@ def step_deliver(ctx, st):
         st.push("判断层：在规则候选上做取舍（基调 + 评审补丁 + 原文）")
         try:
             import judge
-            judge.run_project(pdir, None, log=st.push)
+
+            def judge_progress(i, total):
+                # 逐章推进判断层进度：12% 起、到 88% 止，留末端给写入 Word。
+                # 判断层是全书最慢的一步（30+ 分钟），过去钉死在 38% 让用户以为卡住。
+                st.stage = "判断层：在规则候选上做取舍"
+                st.flush(force=True,
+                         pct=JUDGE_PCT_LO + (JUDGE_PCT_HI - JUDGE_PCT_LO) * i / max(1, total))
+
+            judge.run_project(pdir, None, log=st.push, progress=judge_progress)
         except Exception as e:
             st.push("判断层跳过：%s（成品按规则结果出）" % e)
     else:
@@ -1063,7 +1075,7 @@ def step_deliver(ctx, st):
     if os.path.splitext(src_path)[1].lower() not in (".docx", ".odt"):
         argv.append("--flat")
 
-    run_stage(argv, st, "生成全书成品：把建议写回 Word", 40, SPAN["deliver"][1])
+    run_stage(argv, st, "生成全书成品：把建议写回 Word", JUDGE_PCT_HI, SPAN["deliver"][1])
 
     if not os.path.exists(out):
         raise EngineError("成品没生成出来：" + out)
