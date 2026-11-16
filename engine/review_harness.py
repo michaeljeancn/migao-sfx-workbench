@@ -104,13 +104,16 @@ def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=Non
     与真正交付的稿子对不上——评审就成了看另一本书。
     音效只走规则（与成品同一条路径）：建议文档的音效表不进评审、也不进成品。
     """
+    music_meta = {}
     before, after, counts = precision.build_graded_plan(
         chapter, bgms, cfg, grade, tone=tone, sfx_profile=sfx_profile,
-        fam_seen=fam_seen, mood_note=mood_note, mood_feel=mood_feel)
+        fam_seen=fam_seen, mood_note=mood_note, mood_feel=mood_feel,
+        music_meta=music_meta)
     recs = []
     uid = 0
     para_by_line = {p["line"]: p for p in chapter["paragraphs"]}
     for ln in sorted(set(before) | set(after)):
+        _mm = music_meta.get(ln) or {}
         for kind, text in before.get(ln, []):
             prov, bucket, trigger = classify(kind, text)
             recs.append({
@@ -118,6 +121,8 @@ def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=Non
                 "text": text, "provenance": prov, "bucket": bucket,
                 "trigger": trigger,
                 "para": para_by_line.get(ln, {}).get("text", ""),
+                "role": _mm.get("role", ""),
+                "role_word": _mm.get("role_word", ""),
             })
             uid += 1
         for kind, text in after.get(ln, []):  # 音乐止
@@ -127,6 +132,8 @@ def collect_chapter_suggestions(chapter, bgms, cfg, grade, tone, sfx_profile=Non
                 "text": text, "provenance": prov, "bucket": bucket,
                 "trigger": trigger,
                 "para": para_by_line.get(ln, {}).get("text", ""),
+                "role": _mm.get("role", ""),
+                "role_word": _mm.get("role_word", ""),
             })
             uid += 1
     return recs, counts
@@ -455,7 +462,8 @@ function buildPayload(){{
     const bucket=document.querySelector('select[data-uid="'+r.uid+'"]').value;
     const note=document.querySelector('textarea[data-note="'+r.uid+'"]').value;
     out.push({{line:r.line,after:r.after,kind:r.kind,text:r.text,provenance:r.provenance,
-      trigger:r.trigger,bucket:bucket,disposition:disp,propagate:false,note:note}});
+      trigger:r.trigger,bucket:bucket,disposition:disp,propagate:false,note:note,
+      role:r.role||'',role_word:r.role_word||''}});
   }});
   const kept=out.filter(x=>x.disposition!=='keep'||x.note.trim());
   const adds=ADDS.map(function(e){{

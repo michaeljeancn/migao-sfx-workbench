@@ -718,7 +718,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="64d121135a8b · 2026-11-16 02:44">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="1a1af5d356a8 · 2026-11-16 14:39">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -1203,7 +1203,8 @@ function buildPayload(){
     const bucket=document.querySelector('select[data-uid="'+r.uid+'"]').value;
     const note=document.querySelector('textarea[data-note="'+r.uid+'"]').value;
     out.push({line:r.line,after:r.after,kind:r.kind,text:r.text,provenance:r.provenance,
-      trigger:r.trigger,bucket:bucket,disposition:disp,propagate:false,note:note});
+      trigger:r.trigger,bucket:bucket,disposition:disp,propagate:false,note:note,
+      role:r.role||'',role_word:r.role_word||''});
   });
   const kept=out.filter(x=>x.disposition!=='keep'||x.note.trim());
   const adds=ADDS.map(function(e){

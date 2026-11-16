@@ -180,120 +180,148 @@ def _ch1_words_from_text(text):
     return types, genres
 
 
-def apply_chapter1_style(bgms, feedback, chapters=None):
-    """从用户评审过的样章推导口味档，并套用到全书其余章节同 role 的段落。
+_NEG_CUE = re.compile(r"不要|不用|别用|别要|去掉|删掉|删去|不是|避免|不需要")
 
-    返回 (重映射段数, 规则数)。无反馈 / 无明确口味时返回 (0, 0)。
-    推导：按 feedback 里处置行的行号范围界定「样章」；样章内每段 (type,genre) 按 role 归桶，
-    某 role 出现 ≥2 段且多数段共享同一 (type,genre) 才立规则（避免把偶发个例当全书基调）。
-    套用：样章段原样不动；全书其余段若当前风格不在「样章允许风格」白名单内，则重映射到样章主导风格。
+
+def _negated(note, word):
+    """备注里的这个词是不是被否定了（「不要钢琴」「别用弦乐」）。
+
+    不挡否定语气，「把钢琴换成弦乐」会被抠成「用钢琴 + 用弦乐」两条相反的规则。
+    """
+    hits = [m.start() for m in re.finditer(re.escape(word), note)]
+    if not hits:
+        return True
+
+    def _neg_at(i):
+        # 只看同一个分句内的前缀：「不要钢琴，换成弦乐」里的「弦乐」不该被前面的「不要」否掉
+        head = re.split(r"[，。；、,;！!？?\n]", note[:i])[-1][-8:]
+        return bool(_NEG_CUE.search(head))
+
+    return all(_neg_at(i) for i in hits)
+
+
+def _role_of_desc_word(word):
+    """描述词 → 作用域。旧 feedback 没有 role 字段时兜底（环境/氛围/情绪三张词表）。"""
+    import local_analyze as LA
+    w = (word or "").strip()
+    if not w:
+        return ""
+    if w in LA.ROLE_ENV_WORDS:
+        return "环境"
+    if w in LA.ROLE_ATMO_WORDS:
+        return "氛围"
+    if w in LA.ROLE_EMO_WORDS:
+        return "情绪"
+    return ""
+
+
+def _sample_range(meta, entries, chapters):
+    """样章 = 用户评审过的那一整章，不是「他动过的那几行」。
+
+    评审页导出时「保留且没写备注」的条目在页面就被滤掉了，靠 entries 行号算范围
+    会把样章缩成一条缝——缝外那些用户刚看过并点了保留的段，就被当成「全书其他段」
+    改掉，正好违背「没提或保留不受影响」。
+    """
+    lab = (meta or {}).get("chapter") or ""
+    def _whole(ch):
+        ps = ch.get("paragraphs") or []
+        return ch.get("line", 0), (ps[-1]["line"] if ps else ch.get("line", 0))
+    if chapters:
+        if isinstance(lab, str) and lab:
+            for ch in chapters:
+                if lab in (ch.get("title") or ""):
+                    return _whole(ch)
+        idx = (meta or {}).get("chapter_index")
+        if isinstance(idx, int) and 1 <= idx <= len(chapters):
+            return _whole(chapters[idx - 1])
+        if isinstance(idx, list) and idx:
+            starts = set(idx)
+            hit = [ch for ch in chapters if ch.get("line") in starts]
+            if hit:
+                return (min(ch.get("line", 0) for ch in hit),
+                        max(_whole(ch)[1] for ch in hit))
+    lines = [e.get("line") for e in entries if isinstance(e.get("line"), int)]
+    return (min(lines), max(lines)) if lines else (0, -1)
+
+
+def apply_chapter1_style(bgms, feedback, chapters=None):
+    """学习人工评审：只认用户明确改写的音乐条，一票即学，扩散到全书同类段。
+
+    用户 11-16：「人工评审本来就高于预设，要学习用户评审的结果，并同步到所有
+    类似的情况下；如果用户没有提或者评审页上做了保留，那不受影响。」
+
+    旧版按「样章多数 (type,genre) 共识」推导、再把全书同 role 段染一遍——用户没
+    表态的段也会被改，正是这条要求的反例，已删除。现在只认写了备注、且备注点明
+    类型/风格的那几条；保留（keep）与没动过的条目不产生任何规则。
+
+    「类似」的粒度 = 作用域 + 描述词（音乐行上的味道词，如「氛围·温馨」）。
+    描述词为空、或该作用域下只有一条人工意见时退到作用域级；同作用域有多条都
+    没描述词、彼此又矛盾的，不猜，保持原判。
+    人工意见高于正文编制锁定（type_locked）：用户说了算；样章整章原样不动。
+
+    返回 (改动的段数, 规则数)。
     """
     if not feedback:
         return 0, 0
-    entries = feedback.get("entries") or []
-    flines = [e.get("line") for e in entries if isinstance(e.get("line"), int)]
-    if not flines:
+    entries = [e for e in (feedback.get("entries") or [])
+               if isinstance(e.get("line"), int)]
+    if not entries:
         return 0, 0
-    sample_min, sample_max = min(flines), max(flines)
-    fb_by_line = {e["line"]: e for e in entries if isinstance(e.get("line"), int)}
+    sample_min, sample_max = _sample_range(feedback.get("meta"), entries, chapters)
 
-    from collections import Counter, defaultdict
-    per_role = defaultdict(list)   # role -> [(type, genre)]
-    for b in bgms:
-        s = b.get("start", 0)
-        if not (sample_min <= s <= sample_max):
+    # ---- 1. 学：人工明确改写（rewrite/add 且备注点明类型或风格）
+    rules = {}
+    for e in entries:
+        if (e.get("kind") or "") != "music":
             continue
-        role = (b.get("role") or "").strip()
-        if not role:
+        if e.get("disposition") not in ("rewrite", "add"):
             continue
-        t = (b.get("bgm_type") or "").strip()
-        g = (b.get("bgm_genre") or "").strip()
-        e = fb_by_line.get(s)
-        if e and e.get("disposition") in ("rewrite", "add"):
-            t2, g2 = _ch1_words_from_text(e.get("note") or e.get("text") or "")
-            if t2:
-                t = t2[0]
-            if g2:
-                g = g2[0]
-        if t or g:
-            per_role[role].append((t, g))
-
-    # 口味档：优先抓「整对 (type,genre) 共识」，退而求其次抓「仅 genre / 仅 type 共识」。
-    # 例：样章同 role 三段全是「黑暗」但类型各异 → 抓到 genre=黑暗，把全书同 role 的非黑暗段也染成黑暗；
-    #     若三段都是（交响乐,史诗）→ 抓到整对，精确重映射。
-    profile = []
-    wl_pairs = defaultdict(set)     # role -> {(type,genre)} 样章允许风格（保多样性）
-    wl_genres = defaultdict(set)   # role -> {genre} 样章用过的 genre
-    wl_types = defaultdict(set)    # role -> {type}  样章用过的 type
-    for role, pairs in per_role.items():
-        if len(pairs) < 2:
-            continue
-        for (t, g) in pairs:
-            wl_pairs[role].add((t, g))
-            if g:
-                wl_genres[role].add(g)
-            if t:
-                wl_types[role].add(t)
-        n = len(pairs)
-        cnt = Counter(pairs)
-        (dt0, dg0), c_full = cnt.most_common(1)[0]
-        dt, dg = "", ""
-        if c_full >= 2 and c_full >= 0.5 * n and (dt0 or dg0):
-            dt, dg = dt0, dg0
-        else:
-            gc = Counter(g for (_, g) in pairs if g)
-            tc = Counter(t for (t, _) in pairs if t)
-            g0, cg = (gc.most_common(1)[0] if gc else (None, 0))
-            t0, ct = (tc.most_common(1)[0] if tc else (None, 0))
-            if cg >= 2 and cg >= 0.5 * n and g0:
-                dg = g0
-            if ct >= 2 and ct >= 0.5 * n and t0:
-                dt = t0
-        if dt or dg:
-            profile.append({"when_role": [role], "type": dt, "genre": dg})
-
-    if not profile:
+        note = e.get("note") or ""
+        t2, g2 = _ch1_words_from_text(note)
+        t2 = [w for w in t2 if not _negated(note, w)]
+        g2 = [w for w in g2 if not _negated(note, w)]
+        if not (t2 or g2):
+            continue      # 备注只说「不对」没说要改成什么：不学，别瞎改全书
+        word = (e.get("role_word") or "").strip()
+        role = (e.get("role") or "").strip() or _role_of_desc_word(word)
+        rules[(role, word)] = {"type": t2[0] if t2 else "",
+                               "genre": g2[0] if g2 else "",
+                               "note": note.strip()[:40]}
+    if not rules:
         return 0, 0
+
+    # ---- 2. 用：先精确到 (作用域, 描述词)，再退作用域级
+    by_word = {k: v for k, v in rules.items() if k[1]}
+    by_role = {}
+    for (r, w), v in rules.items():
+        if not w:
+            by_role.setdefault(r, []).append(v)
 
     n = 0
-    # 段落起始正文：判「环境乐有没有写明编制」用，只取段首 12 行（与 tone_layer 同窗口）
-    _clean = {}
-    for _ch in (chapters or []):
-        for _p in (_ch.get("paragraphs") or []):
-            if _p.get("line"):
-                _clean[_p["line"]] = _p.get("clean", "")
-
-    def _head_text(ln):
-        return "".join(_clean.get(x, "") for x in range(ln, ln + 12))
-
     for b in bgms:
         s = b.get("start", 0)
-        if sample_min <= s <= sample_max:   # 样章段：参考源，原样不动
+        if sample_min <= s <= sample_max:   # 样章整章：用户看过并（可能）保留的部分
             continue
         role = (b.get("role") or "").strip()
-        r = next((x for x in profile if role in x.get("when_role", [])), None)
-        if not r:
+        word = (b.get("role_word") or "").strip()
+        rule = by_word.get((role, word))
+        if rule is None:
+            cand = by_role.get(role) or []
+            rule = cand[0] if len(cand) == 1 else None   # 多条矛盾就不猜
+        if rule is None:
             continue
         cur_t = (b.get("bgm_type") or "").strip()
         cur_g = (b.get("bgm_genre") or "").strip()
         changed = False
-        # 正文写明了编制（乐队吹奏/竖琴/管风琴…）→ 类型是硬事实，口味档只改风格。
-        # 只说「奏着曲调」时 instr 为空，照旧按口味档特化（用户 11-16）。
-        instr = tone_layer.scan_env_instrument(_head_text(s)) if role == "环境" else ""
-        # 整对 / 仅 type 规则：仅在「该 (type,genre) 样章从未用过」时才改（保留多样性）
-        if r.get("type") and not instr:
-            if (cur_t, cur_g) not in wl_pairs.get(role, set()):
-                b["bgm_type"] = r["type"]
-                changed = True
-        # 仅 genre 规则：仅在该 genre 样章未用过时才改
-        if r.get("genre"):
-            if cur_g not in wl_genres.get(role, set()):
-                b["bgm_genre"] = r["genre"]
-                changed = True
+        if rule["type"] and rule["type"] != cur_t:
+            b["bgm_type"] = rule["type"]
+            changed = True
+        if rule["genre"] and rule["genre"] != cur_g:
+            b["bgm_genre"] = rule["genre"]
+            changed = True
         if changed:
             n += 1
-    return n, len(profile)
-
+    return n, len(rules)
 
 def config_for(material, *paths):
     """按书覆盖项：只放专名/别名/场景锚点，不硬编码行号。
@@ -1313,7 +1341,7 @@ def main():
         if _fb:
             _n, _p = apply_chapter1_style(bgms, _fb, data.get("chapters"))
             if _p:
-                print(f"样章风格重套：按评审过的样章口味，重映射 {_n} 段配乐（全书其余章节），规则 {_p} 条")
+                print(f"人工评审已同步：按你在样章指定的类型/风格，改了 {_n} 段配乐（全书其余章节），规则 {_p} 条")
     print("改稿 %s | %d 段 / %d 章 | 层级 %s | 配乐 %s %d 段 | 按书配置 %s | 档位 %s | 基调 %s" % (
         data['source'], data['total'], len(data['chapters']),
         data['level_source'], bgm_src, len(bgms),

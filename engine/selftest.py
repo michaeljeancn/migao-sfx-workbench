@@ -502,6 +502,83 @@ def run_bgm_env_boundary():
     return ok, 8
 
 
+def run_human_review_learn():
+    """⑨ 人工评审：明确改写才学，一票即学，同类扩散；保留 / 未提不受影响。"""
+    import render_docx as R
+
+    print("=== ⑨ 人工评审学习（人工 > 预设）===")
+    ok = 0
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok += bool(cond)
+        print("[%s] %s%s" % ("PASS" if cond else "FAIL", name, "" if cond else "  " + detail))
+
+    chapters = [
+        {"line": 1, "title": "第一章 测试",
+         "paragraphs": [{"line": i, "clean": ""} for i in range(1, 21)]},
+        {"line": 30, "title": "第二章 测试",
+         "paragraphs": [{"line": i, "clean": ""} for i in range(30, 61)]},
+    ]
+    meta = {"chapter": "第一章 测试", "chapter_index": 1}
+
+    def seg(st, role, word, typ, gen):
+        return {"start": st, "end": st + 9, "role": role, "role_word": word,
+                "bgm_type": typ, "bgm_genre": gen}
+
+    def fb(entries):
+        return {"meta": meta, "entries": entries}
+
+    def ent(line, disp, note, role, word):
+        return {"line": line, "kind": "music", "disposition": disp, "note": note,
+                "role": role, "role_word": word}
+
+    # ① 用户在「氛围·温馨」上写明改弦乐 → 同类段跟着改，别的味道不动，样章不动
+    bg = [seg(10, "氛围", "温馨", "钢琴", "古典"),
+          seg(30, "氛围", "温馨", "钢琴", "古典"),
+          seg(40, "氛围", "恐惧", "电子", "黑暗")]
+    n, p = R.apply_chapter1_style(
+        bg, fb([ent(12, "rewrite", "改成弦乐", "氛围", "温馨")]), chapters)
+    check("同类段跟随人工意见（%d 段 / %d 规则）" % (n, p),
+          n == 1 and bg[1]["bgm_type"] == "弦乐" and bg[1]["bgm_genre"] == "古典",
+          str([(x["start"], x["bgm_type"], x["bgm_genre"]) for x in bg]))
+    check("样章整章原样（点了保留的也在里面）",
+          bg[0]["bgm_type"] == "钢琴" and bg[0]["bgm_genre"] == "古典", str(bg[0]))
+    check("不同描述词不跟着改", bg[2]["bgm_type"] == "电子", str(bg[2]))
+
+    # ② 只点保留 / 没提 → 一条规则都不立
+    bg2 = [seg(30, "氛围", "温馨", "钢琴", "古典")]
+    n2, p2 = R.apply_chapter1_style(
+        bg2, fb([ent(12, "keep", "", "氛围", "温馨")]), chapters)
+    check("保留/未提不产生规则",
+          n2 == 0 and p2 == 0 and bg2[0]["bgm_type"] == "钢琴", "%d/%d" % (n2, p2))
+
+    # ③ 备注只说「不对」没说改成什么 → 不学（不能瞎改全书）
+    bg3 = [seg(30, "氛围", "温馨", "钢琴", "古典")]
+    n3, p3 = R.apply_chapter1_style(
+        bg3, fb([ent(12, "rewrite", "这段不太对", "氛围", "温馨")]), chapters)
+    check("没写清改成什么就不学",
+          n3 == 0 and p3 == 0 and bg3[0]["bgm_type"] == "钢琴", "%d/%d" % (n3, p3))
+
+    # ④ 否定语气：不要钢琴、换成弦乐 → 只学弦乐，不能反向学成用钢琴
+    bg4 = [seg(30, "氛围", "温馨", "钢琴", "古典")]
+    n4, p4 = R.apply_chapter1_style(
+        bg4, fb([ent(12, "rewrite", "不要钢琴，换成弦乐", "氛围", "温馨")]), chapters)
+    check("否定语气不反向学（%d/%d）" % (n4, p4),
+          bg4[0]["bgm_type"] == "弦乐", str(bg4[0]))
+
+    # ⑤ 人工意见高于正文编制锁定：环境段锁着管乐，用户说弦乐就弦乐
+    bg5 = [seg(30, "环境", "开心", "管乐", "古典")]
+    bg5[0]["type_locked"] = True
+    n5, p5 = R.apply_chapter1_style(
+        bg5, fb([ent(12, "rewrite", "改成弦乐", "环境", "开心")]), chapters)
+    check("人工意见压过编制锁定",
+          n5 == 1 and bg5[0]["bgm_type"] == "弦乐", str(bg5[0]))
+
+    print(f"小计：{ok}/7 通过\n")
+    return ok, 7
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -510,8 +587,9 @@ def main():
     i, k = run_opening_mood()
     m, n = run_music_layers()
     o, p = run_bgm_env_boundary()
+    q, r = run_human_review_learn()
     run_book_snapshots()
-    passed, total = a + c + e + g + i + m + o, b + d + f + h + k + n + p
+    passed, total = a + c + e + g + i + m + o + q, b + d + f + h + k + n + p + r
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

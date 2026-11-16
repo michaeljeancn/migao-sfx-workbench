@@ -804,7 +804,8 @@ def sfx_stops(chapter, scenes, per_scene=1):
 
 def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=None,
                       sfx_profile=None, fam_seen=None, judge_verdict=None,
-                      mood_family="", emotion_state=None, mood_note="", mood_feel=""):
+                      mood_family="", emotion_state=None, mood_note="", mood_feel="",
+                      music_meta=None):
     key = grade_key(grade)
     g = grade_with_profile(GRADES[key], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
@@ -965,6 +966,7 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         _mtext = dict(m, start=m["_text_start"]) if m.get("_text_start") else m
         _txt = tone_layer.segment_text(chapter, _mtext)
         _vary = 0
+        _mm = m          # 这条音乐行最终生效的作用域/描述词（有基调时取三层判定结果）
         if tone:
             # 预取族名时先套用正文情绪纠正，否则拿原始 role_word 算出的族
             # 和 music_line 内部实际用的族不一致，序号会错位。
@@ -972,6 +974,7 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
             # （首条按本章基调定调后换了族，轮换序号却还按旧族算）。
             _m2 = tone_layer.effective_seg(m, _txt, first=(i == 0),
                                            mood_feel=mood_feel)
+            _mm = _m2
             _pre = tone_layer.retarget(_m2, tone[1], tone[0], text=_txt)
             _fam = (_pre or {}).get("family") or ""
             _vary = _fam_seen.get(_fam, 0)
@@ -987,6 +990,16 @@ def build_graded_plan(chapter, bgms, cfg, grade, combo_gap=4, max_items=6, tone=
         if m.get("source") == "rule":
             line += "〔规则层配乐〕"
         add(m["start"], "music", line)
+        if music_meta is not None:
+            # 评审页/反馈要按「作用域+描述词」认同类；md 段的 role_word 是段首值，
+            # 拆段后同一条配乐行可能换了味道，所以这里记渲染实际生效的那一份。
+            music_meta[m["start"]] = {
+                "role": (_mm.get("role") or "").strip(),
+                "role_word": (_mm.get("role_word") or "").strip(),
+                "type": (m.get("bgm_type") or "").strip(),
+                "genre": (m.get("bgm_genre") or "").strip(),
+                "end": m.get("end", m["start"]),
+            }
         # 停止判定：模型判「续」＝这里不该停（强烈情绪跨场景延续、同一大场景的
         # 子场景、虚实转换），不写音乐止；判「停」或没问过，照原样停。
         # 用户 2026-11-15：「音乐的停止不是 100% 在转场的」。
