@@ -30,7 +30,9 @@ import time
 
 import tone_layer
 
-JUDGE_VERSION = "3"
+# 4：候选段的划分口径变了——分析阶段现在会把「环境乐」（有源可听）单独切段，
+# 同一章的分段与旧版不同，旧裁定按旧段算的删除锚点会错位，必须作废重判。
+JUDGE_VERSION = "4"
 CACHE_NAME = "判断缓存.json"
 
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
