@@ -714,11 +714,17 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .statusbar .proj-path{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);
   overflow:hidden;text-overflow:ellipsis;max-width:340px}
 .statusbar .buildtag{font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+/* 放到后台后常驻的「查看进度」入口：进度窗关了也能随时调回来 */
+.statusbar .job-restore{flex:0 0 auto;font:inherit;font-size:13px;line-height:22px;
+  padding:0 10px;border:1px solid var(--fin);border-radius:var(--r-btn);
+  background:var(--fin-soft);color:var(--fin);cursor:pointer;white-space:nowrap}
+.statusbar .job-restore.is-done{border-color:var(--ok);background:transparent;color:var(--ok)}
+.statusbar .job-restore.is-error{border-color:var(--warn);background:transparent;color:var(--warn)}
 .find-hit{outline:2px solid var(--fin);outline-offset:2px;background:var(--fin-soft)}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="8388fa70d0e4 · 2026-11-16 15:02">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="9e824466e487 · 2026-11-16 19:06">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -844,6 +850,7 @@ body.help-off .help-hint{display:none!important}
 </div>
 <footer class="statusbar">
   <span id="stat">就绪</span>
+  <button class="job-restore" id="jobRestore" hidden></button>
   <span class="sp"></span>
   <span class="proj-path" id="projPath" title="项目目录（过程材料都在这里）"></span>
   <span id="chapinfo"></span>
@@ -1639,6 +1646,18 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   }
   // ----- 生成作业：跑起来 → 轮询状态文件 → 跑完自动进下一步 -----
   function jobEl(id){return document.getElementById(id);}
+  // 放到后台后，状态栏留一个常驻入口：进度窗关了也能随时调回来。
+  // kind: 'running'(生成中) / 'done'(已完成) / 'error'(出错)；null=隐藏。
+  function setJobRestore(kind,text){
+    var b=jobEl('jobRestore');if(!b)return;
+    if(!kind){b.hidden=true;b.onclick=null;return;}
+    b.hidden=false;b.textContent=text||'';
+    b.className='job-restore'+(kind==='done'?' is-done':(kind==='error'?' is-error':''));
+    b.onclick=function(){
+      var m=jobEl('jobModal');if(m)m.hidden=false;
+      if(kind!=='running')setJobRestore(null); // 已结束：看过就不再占状态栏
+    };
+  }
   function stopJobPoll(){if(JOB.timer){clearInterval(JOB.timer);JOB.timer=null;}}
   function setJobPct(p){
     var b=jobEl('jobBar');if(b)b.style.width=Math.max(2,Math.min(100,p||0))+'%';
@@ -1683,6 +1702,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     if(JOB.busy){stat('正在生成中，等这一步跑完','var(--warn)');return Promise.resolve(false);}
     var token=String(Date.now())+'-'+Math.random().toString(36).slice(2,7);
     JOB.step=step;JOB.token=token;JOB.status='';JOB.log='';JOB.busy=true;
+    setJobRestore(null);   // 清掉上一轮后台作业的残留入口
     if(!opts.quiet)openJobModal(step);
     setGenLock(true);
     stat((JOBDEF[step]||{}).t||'正在生成…','var(--ink-60)');
@@ -1720,6 +1740,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function finishJob(s){
     JOB.busy=false;
     setGenLock(false);
+    // 放到后台的作业：完成也给个结果入口，不要让「跑完了却不知道」
+    if(JOB.bg)setJobRestore('done','已完成 · 查看结果');
     var step=JOB.step,res=s.result||{};
     jobEl('jobBg').textContent='关闭';
     jobEl('jobReport').hidden=true;
@@ -1760,6 +1782,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function failJob(msg,s){
     JOB.busy=false;
     setGenLock(false);
+    if(JOB.bg)setJobRestore('error','出错 · 查看原因');
     openJobModal(JOB.step||'review');
     jobEl('jobTitle').textContent='这一步没跑完';
     jobEl('jobDesc').textContent='下面是原因。修不了就把现场发给我（会带上出错信息）。';
@@ -1807,9 +1830,12 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     };
     var b=jobEl('jobBg');
     if(b)b.onclick=function(){
-      // 跑着的时候是「放到后台」：窗口关掉但作业继续，跑完在状态栏报结果
-      if(JOB.busy){JOB.bg=true;closeJobModal();stat('生成继续在后台跑，跑完会提示你','var(--ink-60)');}
-      else closeJobModal();
+      // 跑着的时候是「放到后台」：窗口关掉但作业继续，状态栏留常驻入口可随时调回
+      if(JOB.busy){
+        JOB.bg=true;closeJobModal();
+        stat('生成继续在后台跑，跑完会提示你','var(--ink-60)');
+        setJobRestore('running','生成中 · 查看进度');
+      }else closeJobModal();
     };
     var rp=jobEl('jobReport');
     if(rp)rp.onclick=function(){openFeedback();};
