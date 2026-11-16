@@ -1617,7 +1617,7 @@ def _save_verdict(pdir, chapter, patches, grade, verdict, mood=""):
 
 def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 model="local", api_key="", timeout=400, grade="",
-                force=False, log=print):
+                force=False, log=print, progress=None):
     """对项目跑判断并把结果写进 `判断缓存.json`。chapters=None 表示全书。
 
     分两遍：**先判转场，再切音乐**。因为音乐该切在「确认过的」场景边界上，
@@ -1671,7 +1671,15 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     moods = {no: get_mood(pdir, no) for no, _ in pairs}
 
     hit = done = drop = 0
-    for no, ch in pairs:
+    total_ch = len(pairs)
+    for idx, (no, ch) in enumerate(pairs, 1):
+        # 判断层是出稿最慢的一步（全书 30+ 分钟），却长期没有进度反馈——
+        # 界面只能钉死在 38%，用户以为卡住。每章报一次真实进度给上层。
+        if progress:
+            try:
+                progress(idx, total_ch)
+            except Exception:
+                pass
         try:
             # 已判过且指纹一致的章直接跳过，不必再走两遍。
             if not force and cached_verdict(pdir, ch, None, pt, gkey,
