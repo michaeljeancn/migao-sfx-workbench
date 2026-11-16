@@ -726,13 +726,17 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .statusbar .sp{flex:1}
 .statusbar .proj-path{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);
   overflow:hidden;text-overflow:ellipsis;max-width:340px}
-.statusbar .buildtag{font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
-/* 放到后台后常驻的「查看进度」入口：进度窗关了也能随时调回来 */
-.statusbar .job-restore{flex:0 0 auto;font:inherit;font-size:13px;line-height:22px;
-  padding:0 10px;border:1px solid var(--fin);border-radius:var(--r-btn);
-  background:var(--fin-soft);color:var(--fin);cursor:pointer;white-space:nowrap}
-.statusbar .job-restore.is-done{border-color:var(--ok);background:transparent;color:var(--ok)}
-.statusbar .job-restore.is-error{border-color:var(--warn);background:transparent;color:var(--warn)}
+/* 页面指纹只在「报告问题」的诊断信息里给开发者看，不在状态栏打扰用户 */
+.statusbar .buildtag{display:none}
+/* 放到后台后常驻的「查看进度」入口：fixed 悬浮在右下角，不依赖状态栏，
+   进度窗关了也能随时调回来。z-index 低于 modal(60)，弹窗打开时不会盖住它。 */
+.statusbar .job-restore{position:fixed;right:24px;bottom:48px;z-index:40;
+  font:inherit;font-size:13.5px;line-height:1.6;padding:9px 15px;
+  border:1px solid var(--fin);border-radius:var(--r-btn);box-shadow:var(--shadow-tip);
+  background:var(--paper);color:var(--fin);cursor:pointer;white-space:nowrap;font-weight:600}
+.statusbar .job-restore:hover{background:var(--fin-soft)}
+.statusbar .job-restore.is-done{border-color:var(--ok);color:var(--ok)}
+.statusbar .job-restore.is-error{border-color:var(--warn);color:var(--warn)}
 .find-hit{outline:2px solid var(--fin);outline-offset:2px;background:var(--fin-soft)}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
@@ -1285,6 +1289,20 @@ JS = """
       if(kind!=='running')setJobRestore(null); // 已结束：看过就不再占状态栏
     };
   }
+  // 「视图 → 显示后台运行进度」的统一入口：把进度窗调回来。
+  // 本页有作业记录（在跑或刚结束）就直接显示；页面刷新过则 resumeJob 从状态文件恢复；
+  // 都没有才明确提示，不让用户对着空窗猜。
+  function showJobProgress(){
+    var m=jobEl('jobModal');if(!m)return;
+    if(JOB.step){
+      m.hidden=false;JOB.bg=false;setJobRestore(null);
+      if(!JOB.busy)stat('这是上一次生成的结果','var(--ink-60)');
+      return;
+    }
+    // resumeJob 是异步读状态文件；「没有作业」的提示必须由它在流程真正走完后回调，
+    // 不能在这里同步判断 JOB.busy——那样会在恢复成功前就误报「没有生成」。
+    resumeJob(function(){stat('当前没有正在进行的生成','var(--ink-60)');});
+  }
   function stopJobPoll(){if(JOB.timer){clearInterval(JOB.timer);JOB.timer=null;}}
   function setJobPct(p){
     var b=jobEl('jobBar');if(b)b.style.width=Math.max(2,Math.min(100,p||0))+'%';
@@ -1431,11 +1449,11 @@ JS = """
   }
   function closeJobModal(){var m=jobEl('jobModal');if(m)m.hidden=true;}
   // 页面重载 / 切回来：上一次还在跑就接着看，别让进度凭空消失
-  function resumeJob(){
-    if(!PROJ||!NATIVE||JOB.busy)return;
+  function resumeJob(onNone){
+    if(!PROJ||!NATIVE||JOB.busy){if(onNone)onNone();return;}
     var steps=['review','deliver','analyze'];
     (function next(i){
-      if(i>=steps.length)return;
+      if(i>=steps.length){if(onNone)onNone();return;}
       var p=pjoin(PROJ.project_dir,'评审/_运行状态_'+steps[i]+'.json');
       native('migao.fs.readText',{path:p}).then(function(r){
         if(!r||r.ok!==true||!r.text)return next(i+1);
@@ -3068,6 +3086,7 @@ JS = """
     else if(a==='about'){if(modal)modal.hidden=false;}
     else if(a==='feedback'){openFeedback();}
     else if(a==='app-settings'){openSettings();}
+    else if(a==='job-progress'){showJobProgress();}
     else if(a==='tone'){openTone();}
     else if(a==='tone-skip'){skipTone();}
     else if(a==='help-tips'){toggleHelp();}
@@ -3136,7 +3155,7 @@ JS = """
     'migao.pane.review':'pane:review',
     'migao.pane.manual':'pane:manual','migao.pane.help':'pane:manual',
     'migao.zoom.in':'zoomin','migao.zoom.out':'zoomout','migao.zoom.reset':'zoomreset',
-    'migao.reload':'reload',
+    'migao.reload':'reload','migao.view.progress':'job-progress',
     'migao.tone':'pane:tone','migao.tone.skip':'tone-skip','migao.about':'about',
     'migao.keepall':'keepall','migao.reset':'reset',
     'migao.generate.one':'generate:one','migao.generate.new':'generate:new','migao.generate.all':'generate:all',
@@ -3846,10 +3865,17 @@ end = html.index('<div id="index">')
 html = html[:start] + SHELL + html[end:]
 
 # 3) 评审卡片之后（<div class="bar"> 之前）补上其余四个 pane，并闭合 main/appbody/app；
-#    再把 .bar..<script> 换成 FOOTER（状态栏 + 弹窗），app 已在 MIDPANES 内闭合
+#    再把 .bar..<script> 换成弹窗。
+#    【状态栏归位】MIDPANES 末尾依次闭合 </main> / appbody / app；FOOTER 必须插在
+#    app 闭合（最后一个 </div>）之前，否则它落在 .app 外面，而 .app 是 100vh、
+#    body overflow:hidden —— 状态栏被挤出视口，永远看不见（2026-11-16 实测）。
 b0 = html.index('<div class="bar">')
 b1 = html.index("<script>", b0)
-html = html[:b0] + MIDPANES + FOOTER + html[b1:]
+_mid = MIDPANES
+_close = _mid.rfind("</div>")            # app 的闭合 div
+assert _close > _mid.rfind("</main>"), "MIDPANES 结构变了：找不到 app 闭合 div"
+_mid = _mid[:_close] + FOOTER + "\n" + _mid[_close:]
+html = html[:b0] + _mid + html[b1:]
 
 # 4) JS 追加到最后一个 </script> 前（基调选项在生成时注入，永远跟 tone_layer 同步）
 j = html.rindex("</script>")
