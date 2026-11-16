@@ -718,7 +718,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="1a1af5d356a8 · 2026-11-16 14:39">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="7677fa45d377 · 2026-11-16 14:55">
 </head><body>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
@@ -1084,6 +1084,7 @@ Object.keys(byLine).map(Number).sort((a,b)=>a-b).forEach(ln=>{
         '<option'+(b===r.bucket?' selected':'')+'>'+b+'</option>').join('')+'</select>'+
       '<span class="hint-inline" style="display:inline;margin-left:8px">只是帮你归类，选它不会因此改全书</span></div>'+
       '<div class="note-block"><div class="note-label">你的备注（可留空）：'+
+      (r.kind==='music' ? '<span class="hint-inline" style="display:block;margin-top:3px;padding:4px 6px;background:#fdf7ee;border-left:2px solid #ff5600;color:#6b4a12">音乐条写<b>具体的词</b>：比「开心」更进一步＝「兴奋」，别写「多一点开心／再开心一点」；要混合就写「主要是开心，略带忧郁」。程度词（再…一点、多了、不够）说明还没想清，系统只能猜。</span>' : '')+
       '选了「改位置」就写挪几行（如「提前2行」）；选了「改描述」，<b>原描述会自动填好</b>，'+
       '在上面改一处或往后加一项就行，不用整句重打；'+
       '选了「删除」又想整本去掉某种声音，写「全文都不需要脚步声」</div>'+
@@ -1282,7 +1283,8 @@ function onMod(uid){
     fillAuto(uid);
     h.innerHTML='改描述：已经把<b>这条的原描述填进备注</b>了——想加一项就直接在末尾接着写'+
       '（例：补一句「，数据流的声音」），想改其中一处就只改那几个字。'+
-      '不用整句重打；类型标签（音效）：会自动保留。想全书同类一起改，在备注里带上「全书」。';
+      '不用整句重打；类型标签（音效）：会自动保留。想全书同类一起改，在备注里带上「全书」。'+
+      (((CARDINFO[uid]||{}).kind==='music') ? '<br><b>音乐条写具体的词</b>：比「开心」更进一步＝「兴奋」，别写「多一点开心／再开心一点」；要混合就写「主要是开心，略带忧郁」。' : '');
   }else{
     clearAuto(uid);
     h.innerHTML='改位置：在下方备注写<b>明确挪几行</b>，例如「提前2行」「移到第67行」。'+
@@ -3655,7 +3657,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'2. 每条默认「保留」；不要就选处置：改位置 / 改描述 / 新增其他类型 / 删除。<br>'
       +'3. 拿不准的留着不动，把「问题类型」改一下留给后面判断。<br>'
       +'4. 想让全书都不出现某种声音，就在备注里写「全文都不需要X」；只删这一条直接选「删除」。<br>'
-      +'5. 全部看完，点右上角「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
+      +'5. 音乐条想说「往哪边调」，<b>写具体的词，不要用程度词</b>：比「开心」更进一步就写「兴奋」，别写「多一点开心 / 再开心一点」；要两种感觉混着来，写「主要是开心，略带忧郁」。写了「再…一点 / 多了 / 不够」，系统只能猜。<br>'
+      +'6. 全部看完，点右上角「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
       +'<h3>三、制作精度怎么选（四档）</h3>'
       +'<div class="step">风格基调编辑页的<b>「制作精度」决定给多少</b>：场景搭建几组、音乐几首、音效几条、音效组合几套。'
       +'它和「作品类型 / 基调」是两件事——后者决定<b>什么味</b>，两个一起用、互不覆盖。'
