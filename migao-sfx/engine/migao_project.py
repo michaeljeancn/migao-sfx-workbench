@@ -31,7 +31,7 @@ INDEX_NAME = "项目索引.json"
 PROJECT_FILE = "项目.json"
 ARTIFACT_INDEX = "产物登记.json"
 
-SOURCE_EXTS = (".txt", ".md", ".markdown", ".docx", ".odt")
+SOURCE_EXTS = (".txt", ".md", ".markdown", ".docx", ".doc", ".odt")
 OUTPUT_SUFFIX = "_音效音乐建议.docx"
 
 # 流程七步的阶段值（用户 2026-11-12 给的目标工作流）
