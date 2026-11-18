@@ -349,6 +349,17 @@
                     "label": "查找下一个",
                     "command": "migao.edit.findnext",
                     "key": "f3"
+                },
+                {
+                    "separator": true
+                },
+                {
+                    "label": "设置…（模型 / 云端接口 / API Key）",
+                    "command": "migao.settings",
+                    "key": ",",
+                    "modifiers": [
+                        "primary"
+                    ]
                 }
             ]
         },
@@ -431,19 +442,6 @@
                 {
                     "label": "显示后台运行进度",
                     "command": "migao.view.progress"
-                }
-            ]
-        },
-        {
-            "title": "工具",
-            "items": [
-                {
-                    "label": "设置…（模型 / 云端接口 / API Key）",
-                    "command": "migao.settings",
-                    "key": ",",
-                    "modifiers": [
-                        "primary"
-                    ]
                 }
             ]
         },
