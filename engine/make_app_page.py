@@ -838,7 +838,7 @@ MIDPANES = """  </div>
   <div class="welcome">
     <div class="eyebrow">米糕声音坊 · 音效工作台</div>
     <h2>从一份原稿开始</h2>
-    <p>选一份原稿（txt / md / docx / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
+    <p>选一份原稿（txt / md / docx / doc / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
        建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
     <div class="wbtns">
       <button class="btn btn-primary" id="wlNew">新建项目</button>
@@ -1199,10 +1199,14 @@ JS = """
   var rawBook=(META.book||'').replace(/\\.[A-Za-z0-9]+$/,'');
   var bookName=rawBook.split('_')[0]||rawBook;
 
+  // 手册里只展示占位示例路径，绝不把当前项目的真实书名/路径画给别人看
+  // （软件会大量分发，手册截图里带真实书名=泄露；真实路径仍可从「资源管理器中显示」打开）。
+  function demoDocPath(){return 'D:'+BS+'喜马拉雅'+BS+'我的小说'+BS+'文稿'+BS+'文稿.docx';}
+  function demoFilePath(f){return demoDocPath()+'.音效工作台'+BS+f;}
   // ===== 工作流程（目标七步；状态来自真实落盘文件，不假装已生成）=====
   var FLOW_STEPS=[
-    {k:'source',n:'选择原稿',d:'选 txt / md / docx / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
-    {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
+    {k:'source',n:'选择原稿',d:'选 txt / md / docx / doc / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
+    {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/doc/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
     {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'作品风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
     {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
     {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
@@ -1559,8 +1563,8 @@ JS = """
         +'<span class="flow-t">'+esc(s.n)+'</span>'
         +'<span class="flow-b'+(has?' ok':'')+'">'+(has?'已有产物':'待生成')+'</span></div>'
         +'<div class="flow-d">'+esc(s.d)+'</div>';
-      if(PROJ&&s.k==='source'&&ps)h+='<div class="flow-p">'+esc(ps.path)+'</div>';
-      if(PROJ&&has&&PROJ.files[s.file])h+='<div class="flow-p">'+esc(PROJ.files[s.file])+'</div>';
+      if(PROJ&&s.k==='source')h+='<div class="flow-p">'+esc(demoDocPath())+'</div>';
+      if(PROJ&&has&&s.file&&s.file!=='成品')h+='<div class="flow-p">'+esc(demoFilePath(s.file))+'</div>';
       // 每一步只给「点一下就跑」的按钮，不给命令：用户不该知道、也不该去跑脚本
       var runStep=STEPRUN[s.k];
       if(s.cmd){
@@ -1771,11 +1775,11 @@ JS = """
   // ===== 文件 / 项目菜单动作 =====
   function newProject(){
     if(!NATIVE){stat('选原稿需要桌面应用（浏览器预览没有原生文件对话框）','var(--warn)');return;}
-    native('native-sdk.dialog.openFile',{title:'选择原稿（txt / md / docx / odt）',
+    native('native-sdk.dialog.openFile',{title:'选择原稿（txt / md / docx / doc / odt）',
       allowMultiple:false,allowDirectories:false}).then(function(files){
       var p=files&&files[0];
       if(!p){stat('已取消选择原稿','var(--ink-50)');return;}
-      if(!/\\.(txt|md|markdown|docx|odt)$/i.test(p)){stat('不支持的文稿格式：'+p,'var(--warn)');return;}
+      if(!/\\.(txt|md|markdown|docx|doc|odt)$/i.test(p)){stat('不支持的文稿格式：'+p,'var(--warn)');return;}
       stat('正在建立项目…','var(--ink-50)');
       return native('migao.project.create',{source:p}).then(function(r){
         if(!r||!r.ok)throw new Error('project-create-failed');
@@ -2497,7 +2501,7 @@ JS = """
     var sorted=Object.keys(nums).map(Number).sort(function(a,b){return a-b;});
     var plines=lines.filter(function(l){return !l.sep;}).length;
     var M=REVIEW.meta||{},bk=(S&&S.book)||M.book||'';
-    bk=String(bk).replace(/[.](docx|txt|md|odt)$/i,'');
+    bk=String(bk).replace(/[.](docx|doc|txt|md|odt)$/i,'');
     var h='<div class="ms-head"><div class="ms-h1">'+esc(M.chapter||'样章')+'</div>'
       +'<div class="ms-h2">'+(bk?('《'+esc(bk)+'》 · '):'')+(plines||sorted.length)+' 段 · '
       +recs.length+' 条建议 · 已处置 <b id="msDone">0</b> 条</div>'
@@ -3139,7 +3143,6 @@ JS = """
     else if(a==='project-reveal'){
       if(PROJ)reveal(PROJ.project_dir);else stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');
     }
-    else if(a==='project-settings'){openProjModal();}
     else if(a==='project-info'){openProjModal();}
     else if(a==='project-close'){closeProject();}
     else if(a==='app-quit'){native('migao.app.quit',{}).catch(function(){});}
@@ -3218,7 +3221,7 @@ JS = """
     'migao.project.recent':'project-recent','migao.project.addFile':'project-addfile',
     'migao.project.removeFile':'project-removefile','migao.project.save':'export',
     'migao.project.saveas':'project-saveas','migao.project.reveal':'project-reveal',
-    'migao.project.settings':'project-settings','migao.project.info':'project-info',
+    'migao.project.info':'project-info',
     'migao.project.close':'project-close','migao.app.quit':'app-quit',
     'migao.edit.undo':'undo','migao.edit.redo':'redo',
     'migao.edit.find':'find','migao.edit.findnext':'findnext',
@@ -3263,14 +3266,14 @@ JS = """
     if(!PROJ)return newProject();
     if(!NATIVE){stat('加入新文稿需要桌面应用（浏览器预览没有原生文件对话框）','var(--warn)');return Promise.reject();}
     PROJ.sources=PROJ.sources||[];
-    return native('native-sdk.dialog.openFile',{title:'选择要加入的原稿（可多选：txt / md / docx / odt）',allowMultiple:true})
+    return native('native-sdk.dialog.openFile',{title:'选择要加入的原稿（可多选：txt / md / docx / doc / odt）',allowMultiple:true})
       .then(function(files){
         if(!files||!files.length){stat('已取消加入原稿','var(--ink-50)');return;}
         var added=[],skipped=[];
         stat('正在读取 '+files.length+' 份原稿…','var(--ink-50)');
         return files.reduce(function(chain,f){
           return chain.then(function(){
-            if(!/[.](txt|md|markdown|docx|odt)$/i.test(f)){skipped.push(stemOf(f)||f);return;}
+            if(!/[.](txt|md|markdown|docx|doc|odt)$/i.test(f)){skipped.push(stemOf(f)||f);return;}
             return native('migao.project.describeSource',{source:f}).then(function(r){
               if(!r||!r.ok||!r.source)throw new Error('describe-failed: '+f);
               var s=r.source;
@@ -3385,7 +3388,7 @@ JS = """
       +'<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">'
       +'<button class="btn btn-primary" id="genReview">生成样章评审</button>'
       +'<button class="btn btn-outline" id="genDeliver">生成全书成品</button></div>'
-      +(ps?'<div class="flow-p" style="margin-top:10px">当前主文稿：'+esc(ps.path)+'</div>':'');
+      +(ps?'<div class="flow-p" style="margin-top:10px">主文稿示例：'+esc(demoDocPath())+'</div>':'');
     var a=document.getElementById('genReview'),b=document.getElementById('genDeliver');
     if(a)a.onclick=function(){runJob('review');};
     if(b)b.onclick=function(){runJob('deliver');};

@@ -746,7 +746,7 @@ def start_sink(out_path, port, page_name):
 def main():
     ap = argparse.ArgumentParser(description="样章评审 + 反馈收集器（原型）")
     # 不再默认指向某一本书：换个人用就会静默读错稿子（用户 2026-11-13 明确要求）
-    ap.add_argument("--script", default=None, help="原稿（必填）：txt / md / docx / odt")
+    ap.add_argument("--script", default=None, help="原稿（必填）：txt / md / docx / doc / odt")
     ap.add_argument("--roles", default="../角色分配表.md")
     ap.add_argument("--md", default=None, help="建议文档（必填）：由 sfx_tool.py 生成")
     ap.add_argument("--grade", default="精配")

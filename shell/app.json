@@ -103,10 +103,6 @@
             "title": "在资源管理器中显示项目目录"
         },
         {
-            "id": "migao.project.settings",
-            "title": "项目设置"
-        },
-        {
             "id": "migao.project.info",
             "title": "项目基础信息"
         },
@@ -291,17 +287,6 @@
                     "separator": true
                 },
                 {
-                    "label": "项目设置…",
-                    "command": "migao.project.settings",
-                    "key": "enter",
-                    "modifiers": [
-                        "alt"
-                    ]
-                },
-                {
-                    "separator": true
-                },
-                {
                     "label": "关闭项目",
                     "command": "migao.project.close",
                     "key": "w",
@@ -450,7 +435,11 @@
             "items": [
                 {
                     "label": "项目基础信息",
-                    "command": "migao.project.info"
+                    "command": "migao.project.info",
+                    "key": "enter",
+                    "modifiers": [
+                        "alt"
+                    ]
                 },
                 {
                     "label": "风格基调编辑",
