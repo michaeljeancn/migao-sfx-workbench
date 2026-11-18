@@ -157,6 +157,24 @@ html[data-theme="dark"]{
   --shadow-tip:0 12px 32px rgba(0,0,0,.55);
   --shadow-modal:0 24px 64px rgba(0,0,0,.6);
 }
+/* ===== 启动屏 splash：首帧即渲染，盖住页面加载/初始化空白 =====
+   纯 CSS + 内联结构，不依赖 JS 加载；配色全走主题变量，跟随深浅主题。
+   WebView2 冷启动最初几百毫秒仍可能露白，用 body 暖白背景弱化（不再纯白刺眼）。 */
+#splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:0;background:var(--cream);
+  transition:opacity .28s ease;opacity:1}
+#splash.out{opacity:0;pointer-events:none}
+#splash .sp-mark{width:72px;height:72px;display:flex;align-items:center;justify-content:center;
+  margin-bottom:22px}
+#splash .sp-mark img{max-width:72px;max-height:72px;object-fit:contain}
+#splash .sp-name{font-size:21px;font-weight:600;letter-spacing:-.01em;color:var(--ink)}
+#splash .sp-studio{font-size:13px;color:var(--ink-50);margin-top:5px;letter-spacing:.06em}
+#splash .sp-bar{width:180px;height:3px;border-radius:2px;background:var(--hair-2);
+  margin-top:30px;overflow:hidden}
+#splash .sp-bar i{display:block;height:100%;width:18%;background:var(--fin);
+  border-radius:2px;transition:width .35s ease;animation:sp-creep 1.4s ease-out forwards}
+@keyframes sp-creep{from{width:8%}to{width:34%}}
+#splash .sp-tip{font-size:13px;color:var(--ink-50);margin-top:14px;min-height:20px}
 html,body{height:100%;overflow:hidden}
 body{margin:0;background:var(--cream);color:var(--ink-80);font-size:15px;line-height:1.8;
   font-family:var(--sans)}
@@ -756,6 +774,13 @@ body.help-off .help-hint{display:none!important}
 """
 
 SHELL = """
+<div id="splash" role="status" aria-live="polite">
+  <div class="sp-mark"><img class="lg-l" src="__SPLASH_MARK_L__" alt=""><img class="lg-d" src="__SPLASH_MARK_D__" alt=""></div>
+  <div class="sp-name">音效工作台</div>
+  <div class="sp-studio">米糕声音坊</div>
+  <div class="sp-bar"><i id="splashBar"></i></div>
+  <div class="sp-tip" id="splashTip">正在启动…</div>
+</div>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
 <header class="topbar">
@@ -1939,6 +1964,27 @@ JS = """
     var el=document.querySelector('.flow-card[data-step="'+key+'"]');
     if(el)el.scrollIntoView({block:'center'});
   }
+  // ===== 启动屏：boot 完成后淡出；保证最小展示时长，避免秒开闪一下 =====
+  var SPLASH_T0=Date.now();
+  function splashProgress(pct,tip){
+    var bar=document.getElementById('splashBar'),t=document.getElementById('splashTip');
+    if(bar){bar.style.animation='none';bar.style.width=pct+'%';} // 接管后停掉 CSS 爬升动画
+    if(t&&tip)t.textContent=tip;
+  }
+  function finishSplash(){
+    splashProgress(100,'就绪');
+    var el=document.getElementById('splash');
+    if(!el)return;
+    var wait=Math.max(0,620-(Date.now()-SPLASH_T0));
+    setTimeout(function(){
+      el.classList.add('out');
+      var done=function(){if(el&&el.parentNode)el.parentNode.removeChild(el);};
+      el.addEventListener('transitionend',done,{once:true});
+      setTimeout(done,450); // 过渡事件没触发时的兜底
+    },wait);
+  }
+  try{splashProgress(42,'正在准备界面…');}catch(e){}
+
   function boot(){
     // 启动空白：不自动恢复上次项目，让用户自己选打开（用户 2026-11-12 明确要求）。
     paintProject();applyHelp();
@@ -1957,6 +2003,8 @@ JS = """
     }else{
       refreshRecent();
     }
+    // 首屏骨架已渲染完成 → 收起启动屏（异步的索引/评审加载不阻塞首屏）
+    finishSplash();
   }
 
   // ===== 本书风格与基调：菜单里可随时回头改，选择真落盘 =====
@@ -3376,7 +3424,7 @@ JS = """
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
       +'<h3>七、设置：接云端大模型（本地固定 4B）</h3>'
       +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3-4B-Instruct-2507</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
-      +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「工具 → 设置…」。'
+      +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
       +'① <b>分析引擎</b>四选一：自动（默认）／只用本地／用云端／关掉模型只走规则。<br>'
@@ -3965,6 +4013,9 @@ def _mark_uri(path, px=112):
 
 SHELL = SHELL.replace("__MARK_DARK__", _mark_uri(os.path.join(BRANDING, "mark-dark.png")))
 SHELL = SHELL.replace("__MARK_LIGHT__", _mark_uri(os.path.join(BRANDING, "mark-light.png")))
+# 启动屏标识：浅色主题显示 dark 版图形、深色主题显示 light 版（复用 .lg-l/.lg-d 规则）
+SHELL = SHELL.replace("__SPLASH_MARK_L__", _mark_uri(os.path.join(BRANDING, "mark-dark.png")))
+SHELL = SHELL.replace("__SPLASH_MARK_D__", _mark_uri(os.path.join(BRANDING, "mark-light.png")))
 
 # 1) 覆盖 CSS 插到 </style> 前
 i = html.index("</style>")
