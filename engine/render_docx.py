@@ -1277,7 +1277,7 @@ def load_tone_choice(here, script_path):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="在完整改稿上生成音效穿插稿 Word（不写死某本书）")
-    ap.add_argument("--script", required=True, help="待渲染文稿（.docx/.odt/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--script", required=True, help="待渲染文稿（.docx/.doc/.odt/.txt/.md）；必须显式指定，不写死某本书")
     ap.add_argument("--roles", default=None, help="角色分配表 .md；缺省时按文稿位置就近解析")
     ap.add_argument("--md", default=None, help="配乐成品 md；本书无 0.6B 成品时可省略")
     ap.add_argument("--material", default=os.path.join(here, "sfx_material.json"))

@@ -290,8 +290,8 @@ def _drop_toc_duplicates(chapters):
             if c.get("paragraphs") or _norm(c.get("title")) not in content]
 
 
-def _load_text_script(path, role_md_path=None):
-    """纯文本 / Markdown 稿 → 与 docx 分支同构的结构。
+def _load_text_script(path, role_md_path=None, lines_override=None):
+    """纯文本 / Markdown（以及 .doc 提取出的文本行）→ 与 docx 分支同构的结构。
 
     用户上传的多半是 txt：没有样式、没有角色表，但**每行就是一个段落**，
     行号天然等于文件行号（1 起算），正好对上 `项目.json` 的 `line_base`。
@@ -300,8 +300,11 @@ def _load_text_script(path, role_md_path=None):
     建议会变样）。
     """
     levels = _load_role_levels(role_md_path) if role_md_path else {}
-    with open(path, encoding="utf-8", errors="replace") as f:
-        raw = f.read().splitlines()
+    if lines_override is not None:
+        raw = list(lines_override)          # .doc：doc_reader 已提取好的文本行
+    else:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            raw = f.read().splitlines()
 
     chapters, cur, in_speech, line_no = [], None, False, 0
     for text in raw:
@@ -386,6 +389,7 @@ def load_script(docx_path, role_md_path=None):
     """返回 {source, total, chapters:[{title, line, cast, paragraphs:[...]}]}。
 
     · .docx —— 走 OOXML（本章标题＋角色表＋正文，保改稿格式）；
+    · .doc  —— 老式 Word 二进制（OLE2），纯标准库 doc_reader 提取正文后走纯文本分支；
     · .txt/.md —— 走纯文本分支 `_load_text_script`，**行号就是文件行号**，
       与 `项目.json` 里 `line_base.count` 同一口径（用户文稿多为 txt）。
 
@@ -419,8 +423,15 @@ def load_script(docx_path, role_md_path=None):
             if _parent == _d:
                 break
             _d = _parent
-    if os.path.splitext(docx_path)[1].lower() in (".txt", ".md"):
+    _ext = os.path.splitext(docx_path)[1].lower()
+    if _ext in (".txt", ".md"):
         return _load_text_script(docx_path, role_md_path)
+    if _ext == ".doc":
+        # 老式 Word 二进制（OLE2）：纯标准库提取正文后，复用与 txt 同一套
+        # 章节/角色/对白解析，保证换格式不出稿口径不变；输出仍是 docx，不受影响。
+        import doc_reader
+        lines = doc_reader.read_doc_text(docx_path)
+        return _load_text_script(docx_path, role_md_path, lines_override=lines)
     levels = _load_role_levels(role_md_path)
 
     z = zipfile.ZipFile(docx_path)
@@ -542,7 +553,7 @@ def load_script(docx_path, role_md_path=None):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="解析已分配角色的完整改稿")
-    ap.add_argument("--docx", required=True, help="待解析文稿（.docx/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--docx", required=True, help="待解析文稿（.docx/.doc/.txt/.md）；必须显式指定，不写死某本书")
     ap.add_argument("--roles", default=None, help="角色分配表 .md；缺省时按文稿位置就近解析")
     ap.add_argument("--chapter", type=int, default=1)
     ap.add_argument("--all", action="store_true")

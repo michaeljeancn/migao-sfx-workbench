@@ -53,6 +53,7 @@ SCRIPTS = [
     "render_docx.py",
     "review_harness.py",
     "parse_script_docx.py",
+    "doc_reader.py",
     "migao_project.py",
     "apply_feedback.py",
     "app_version.py",
