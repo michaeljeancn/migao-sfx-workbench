@@ -90,12 +90,8 @@ def read_text_lines(path):
         return docx_lines(path)
     elif ext == ".odt":
         return odt_lines(path)
-    elif ext == ".doc":
-        # 老式 Word 二进制（OLE2）：纯标准库提取正文行，走与 txt 相同的下游规则。
-        import doc_reader
-        return doc_reader.read_doc_text(path), None
     else:
-        raise RuntimeError(f"不支持的扩展名：{ext}（仅支持 txt/md/docx/doc/odt）")
+        raise RuntimeError(f"不支持的扩展名：{ext}（仅支持 txt/md/docx/odt）")
 
 
 def strip_markdown(text):
@@ -1108,7 +1104,7 @@ def suggest_terms(lines, book, already=None, top_n=40, min_count=3):
 
 def main():
     ap = argparse.ArgumentParser(description="音效辨识与音乐建议工具 原型")
-    ap.add_argument("input", help="输入文件 .txt/.md/.docx/.doc/.odt")
+    ap.add_argument("input", help="输入文件 .txt/.md/.docx/.odt")
     ap.add_argument("--out", default=None, help="输出 Markdown 路径")
     ap.add_argument("--limit-lines", type=int, default=None, help="只处理前 N 行（样例用）")
     ap.add_argument("--mode", default="rule",

@@ -770,7 +770,27 @@ def ensure_md(proj, src_path, pdir, st):
         st.push("建议文档已是最新，直接用")
         return md, False
 
-    base = [sys.executable, "-u", "sfx_tool.py", src_path, "--out", md, "--offline"]
+    # 老式 .doc 是 OLE2 二进制，规则层 sfx_tool 不直接读它（保持规则层零改动，
+    # 避免"引擎语义变化→建议文档必须重算"的闸门误伤）。在这里先转成同内容的
+    # 临时 .txt（doc_reader 纯标准库提取，行号口径与 txt 分支一致），下游照常。
+    # 临时文件放项目目录、固定名，mtime 对齐源稿，既不污染用户文稿目录也不会
+    # 导致每次都判"源稿更新"而重算。
+    ingest_src = src_path
+    tmp_doc_txt = os.path.join(pdir, "_doc_ingest.tmp.txt")
+    if os.path.splitext(src_path)[1].lower() == ".doc":
+        try:
+            import doc_reader
+            lines = doc_reader.read_doc_text(src_path)
+            with open(tmp_doc_txt, "w", encoding="utf-8", newline="\n") as _f:
+                _f.write("\n".join(lines))
+            os.utime(tmp_doc_txt, (os.path.getmtime(src_path), os.path.getmtime(src_path)))
+            ingest_src = tmp_doc_txt
+            st.push("已提取 .doc 正文（%d 行）用于规则识别" % len(lines))
+        except Exception as _e:
+            st.push("【重要】.doc 正文提取失败：%s；请另存为 .docx 后重试" % _e)
+            raise
+
+    base = [sys.executable, "-u", "sfx_tool.py", ingest_src, "--out", md, "--offline"]
     rule_argv = base + ["--mode", "rule"]
     endpoint = _ensure_llm(st)
     llm, _S = _llm_cfg()

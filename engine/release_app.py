@@ -235,9 +235,25 @@ def git_snapshot(ts):
 
 
 def git_engine_source(commit, name):
-    p = subprocess.run(["git", "show", "%s:音效音乐建议工具_proto/%s" % (commit, name)],
-                       cwd=ROOT, capture_output=True)
-    return p.stdout if p.returncode == 0 else None
+    """从快照 commit 读引擎脚本源码。
+
+    路径必须从 git 仓库根动态推导，不能写死目录名——历史上这里写死过
+    `音效音乐建议工具_proto/`，仓库重构成 migao-sfx/engine/ 后 git show 永远
+    失败返回 None，导致快照比对恒判「有语义变化」（闸门只要触发就必拦）。
+    """
+    # 先问 git 当前这个脚本在仓库里的相对路径（对 HEAD 有效）
+    q = subprocess.run(["git", "ls-files", "--", "*%s" % name],
+                       cwd=ROOT, capture_output=True, text=True, errors="replace")
+    cands = [ln.strip() for ln in (q.stdout or "").splitlines()
+             if ln.strip().endswith(name)]
+    # 兜底：按已知目录结构猜（仓库根 migao-sfx 的上一层才是 git 根）
+    cands += ["migao-sfx/engine/" + name, "engine/" + name]
+    for rel in cands:
+        p = subprocess.run(["git", "show", "%s:%s" % (commit, rel)],
+                           cwd=ROOT, capture_output=True)
+        if p.returncode == 0:
+            return p.stdout
+    return None
 
 
 def engine_changes(snapshot, names):
