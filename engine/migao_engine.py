@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
@@ -685,7 +688,7 @@ def _ensure_llm(st):
         # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
         st.push("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3-4B 权重缺失），"
                 "本次按规则模式出稿（判断层不运行、质量会下降）；"
-                "请用 bootstrap 补齐 4B 或在设置里指定模型路径")
+                "请在「设置 → 本地模型」选下载源安装（默认国内代理），或在设置里指定模型路径")
         return None
 
     try:
@@ -1081,6 +1084,144 @@ def step_deliver(ctx, st):
     st.done(docx=out, tone=tone)
 
 
+# ---------------------------------------------------------------- 本地模型下载
+# 2026-11-19：检测到 4B 缺失时，设置页给「选源下载」入口。不改桌面壳（步骤白名单
+# 是防注入的安全边界），复用 settings 步骤作通道：页面写 下载模型_请求.json，
+# 引擎按 source（mirror=国内代理 ModelScope 默认 / official=HuggingFace）下载并回报进度。
+# 地址与 sha256 的唯一真源是 assets.json（tools/ 下，随包复制到 app/），这里绝不收页面给的 URL。
+
+_DOWNLOAD_SOURCES = ("mirror", "official")
+
+
+def _asset_root():
+    """模型/运行时落点根目录：开发时=migao-sfx/，包内=bin/engine/。
+    两者都在 _llm_candidates 的逐级扫描范围内，下完立刻能被找到。"""
+    return os.path.dirname(HERE)
+
+
+def _load_manifest():
+    """读资产清单：包内 app/assets.json 优先，开发时退回 tools/assets.json。"""
+    for p in (os.path.join(HERE, "assets.json"),
+              os.path.join(_asset_root(), "tools", "assets.json"),
+              os.path.join(os.path.dirname(_asset_root()), "tools", "assets.json")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                m = json.load(f)
+            if m.get("schema") == "migao.assets/1" and m.get("items"):
+                return m
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
+
+
+def _ordered_urls(item, source):
+    """按 source 给清单里的地址排序——只从清单选，页面传的任意 URL 一律不认。"""
+    urls = [u for u in (item.get("urls") or []) if isinstance(u, str)]
+    if source == "official":
+        return sorted(urls, key=lambda u: 0 if "huggingface.co" in u else 1)
+    return sorted(urls, key=lambda u: 0 if "modelscope.cn" in u else 1)
+
+
+def _sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _extract_zip(zip_path, dest_dir, provides=()):
+    with zipfile.ZipFile(zip_path) as z:
+        names = z.namelist()
+        tops = {n.split("/")[0] for n in names if n.strip("/")}
+        flatten = len(tops) == 1 and all("/" in n for n in names if n.strip("/"))
+        os.makedirs(dest_dir, exist_ok=True)
+        z.extractall(dest_dir)
+        if flatten:
+            inner = os.path.join(dest_dir, tops.pop())
+            for name in os.listdir(inner):
+                src, dst = os.path.join(inner, name), os.path.join(dest_dir, name)
+                if os.path.exists(dst):
+                    shutil.rmtree(dst) if os.path.isdir(dst) else os.remove(dst)
+                shutil.move(src, dst)
+            shutil.rmtree(inner, ignore_errors=True)
+    miss = [x for x in provides if not os.path.exists(os.path.join(dest_dir, x))]
+    if miss:
+        raise IOError("解压后缺关键文件：%s" % ", ".join(miss))
+
+
+def _download_to(urls, dest, size_hint, st, pct_from, pct_to):
+    """按 urls 顺序尝试下载到 dest（.part 原子落盘）；失败换下一个源。"""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    part = dest + ".part"
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "migao-sfx/1"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or size_hint or 0)
+                done = 0
+                with open(part, "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            pct = int(pct_from + (pct_to - pct_from) * done / total)
+                            st.flush(pct=pct, detail="下载中 %d%% · %s" % (pct, os.path.basename(dest)))
+            os.replace(part, dest)
+            return
+        except Exception as e:                                  # noqa: BLE001
+            host = urllib.parse.urlparse(url).netloc or url
+            st.push("源失败 %s：%s" % (host, str(e)[:90]))
+            try:
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError:
+                pass
+    raise IOError("所有下载源都失败：%s" % os.path.basename(dest))
+
+
+def _download_assets(source, st):
+    """按 source 下载运行时与 4B 权重，带 sha256 校验；进度写状态文件供页面轮询。"""
+    if source not in _DOWNLOAD_SOURCES:
+        raise IOError("未知的下载源：%s" % source)
+    man = _load_manifest()
+    if not man:
+        raise IOError("资产清单 assets.json 缺失，无法下载")
+    root = _asset_root()
+    items = man["items"]
+    total = sum(int(it.get("size") or 0) for it in items) or 1
+    done = 0
+    for it in items:
+        dest = os.path.join(root, it["dest"].replace("/", os.sep))
+        want = (it.get("sha256") or "").lower()
+        if os.path.exists(dest) and want and _sha256_of(dest) == want:
+            st.push("已就绪，跳过：%s" % (it.get("title") or it["id"]))
+        else:
+            pct_from = int(8 + 84 * done / total)
+            pct_to = int(8 + 84 * (done + int(it.get("size") or 0)) / total)
+            st.push("开始下载：%s" % (it.get("title") or it["id"]))
+            urls = _ordered_urls(it, source)
+            if it.get("archive") == "zip":
+                tmp = os.path.join(_asset_root(), ".dl_cache", os.path.basename(it["dest"]))
+                os.makedirs(os.path.dirname(tmp), exist_ok=True)
+                _download_to(urls, tmp, int(it.get("size") or 0), st, pct_from, pct_to)
+                if want and _sha256_of(tmp) != want:
+                    os.remove(tmp)
+                    raise IOError("sha256 不符：%s" % it["id"])
+                _extract_zip(tmp, dest, it.get("provides") or ())
+                os.remove(tmp)
+            else:
+                _download_to(urls, dest, int(it.get("size") or 0), st, pct_from, pct_to)
+                if want and _sha256_of(dest) != want:
+                    os.remove(dest)
+                    raise IOError("sha256 不符：%s" % it["id"])
+        done += int(it.get("size") or 0)
+    st.flush(pct=96, detail="校验完成")
+
+
 def step_settings(_pdir, st):
     """「设置」步骤：把界面暂存的改动并进 设置.json（顺手加密 Key），再回报可用模型。
 
@@ -1089,6 +1230,31 @@ def step_settings(_pdir, st):
     磁盘上只留 DPAPI 密文。
     """
     import settings as S
+
+    # 下载模型：页面写「下载模型_请求.json」{source}。只在有请求时执行，
+    # 且执行完立即删请求文件——settings 会被页面连调（保存/检测），不能重复下载。
+    req_path = os.path.join(S.app_dir(), "下载模型_请求.json")
+    dl = {}
+    if os.path.exists(req_path):
+        try:
+            with open(req_path, encoding="utf-8") as f:
+                dl = json.load(f) or {}
+        except (OSError, ValueError):
+            dl = {}
+        try:
+            os.remove(req_path)          # 先删，避免下载中连调再次触发
+        except OSError:
+            pass
+        src = dl.get("source")
+        src = src if src in _DOWNLOAD_SOURCES else "mirror"   # 默认国内代理
+        st.flush(force=True, pct=2, stage="准备下载", detail="")
+        try:
+            label = {"mirror": "国内代理", "official": "官方源"}.get(src, src)
+            st.push("开始下载本地模型（源：%s）" % label)
+            _download_assets(src, st)
+            st.push("本地模型下载完成，正在复核")
+        except Exception as e:          # noqa: BLE001 下载失败不拦设置保存
+            st.push("本地模型下载失败：%s" % e)
 
     pending = os.path.join(S.app_dir(), "设置_待保存.json")
     note = ""
@@ -1112,8 +1278,10 @@ def step_settings(_pdir, st):
     if exe and gguf:
         st.push("找到本地模型：%s" % os.path.basename(gguf))
     elif (llm.get("mode") or "auto") != "remote":
-        st.push("没找到唯一支持的本地模型 Qwen3-4B；请补齐 4B、在设置里指定，或改用云端接口")
-    st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path())
+        st.push("没找到唯一支持的本地模型 Qwen3-4B；可在下方「本地模型」选源下载，"
+                "或在设置里指定路径、改用云端接口")
+    st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path(),
+            downloaded=bool(dl))
 
 
 def main():

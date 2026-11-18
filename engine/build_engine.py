@@ -65,7 +65,12 @@ DATA = [
     "custom_sites.json",
     "ch1_reference_profile.json",
     "exclusion_terms.json",
+    "assets.json",          # 模型两源地址+sha256；唯一真源在 tools/assets.json，随包复制进 app/
 ]
+
+# 上面 DATA 里少数文件不在 engine/ 而在别处；这里给出源路径（目标名不变）。
+# assets.json 真源在 tools/，引擎下载模型时读包内这份，保证地址只有一处维护。
+DATA_SRC = {"assets.json": os.path.join(os.path.dirname(HERE), "tools", "assets.json")}
 
 # 桌面包里必须存在的运行时文件
 NEED_RUNTIME = ["python.exe", "python313.dll", "python313.zip"]
@@ -124,7 +129,7 @@ def sync_app():
     os.makedirs(APP_DIR, exist_ok=True)
     copied = []
     for name in SCRIPTS + DATA:
-        src = os.path.join(HERE, name)
+        src = DATA_SRC.get(name) or os.path.join(HERE, name)
         if not os.path.exists(src):
             raise SystemExit("缺文件：%s" % src)
         dst = os.path.join(APP_DIR, name)
