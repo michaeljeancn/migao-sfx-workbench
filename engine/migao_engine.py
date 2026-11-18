@@ -606,15 +606,10 @@ def _find_llm_assets(prefer=None):
                     break
             if gguf:
                 break
-    if not gguf:                                  # 再找不到，拿目录里第一个 .gguf（换了模型也不至于用不了）
-        for d in dirs:
-            try:
-                names = sorted(n for n in os.listdir(d) if n.lower().endswith(".gguf"))
-            except OSError:
-                continue
-            if names:
-                gguf = os.path.join(d, names[0])
-                break
+    # 2026-11-18：删除「取目录里第一个 .gguf」的兜底。产品已定案唯一支持 4B
+    # （唯一真源 _MODEL_FILES）；该兜底会在 4B 缺失时静默回退到按字母序第一个权重
+    # （当前正是已弃用的 0.6B），判断层质量断崖下降而用户无感知。
+    # 用户换自己的模型仍走上面的 prefer 显式指定路径，不受此限制。
     if not gguf:
         return None, None
 
@@ -686,7 +681,11 @@ def _ensure_llm(st):
     if local.get("model") and not os.path.exists(local["model"]):
         st.push("设置里的模型文件不在了：%s（改按自动查找）" % local["model"])
     if not exe:
-        st.push("未找到本地模型运行时（llama-server）或权重，本次按规则模式出稿")
+        # 只支持 4B：找不到就明确告警 + 转规则模式，绝不静默回退到 0.6B 等弃用档位。
+        # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
+        st.push("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3-4B 权重缺失），"
+                "本次按规则模式出稿（判断层不运行、质量会下降）；"
+                "请用 bootstrap 补齐 4B 或在设置里指定模型路径")
         return None
 
     try:
@@ -1113,7 +1112,7 @@ def step_settings(_pdir, st):
     if exe and gguf:
         st.push("找到本地模型：%s" % os.path.basename(gguf))
     elif (llm.get("mode") or "auto") != "remote":
-        st.push("没找到本地模型；按需在设置里指定，或改用云端接口")
+        st.push("没找到唯一支持的本地模型 Qwen3-4B；请补齐 4B、在设置里指定，或改用云端接口")
     st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path())
 
 
