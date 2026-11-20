@@ -5,8 +5,14 @@
 工具与具体书目无关——换书只需换基调卡。
 
 - 出品：**米糕声音坊**（音频工作室）
-- 仓库：`https://github.com/michaeljeancn/migao-sfx-workbench`（私有）
-- 问题反馈：`https://github.com/michaeljeancn/migao-sfx-feedback`（公开，只收 issue）
+- 源码：`https://github.com/michaeljeancn/migao-sfx-workbench`
+- 下载安装包：本仓库 [Releases](https://github.com/michaeljeancn/migao-sfx-workbench/releases)（初版提供 Windows 免安装绿色包）
+- 问题反馈：`https://github.com/michaeljeancn/migao-sfx-feedback`（只收 issue）
+- 开源协议：[Apache-2.0](LICENSE)（详见文末「开源协议」一节）
+
+---
+
+> **只看结论**：这是一个给有声书后期用的**桌面工具**。下载 Releases 里的 Windows 绿色包 → 解压双击 `migao-sfx.exe` → 选你的书稿 → 定基调 → 逐条看建议并确认 → 软件自动把音效/配乐建议写回 Word。全程不用装 Python、不用开终端、不用配模型。性能瓶颈在音频/文字模型，软件默认自带本地模型；没有显卡也能用（只是慢），也可在设置里改云端接口。
 
 ---
 
@@ -19,7 +25,7 @@ migao-sfx/
 ├── engine/          Python 引擎：识别 → 建议 → 评审页 → 出稿，全部逻辑在这里
 ├── shell/           Zig 桌面外壳（app.json / src/main.zig / frontend/）
 ├── runtime/         llama.cpp 二进制            ← 不入库，tools/bootstrap.py 拉取
-├── models/          Qwen3-0.6B 权重             ← 不入库，tools/bootstrap.py 拉取
+├── models/          Qwen3-4B 权重               ← 不入库，tools/bootstrap.py 拉取
 ├── tools/
 │   ├── bootstrap.py 一条命令补齐 runtime + models
 │   └── assets.json  下载清单：地址、大小、sha256
@@ -46,11 +52,11 @@ cd 剧本/migao-sfx
 # ① 体检：少了什么一目了然（不会下载）
 python tools/bootstrap.py --check
 
-# ② 补齐 llama.cpp 运行时 + Qwen3-0.6B 权重（约 430 MB）
+# ② 补齐 llama.cpp 运行时 + Qwen3-4B-Instruct-2507 权重（约 2.4 GB）
 python tools/bootstrap.py
 
 # ③ 自检
-python engine/selftest.py             # 规则自检 76 条
+python engine/selftest.py             # 规则自检 136 条
 python engine/test_feedback_apply.py  # 反馈回填 21 条
 ```
 
@@ -61,7 +67,7 @@ python engine/test_feedback_apply.py  # 反馈回填 21 条
 
 ```bash
 python engine/serve.py --list     # 看模型在不在
-python engine/serve.py 0.6b       # 前台起在 127.0.0.1:8080
+python engine/serve.py 4b         # 前台起在 127.0.0.1:8080
 ```
 
 > 桌面版**不需要**手动起服务：`migao_engine.py` 会在 `runtime/` + `models/` 找到
@@ -146,7 +152,7 @@ python release_app.py                  # 完整发布：重生成 → 同步 →
 | 左侧功能区 | 四个入口：**逐条评审 / 项目文件 / 风格基调编辑 / 使用手册**（`Ctrl+1..4`）。左下角＝米糕声音坊标记（点开「关于」）＋深浅色开关 |
 | 内容区 | ① 逐条评审＝**带颜色的样章**，建议块压在所属行上下（音乐＝洋红、音效＝绿、场景组合＝橄榄、转场＝蓝），点块弹评审面板；每行左侧浮动 `+` 可手工新增；右侧刻度轨可拖动跳行 ② 项目文件 ③ 风格基调编辑 ④ 使用手册 |
 | 底部状态栏 | 就绪 / 项目目录路径 / 章节·档位·条数 / 处理进度 / 页面版本指纹 |
-| 启动 | **空白启动，不自动恢复上次项目**（`restore_state:false`），无项目时停在引导页 |
+| 启动 | **启动屏 splash 覆盖加载空白**（跟随主题/进度提示/淡出），随后进入引导页；**不自动恢复上次项目**（`restore_state:false`） |
 
 字体：正文用**思源黑体**（SIL OFL），缺失回落微软雅黑；不打包字体文件。
 主题：浅色（暖白 `#faf9f6`）/ 深色（`#131312`）两套，只换 CSS 变量，记在 `localStorage['migao.theme']`。
@@ -213,6 +219,46 @@ python release_app.py                  # 完整发布：重生成 → 同步 →
 - 应用内使用位置：**仅「关于」面板**（浅色底，用 `mark-dark.png`）。
 - 标识**不作为应用图标**；bar+wordmark 版本在 24px 以下不可辨，不要塞进顶栏。
 - 遵守《米糕声音坊-品牌Logo使用规范》：不拉伸压扁、不加描边阴影、不放大橙色占比、四周留白不小于标记高度 1/4。
+
+---
+
+## 十一、下载与安装（使用者）
+
+1. 打开本仓库 [Releases](https://github.com/michaeljeancn/migao-sfx-workbench/releases)，下载 `migao-sfx-windows-x64-portable-<版本>.zip`。
+2. 解压到任意目录（**不要放在系统盘只读位置**），双击 `bin\migao-sfx.exe`。这是免安装绿色包，不需要管理员权限、不写注册表。
+3. 首次运行时，在「编辑 → 设置…」里选择模型安装源（默认国内代理，可选官方），点下载把 4B 模型拉到包内 `models/`（约 2.4 GB）。也可以填入自己的云端接口地址与 Key。
+4. 之后按「选文稿 → 定基调 → 看样章点确认」三步走，成品 Word 落在原稿同级目录。
+
+> 当前初版只提供 **Windows x64** 绿色包。Linux / macOS 可按下文「快速开始」从源码运行引擎（纯 Python 标准库）；桌面外壳的原生安装包暂未提供。
+>
+> 卸载：直接删掉解压目录即可；项目数据写在你的原稿文件夹和 `%APPDATA%\米糕声音坊\音效工作台\`，如不再需要一并删除。
+
+---
+
+## 十二、开源协议
+
+**本应用（本项目源码与文档）采用 [Apache License 2.0](LICENSE)。**
+
+选择 Apache-2.0 是为了与项目实际依赖的组件保持一致、且能合规地随包分发：桌面外壳框架 Native SDK 与 Qwen3 模型本身就是 Apache-2.0；Zig / llama.cpp / Vite 是 MIT；嵌入式 Python 是 PSF、字体是 OFL —— 这些都能被 Apache-2.0 项目合法包含。各组件的原始许可与归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+| 组件 | 用途 | 协议 | 是否随包分发 |
+|---|---|---|---|
+| 本项目代码 / 文档 | 引擎、外壳配置、页面、说明 | Apache-2.0 | 是 |
+| Native SDK（`vercel-labs/native` v0.11.1） | 桌面外壳 / WebView 容器 | Apache-2.0 | 编译进 exe |
+| Qwen3-4B-Instruct-2507（unsloth GGUF） | 本地音乐判断模型 | Apache-2.0 | 用户安装时下载 |
+| Zig 0.16.0 | 编译外壳 | MIT | 否（仅构建期） |
+| llama.cpp b12244 | 本地推理运行时 | MIT | 用户安装时下载 |
+| WebView2 Runtime / WebView2Loader.dll | Windows 系统 WebView 及加载器 | 运行时为系统组件；Loader 为 BSD-3-Clause（Microsoft） | 加载器随包，运行时依赖系统 |
+| Python 3.13.9（embeddable） | 随包引擎运行时 | PSF License | 是 |
+| Vite 8 / Pillow | 构建期打包 / 图片处理 | MIT / HPND | 否（仅构建期） |
+| 思源黑体 Source Han Sans | 界面字体 | SIL OFL 1.1 | 否（系统字体，不打包） |
+
+说明：
+
+- **可商用、可修改、可再分发**，但需保留 LICENSE 与第三方声明、标明改动；详细条款见 [LICENSE](LICENSE)。
+- 商标：「米糕声音坊」为出品方标识，Apache-2.0 **不授予**商标使用权（见协议第 6 条）；品牌标识的使用另遵 `migao-sfx/engine/branding/` 相关规范。
+- 模型权重与素材站链接各有其独立许可，下载/使用前请遵守来源方条款；本项目链接仅指向搜索页，不转存素材。
+- 「不入库」的书稿、项目数据不属于开源范围。
 
 ---
 
