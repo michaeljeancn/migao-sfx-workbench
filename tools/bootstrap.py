@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把仓库缺的大件补齐：llama.cpp 运行时 + Qwen3-4B-Instruct-2507 权重。
+"""把仓库缺的大件补齐：llama.cpp 运行时 + Qwen3.5-4B 权重。
 
     python tools/bootstrap.py            # 缺什么补什么，已有且校验通过就跳过
     python tools/bootstrap.py --check    # 只体检，不下载（CI / 打包前用）

@@ -185,7 +185,17 @@ _OUTPUT_FUNCS = frozenset(("print", "log", "die", "warn", "error", "info", "debu
 
 
 def _strip_noise(node):
-    """从 AST 里剔除 docstring 与纯输出语句；注释本来就不在 AST 里。"""
+    """从 AST 里剔除 docstring 与纯输出语句；注释本来就不在 AST 里。
+
+    argparse 的 help= 也是纯说明文字：改它（例如把裸 % 写成 %% 修 --help 崩溃）
+    不会改变建议文档的内容，不该触发「重算 40 分钟」的闸门。
+    """
+    if isinstance(node, ast.Call):
+        fn = node.func
+        name = (fn.attr if isinstance(fn, ast.Attribute)
+                else fn.id if isinstance(fn, ast.Name) else "")
+        if name == "add_argument":
+            node.keywords = [k for k in node.keywords if k.arg != "help"]
     for field, value in ast.iter_fields(node):
         if isinstance(value, list):
             kept = []
@@ -584,16 +594,17 @@ class _PaneScan(HTMLParser):
             self.in_main = False
 
 
-WANT_PANES = ["pane-review", "pane-welcome", "pane-files", "pane-tone", "pane-manual"]
+WANT_PANES = ["pane-review", "pane-welcome", "pane-cast", "pane-files",
+              "pane-tone", "pane-manual"]
 
 
 def check_pane_structure(path):
-    """返回 (ok, 说明)。五个 pane 必须是 main.content 的直接子节点。"""
+    """返回 (ok, 说明)。六个 pane 必须是 main.content 的直接子节点。"""
     p = _PaneScan()
     p.feed(io.open(path, encoding="utf-8", errors="replace").read())
     got = p.panes
     if got == WANT_PANES:
-        return True, "5 个 pane 均为 main.content 直接子节点"
+        return True, "6 个 pane 均为 main.content 直接子节点"
     miss = [x for x in WANT_PANES if x not in got]
     return False, ("pane 结构不对：直接子节点 %r（期望 %r）%s。\n"
                    "      通常是 SHELL / MIDPANES 的闭合标签不配对——多一个或少一个 </div>，\n"
