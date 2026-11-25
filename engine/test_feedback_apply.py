@@ -104,8 +104,12 @@ def main():
     used = set()
 
     def unique_line(pool):
+        # 样本必须「文本 + 行号」都还在当前计划里：模板是某次评审的产物，
+        # 建议文档重新生成后行号会漂移。只验文本会把 keep 挑到空行上，
+        # 而新增又正好插进那一行，于是「保留」的两条断言自相矛盾（11-25 实测）。
         for e in pool:
-            if len(by_line[e["line"]]) == 1 and e["line"] not in used and flat.get(e["text"]):
+            if (len(by_line[e["line"]]) == 1 and e["line"] not in used
+                    and present(e["line"], e["text"])):
                 used.add(e["line"])
                 return e
         return None
@@ -116,19 +120,21 @@ def main():
     keep_line, keep_text = keep["line"], keep["text"]
 
     move = next((e for e in E if e["line"] >= 4 and flat.get(e["text"]) == 1
+                 and present(e["line"], e["text"])
                  and not present(e["line"] - 2, e["text"]) and e["line"] not in used), None)
     if not move:
         raise SystemExit("样本不足：找不到可移动的唯一建议")
     used.add(move["line"])
 
-    rew = next((e for e in E if flat.get(e["text"]) == 1 and e["line"] not in used), None)
+    rew = next((e for e in E if flat.get(e["text"]) == 1
+                and present(e["line"], e["text"]) and e["line"] not in used), None)
     if not rew:
         raise SystemExit("样本不足：找不到唯一的可改写建议")
     used.add(rew["line"])
 
     # 单条删除只测「单独音效」：场景搭建/组合是整块建议，不属于逐条删除的语义
     dele = next((e for e in E if e["kind"] == "sfx" and flat.get(e["text"]) == 1
-                 and e["line"] not in used), None)
+                 and present(e["line"], e["text"]) and e["line"] not in used), None)
     if not dele:
         raise SystemExit("样本不足：找不到唯一的可删除单条音效")
     used.add(dele["line"])
@@ -142,7 +148,7 @@ def main():
                 and all(x.get("kind") in SFX_KINDS for x in items):
             cand = items[-1]
             phrase = strip_prefix(cand["text"])
-            if phrase and len(phrase) >= 2 and anywhere(cand["text"]) \
+            if phrase and len(phrase) >= 2 and present(cand["line"], cand["text"]) \
                     and all(phrase not in x["text"] for x in items[:-1]):
                 word = (cand, phrase, items[:-1])
                 used.add(line)
@@ -151,7 +157,7 @@ def main():
         # 新版规则会把同一行的多个声音合并成一条，退而验证「只摘点名的那种」：
         # 从一条含逗号的建议里取最后一个声音做目标词，另一条无关建议必须留着。
         cand = next((e for e in E if e["kind"] == "sfx" and "，" in e["text"]
-                     and e["line"] not in used and anywhere(e["text"])), None)
+                     and e["line"] not in used and present(e["line"], e["text"])), None)
         if cand:
             segs = [x for x in strip_prefix(cand["text"]).split("，") if len(x) >= 2]
             sib = next((e for e in E if e is not cand and segs
