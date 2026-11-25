@@ -561,7 +561,12 @@ def detect(paragraphs, config=None):
     if not paragraphs:
         return [], []
 
-    first_ln = paragraphs[0]["line"]
+    # 章首常常是空段（docx 解析后跟着标题就有一个空行）：开场段和「并入章首」
+    # 的边界都必须锚在第一行有正文的位置，否则判断层读到的是空文本、无从复核
+    # （主书实测 9 处候选落在空行上）。载入层已滤空段的书不受影响。
+    first_ln = next((p["line"] for p in paragraphs
+                     if (p.get("action_text") or "").strip()),
+                    paragraphs[0]["line"])
     last_ln = paragraphs[-1]["line"]
 
     scenes = []
@@ -653,6 +658,21 @@ def selftest():
     case("地点·静态提及不切场", "他想起实验室里那些瓶瓶罐罐。", None)
     case("地点·纯对白不切场", "“实验室里有什么？”他问道。", None)
     case("时间·普通叙述不切场", "他抬起手，看了看掌心的纹路。", None)
+
+    # 章首空段：开场段与「并入章首」的边界都要锚在有正文的行上。
+    # 锚在空行上时判断层读到空文本，等于让它凭空盖章（主书实测 9 处）。
+    paras = [{"line": 10, "detectable": False, "action_text": ""},
+             {"line": 11, "detectable": True,
+              "action_text": "今年是苏赛塔尼历675年，在数年之后，具体的年份德亚并不清楚。"},
+             {"line": 12, "detectable": True,
+              "action_text": "他只是知道，再过数年，邻国就会打过来。"}]
+    _, _trs = detect(paras)
+    if [t["line"] for t in _trs] == [11]:
+        ok += 1
+    else:
+        fail += 1
+        print("  ✗ 章首空段·边界不锚空行\n      期望 [11]，实得 %s"
+              % [t["line"] for t in _trs])
 
     # ---- 第 2–10 章实测误判回归（原句缩写，保留触发结构）----
     def case_seq(name, texts, want):
