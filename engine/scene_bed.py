@@ -16,7 +16,7 @@ scene_map.py 管「场景边界在哪」（位移动词、场所词、情绪转�
 
 四层叠加，从下往上
 ------------------
-  1. 场所底噪   必给：由 scene_map.PLACES 的 16 类场所给出（室内/走廊/神殿…）
+  1. 场所底噪   必给：由 scene_map.PLACES 的 18 类场所给出（室内/走廊/神殿…）
   2. 地理层     有就叠：水体 / 地形 / 植被 / 土质
   3. 时间层     有就叠：一天中的时段 / 季节
   4. 人造噪音   有就叠：机房、工厂、交通、市集、码头…
@@ -295,12 +295,47 @@ def silence_cue(text):
     return ""
 
 
+# 位移词写在句尾的转场句：前半句人物还在上一场。
+# 「看着马车缓缓消失在街角，然后带着一丝不舍，默默回到自己的小房间里」——
+# 这一行不能拿来给新场景铺环境，否则室外声被带进室内（《守夜人》第 2 章 L119）。
+_TAIL_MOVE_AHEAD_RE = re.compile(
+    r"(?:看着|目送|望着|注视).{0,24}(?:消失|驶离|走远|远去)|"
+    r"(?:消失|驶离|走远).{0,12}(?:街角|远处|视野)"
+)
+def _tail_move_at_end(text):
+    """最后一个分句本身就是一个短的位移句——「然后…默默回到自己的小房间里」。
+
+    不能只看句尾有没有位移词：「随后回到房间，坐下吃起早饭」的位移词在句中，
+    后半句还有别的动作，人物已经落位，这一行仍可作新场景的环境证据。
+    """
+    parts = [c for c in re.split(r"[。！？；!?;，,]", text or "") if c.strip()]
+    if not parts:
+        return False
+    last = parts[-1]
+    return (len(last) <= 20
+            and bool(re.search(r"回到|走进|来到|返回|钻进|跑回|进入", last)))
+
+
 def _scene_text(chapter, scene, window=None):
-    """取场景开头的正文（默认前 6 行）。整段几百行必然撞到泛词。"""
+    """取场景开头的正文（默认前 6 行）。整段几百行必然撞到泛词。
+
+    位移词在句尾的转场行只跳过该行本身；转场标记仍留在原行，
+    场景搭建的证据从下一行起算，避免把上一场的声音带进来。
+    """
     n = window or 6
     lo, hi = scene["start"], min(scene["end"], scene["start"] + n)
+    paras = chapter.get("paragraphs") or []
+    if scene.get("transition"):
+        for p in paras:
+            if p.get("line") != lo:
+                continue
+            head = (p.get("text") or "").strip()
+            if (_TAIL_MOVE_AHEAD_RE.search(head)
+                    and _tail_move_at_end(head)):
+                lo += 1
+            break
     buf = []
-    for p in chapter.get("paragraphs") or []:
+    for p in paras:
         ln = p.get("line")
         if ln is None or ln < lo or ln > hi:
             continue
@@ -495,6 +530,21 @@ def selftest():
     old, new = time_change("夜色深沉", "天亮了，晨光透进来")
     chk(old and "夜虫持续" in old[0], "时间转场给出要停的声")
     chk(new and "清晨鸟鸣稀疏" in new[0], "时间转场给出要加的声")
+
+    # 句尾位移的转场行不做环境证据（第 2 章 L119：人还在街角就铺室内音）
+    ch_tail = {"paragraphs": [
+        {"line": 1, "text": "吕亮道了谢，看着马车缓缓消失在街角，然后默默回到自己的小房间里。"},
+        {"line": 2, "text": "房间内部简洁到有些冷清，床、桌、椅子。"}]}
+    sc_tail = {"line": 1, "start": 1, "end": 2, "transition": True,
+               "place": "室内", "sounds": ["室内房间底噪", "木质结构轻响"],
+               "why": "进入「室内」", "build_ok": True}
+    tail_text = _scene_text(ch_tail, sc_tail)
+    chk("消失在街角" not in tail_text, "句尾位移转场行不当环境证据")
+    chk("房间内部" in tail_text, "证据从下一行起算")
+    ch_head = {"paragraphs": [
+        {"line": 1, "text": "吕亮看着马车消失在街角，随后回到房间，坐下吃起早饭。"},
+        {"line": 2, "text": "房间内部简洁到有些冷清，床、桌、椅子。"}]}
+    chk("消失在街角" in _scene_text(ch_head, sc_tail), "位移词在句中的行仍留作证据")
 
     # beds 的结构
     ch = {"paragraphs": [{"line": i, "text": "他走进河边的木屋，外面下着细雨"} for i in range(1, 20)]}
