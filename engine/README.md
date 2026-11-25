@@ -17,7 +17,7 @@
 
 ```
 migao-sfx/engine/     ← 代码、配置、说明、数据（入库）
-migao-sfx/models/     ← Qwen3-4B-Instruct-2507 权重（不入库，tools/bootstrap.py 拉取）
+migao-sfx/models/     ← Qwen3.5-4B 权重（不入库，tools/bootstrap.py 拉取）
 migao-sfx/runtime/    ← llama.cpp b12244 Vulkan 版 53 个 exe/dll（不入库，同上）
 migao-sfx/shell/      ← Zig 桌面外壳源码
 ```
@@ -27,7 +27,7 @@ migao-sfx/shell/      ← Zig 桌面外壳源码
 
 1.5B / 3B 权重已删除（共释放约 3.0 GiB），当前链路不依赖它们。
 
-**2026-11-16 定案：产品只用 Qwen3-4B-Instruct-2507。** 0.5B / 0.6B / 1.7B / 3.5B 在模型对照里全部放弃（0.6B 判不住音乐取舍、1.7B 是 thinking 版、3.5B 混合架构当前运行时加载不了）；`serve.py` 里的旧别名只为复现历史对照保留，`assets.json` 只拉 4B，`migao_engine.py` 也只认 4B。
+**2026-11-26 定案：产品只用 Qwen3.5-4B Q4_K_M。** 此前是 Qwen3-4B-Instruct-2507；四本后置版式画本的角色标注对比（free 口径 2219 块，70.1%→79.7%）与主书前 20 章音效/音乐判断层 A/B 证明新权重读得更准，前提是 `judge.py` 同步升到判定口径 v11（否则它会把音乐删掉 68%）。0.5B / 0.6B / 1.7B / 3.5B 小档全部放弃。`assets.json` 只拉这一个权重，`migao_engine.py` 也只认它；`serve.py` 用 `-rea off` 关掉 3.5 的默认思考。
 
 ---
 
@@ -58,7 +58,7 @@ python tone_layer.py --from-choice style_choice.json --out tone_draft_书名.jso
 # ① 零算力：只用规则，任何机器都能跑
 python sfx_tool.py 某书.txt --out 建议.md
 
-# ② 推荐：Qwen3-4B-Instruct-2507 极窄任务 + GBNF grammar
+# ② 推荐：Qwen3.5-4B 极窄任务 + GBNF grammar
 #    终端 A（前台，Ctrl+C 停止即释放显存）
 python serve.py 4b
 #    终端 B

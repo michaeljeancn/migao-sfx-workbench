@@ -1133,7 +1133,7 @@ def main():
     ap.add_argument("--bgm-max-span", type=int, default=150,
                     help="单段配乐最大跨度行数（默认 150；调小段落更细）")
     ap.add_argument("--bgm-window", type=int, default=3,
-                    help="确认换乐所需的连续同一身份行数（默认 3；设 1 退回逐行比较，单行段会升到约 69%）")
+                    help="确认换乐所需的连续同一身份行数（默认 3；设 1 退回逐行比较，单行段会升到约 69%%）")
     ap.add_argument("--suggest-exclusions", action="store_true",
                     help="不生成文档，只扫描本书并输出专名/成语候选，供填写 exclusion_terms.json")
     ap.add_argument("--verify-env", action="store_true",

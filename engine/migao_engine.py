@@ -33,10 +33,11 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
-STEPS = ("analyze", "review", "deliver", "settings")
+STEPS = ("analyze", "cast", "review", "deliver", "settings")
 
 # 各步骤在进度条上的区间（0~100）
-SPAN = {"analyze": (4, 62), "review": (62, 96), "deliver": (4, 96), "settings": (1, 99)}
+SPAN = {"analyze": (4, 62), "cast": (4, 92), "review": (62, 96),
+        "deliver": (4, 96), "settings": (1, 99)}
 
 
 # ---------------------------------------------------------------------------
@@ -530,12 +531,13 @@ def tone_match_guard(card_path, src_path):
 # ---------------------------------------------------------------------------
 _LLM_PROC = None
 
-# 本地模型权重（按优先级）。只认 Qwen3-4B-Instruct-2507（2026-11-16 定案）：
-# 0.5B / 0.6B / 1.7B / 3.5B 在模型对照里都已被放弃——0.6B 撑不起判断层的音乐取舍，
-# 1.7B 是 thinking 版（输出带思考串、易截断），3.5B 是 Gated DeltaNet 混合架构，
-# 当前 llama.cpp 运行时加载不了。整条流水线（分析 + 判断）共用这一个服务，
-# 所以只留 4B 一档；用户自己换模型仍走「设置 → 本地模型」手工指定路径。
-_MODEL_FILES = ("Qwen3-4B-Instruct-2507-Q4_K_M.gguf",)
+# 本地模型权重（按优先级）。只认 Qwen3.5-4B Q4_K_M（2026-11-26 定案）：
+# 0.5B / 0.6B / 1.7B / 3.5B 小档与 Qwen3-4B-Instruct-2507 均已放弃。10→11 的
+# 20 章端到端 A/B（角色标注四本 + 音效音乐判断层）证明 3.5 读得更准，前提是
+# judge.py 的判定口径同步生效；serve.py 用 -rea off 关掉它的默认思考。
+# 整条流水线（分析 + 判断）共用这一个服务，所以只留 4B 一档；
+# 用户自己换模型仍走「设置 → 本地模型」手工指定路径。
+_MODEL_FILES = ("Qwen3.5-4B-Q4_K_M.gguf",)
 _SERVER_NAMES = ("llama-server.exe", "llama-server")
 
 
@@ -686,7 +688,7 @@ def _ensure_llm(st):
     if not exe:
         # 只支持 4B：找不到就明确告警 + 转规则模式，绝不静默回退到 0.6B 等弃用档位。
         # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
-        st.push("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3-4B 权重缺失），"
+        st.push("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
                 "本次按规则模式出稿（判断层不运行、质量会下降）；"
                 "请在「设置 → 本地模型」选下载源安装（默认国内代理），或在设置里指定模型路径")
         return None
@@ -754,7 +756,7 @@ def _md_mode(md):
 def ensure_md(proj, src_path, pdir, st):
     """建议文档.md：缺了就生成，源稿更新过也重生成。返回路径与是否本次生成。
 
-    深度分析优先：找得到本地模型（llama-server + Qwen3-4B 权重）就用它通读正文判场景与情绪，
+    深度分析优先：找得到本地模型（llama-server + Qwen3.5-4B 权重）就用它通读正文判场景与情绪，
     找不到才降级 `--mode rule`，并在日志里说清。模型跑失败会自动回退规则模式重跑。
     模型任务用 `--narrow`（每行只选一个描述词、其余查表推导）：
     实测全书约 9 分钟（0.6B 时期数据；4B 约慢 3 倍），且覆盖率接近 100%；
@@ -957,6 +959,55 @@ def step_analyze(ctx, st):
     proj, _src, src_path, pdir = ctx
     md, _ = ensure_md(proj, src_path, pdir, st)
     st.done(md=md)
+
+
+def step_cast(ctx, st):
+    """角色标注：规则写确定块，模型只给预选，其余按回合留给人工确认。"""
+    import parse_script_docx as PD
+    import role_assign as RA
+    import role_render as RR
+
+    proj, src, src_path, pdir = ctx
+    st.push("角色标注：读取原稿与角色表")
+    data = PD.load_script(src_path)
+    fp = RA.fingerprint(data)
+    cached = RA.load(pdir)
+    if cached and cached.get("fp") == fp:
+        result = cached
+        st.push("命中既有角色判定（原文未变，不重算）")
+    else:
+        server = "http://127.0.0.1:8080/v1" if _llm_alive() else None
+        if not server:
+            st.push("本地模型服务未启动：只跑规则层，其余留给你在复核界面确认")
+        done = [0]
+        total = max(1, len(data["chapters"]))
+
+        def progress(title, stats):
+            done[0] += 1
+            st.stage = "角色标注：规则锚点 + 整段填空"
+            st.flush(force=True, pct=SPAN["cast"][0]
+                     + (SPAN["cast"][1] - SPAN["cast"][0]) * done[0] / total)
+            st.push("第 %d/%d 章 %s：规则 %d、模型建议 %d"
+                    % (done[0], total, title, stats["rule"], stats["model"]))
+
+        result = RA.assign(data, server=server, progress=progress)
+        result["fp"] = fp
+        RA.save(pdir, result)
+
+    stats = result.get("stats") or {}
+    out_dir = proj.get("output_dir") or os.path.dirname(src_path)
+    base = source_label(proj, src)
+    painted = os.path.join(out_dir, base + "_画本.docx")
+    table = os.path.join(out_dir, base + "_角色表.csv")
+    n = RR.write_painted_docx(src_path, result, painted)
+    m = RR.write_role_csv(result, table)
+    proj.setdefault("files", {})["画本.docx"] = painted
+    proj.setdefault("files", {})["角色表.csv"] = table
+    write_json(os.path.join(pdir, "项目.json"), proj)
+    st.push("画本插入前缀 %d 处；角色表 %d 人" % (n, m))
+    st.done(data=os.path.join(pdir, RA.CACHE_NAME), painted=painted, table=table,
+            rule=stats.get("rule", 0), model=stats.get("model", 0),
+            manual=stats.get("manual", 0))
 
 
 def step_review(ctx, st):
@@ -1298,7 +1349,7 @@ def step_settings(_pdir, st):
     if exe and gguf:
         st.push("找到本地模型：%s" % os.path.basename(gguf))
     elif (llm.get("mode") or "auto") != "remote":
-        st.push("没找到唯一支持的本地模型 Qwen3-4B；可在下方「本地模型」选源下载，"
+        st.push("没找到唯一支持的本地模型 Qwen3.5-4B；可在下方「本地模型」选源下载，"
                 "或在设置里指定路径、改用云端接口")
     st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path(),
             downloaded=bool(dl))
@@ -1343,7 +1394,8 @@ def main():
             else:
                 proj, src, src_path = load_project(pdir)
                 ctx = (proj, src, src_path, pdir)
-                {"analyze": step_analyze, "review": step_review, "deliver": step_deliver}[a.step](ctx, st)
+                {"analyze": step_analyze, "cast": step_cast, "review": step_review,
+                 "deliver": step_deliver}[a.step](ctx, st)
         except EngineError as e:
             st.fail(e)
             print("ERROR:", e)

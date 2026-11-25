@@ -48,7 +48,13 @@ import tone_layer
 # 10：用户裁定四条转场口径——①并行视角算转场（修「数据的分析」误命中据X泛论）；
 #    ②虚拟空间须与当前场景明显不同才算（同一介质内钻通道/逃深处/回溯陷阱不算）；
 #    ③旁人退缩退场且主视角未动不算转场；④情绪词修饰的「物」（冰冷提示音/兴奋火焰）是描写。
-JUDGE_VERSION = "10"
+# 11：换 Qwen3.5-4B 配套的判定口径。20 章 A/B 实测：原 prompt 的示例是「S1 删」，
+#    3.5 会照抄示例倾向项，音乐删除率 68%（Qwen3 为 18%），把原文明确写的「推开卧室大门」
+#    「用力挣扎」「拖在地上前行」全删；它还把「作用域=情绪」当成删除依据。
+#    口径三条（具象音效必留 / 情绪≠该删 / 删的理由必须是原文没有）+ 示例改「S1 留」后
+#    删除率回到 17%，且判得比 Qwen3 准。换模型与改口径必须同时生效，单改任一边都是退步。
+#    旧缓存不删除：版本不符时自动另存「判断缓存_v<旧版>_对照.json」供对照。
+JUDGE_VERSION = "11"
 CACHE_NAME = "判断缓存.json"
 
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
@@ -603,6 +609,18 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
             "  · 打算 / 念头 / 泛论里的位移（「得赶回去录档案」「冲进去看便知」\n"
             "    「都说进警局不易…进了刑侦队」）——人还没动，不是换场\n\n"
         )
+    # 留/删二分类必须先把「什么情况下才删」说死。实测 Qwen3.5-4B 在原 prompt 下
+    # 会把音乐删掉 68%：示例写「S1 删」它就照抄「删」，又把「作用域=情绪」当成
+    # 删除依据，连原文明写的开门/挣扎/拖行音效都一并删掉。三条口径 + 示例改「留」
+    # 后删除率回到 17%，且比 Qwen3 判得准（详见 .build/P3e_判断层AB_与换模型结论.md）。
+    keep_rule = (
+        "【判定口径（务必遵守）】\n"
+        "· 候选音效若与原文里的具体动作、道具、声源直接对应（开门、脚步、挣扎、拖行、"
+        "碰撞、液体、机械运转…），**必须留**；不要因为「可有可无」而删。\n"
+        "· 音乐段的作用域是「情绪」时，**不代表该删**。本书允许用音乐替角色表达内心"
+        "（恐惧、紧张、悲愤都是常见配乐点），只有这段是纯信息交代、或与本章基调明显冲突时才删。\n"
+        "· 判「删」的理由必须是「原文里没有这个声音 / 这段音乐无处安放」，不是「不确定」。\n\n"
+    )
     body = (
         "【本书基调】\n" + _tone_block(tone) + "\n\n"
         + _mood_line(mood)
@@ -611,10 +629,11 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
         + "【评审取舍（示例）】\n" + _patch_block(patches) + "\n\n"
         + trans_rule
         + "【候选点】" + scope + "\n" + "\n\n".join(blocks) + "\n\n"
-        "【回答格式】每个候选一行，按顺序，不要解释、不要多余文字、不要新增候选：\n"
+        + keep_rule
+        + "【回答格式】每个候选一行，按顺序，不要解释、不要多余文字、不要新增候选：\n"
         + "\n".join(asks) + "\n"
         "示例（只给格式，内容按实际候选判断）：\n"
-        "M1 留 氛围\nM2 留 氛围 明快\nM3 删\nT1 是 地点\nS1 删\n"
+        "M1 留 氛围\nM2 留 氛围 明快\nM3 删\nT1 是 地点\nS1 留\n"
     )
     return body
 
@@ -758,6 +777,24 @@ def cache_path(pdir):
     return os.path.join(pdir, CACHE_NAME)
 
 
+def _keep_old_cache(p, old_ver):
+    """判据版本升级：旧缓存照常作废，但先留一份带版本号的对照，绝不删用户数据。
+
+    实测教训：10→11 时用户手上有整本 251 章的旧裁定，直接覆盖就没法对照新旧口径。
+    旁路写失败绝不中断主流程（沿用状态文件那套原则）；已有对照文件不覆盖。
+    """
+    try:
+        tag = re.sub(r"[^0-9A-Za-z]", "", str(old_ver or "unknown"))[:12] or "unknown"
+        dst = os.path.join(os.path.dirname(p), "判断缓存_v%s_对照.json" % tag)
+        if os.path.exists(dst):
+            return dst
+        with io.open(p, "rb") as src, io.open(dst, "wb") as out:
+            out.write(src.read())
+        return dst
+    except OSError:
+        return ""
+
+
 def load_cache(pdir):
     p = cache_path(pdir)
     if not os.path.exists(p):
@@ -767,6 +804,7 @@ def load_cache(pdir):
     except Exception:
         return {"version": JUDGE_VERSION, "chapters": {}}
     if d.get("version") != JUDGE_VERSION:
+        _keep_old_cache(p, d.get("version"))
         return {"version": JUDGE_VERSION, "chapters": {}}
     d.setdefault("chapters", {})
     return d

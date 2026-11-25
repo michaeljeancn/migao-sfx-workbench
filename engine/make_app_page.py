@@ -285,7 +285,27 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .pane{display:none}
 .pane.active{display:block}
 /* 三个表单/文档类面板统一左右留白，子块共用 712px 内容宽（760 − 48） */
-#pane-files,#pane-tone,#pane-manual{padding:0 24px}
+#pane-files,#pane-tone,#pane-manual,#pane-cast{padding:0 24px}
+/* 角色标注：统计 / 工具条 / 回合卡 */
+.cast-stats{display:flex;gap:18px;flex-wrap:wrap;padding:14px 0;color:var(--ink);
+  border-bottom:1px solid var(--oat);font-size:15px}
+.cast-stats b{color:var(--fin);font-size:17px}
+.cast-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 8px}
+.cast-tools label{font-size:14px;color:var(--ink)}
+.cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
+.cast-turns{max-width:860px}
+.cast-turn{border:1px solid var(--oat);border-radius:8px;background:var(--paper);
+  margin:0 0 14px;padding:12px 14px}
+.cast-turn.done{border-color:var(--ok);background:var(--paper)}
+.cast-turn-head{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px;color:var(--ink-50)}
+.cast-turn-head button{margin-left:auto}
+.cast-line{display:flex;gap:10px;align-items:flex-start;padding:5px 0;border-top:1px dashed var(--oat)}
+.cast-line:first-of-type{border-top:0}
+.cast-line .ln{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);min-width:52px}
+.cast-line .tx{flex:1;font-size:15px;line-height:1.6;word-break:break-word}
+.cast-line select{font-size:14px;max-width:170px}
+.cast-line .auto{font-size:12px;color:var(--ok);white-space:nowrap}
+.cast-empty{padding:30px 0;color:var(--ink-50);font-size:15px}
 .content.pr-review{overflow:hidden;padding:0}
 
 /* 本次统计：一行摘要，下滚收起 / 上滚出现 */
@@ -800,6 +820,7 @@ SHELL = """
   <button class="nav" data-pane="files">项目文件<span class="n" id="navFiles">0</span></button>
   <button class="nav" data-pane="tone">风格基调编辑</button>
   <button class="nav" data-pane="review">样章检查修改<span class="n" id="navCount">0</span></button>
+  <button class="nav" data-pane="cast">角色标注<span class="n" id="navCast">0</span></button>
   <button class="nav" data-pane="manual">使用手册</button>
   <div class="side-note">
     <div class="help-hint">所有过程材料都挂在原稿子目录里，成品放在原稿同级。</div>
@@ -849,6 +870,17 @@ MIDPANES = """  </div>
       <div class="recent-rows" id="recentList"></div>
     </div>
   </div>
+</section>
+<section id="pane-cast" class="pane">
+  <div class="pane-head">角色标注：规则确定的已自动写好，剩下的按「回合」复核——看一段来回对白，确认这两个人是谁，比逐句点快得多。</div>
+  <div class="cast-stats" id="castStats"></div>
+  <div class="cast-tools">
+    <label>章节 <select id="castChapter"></select></label>
+    <button class="btn btn-outline" id="castGen">生成角色标注</button>
+    <button class="btn btn-primary" id="castSave">保存复核结果</button>
+  </div>
+  <div class="cast-hint">预选是模型给的建议，不保证对；拿不准就自己选。整段确认后一起写盘。</div>
+  <div class="cast-turns" id="castTurns"></div>
 </section>
 <section id="pane-files" class="pane">
   <div class="pane-head">项目文件（只列原稿，顺序即生成顺序；原文被拆成多份时把每一份都加进来，按统一风格处理，不用重复选基调）</div>
@@ -1038,7 +1070,7 @@ FOOTER = """<footer class="statusbar">
 <div class="modal" id="setModal" hidden>
   <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="about-name">设置</div>
-    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3-4B-Instruct-2507：软件自己找，找不到就走规则。</div>
+    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3.5-4B：软件自己找，找不到就走规则。</div>
     <div class="proj-grid">
       <div class="k">分析引擎</div>
       <select id="stMode">
@@ -1050,7 +1082,7 @@ FOOTER = """<footer class="statusbar">
       <div class="k">本地运行时</div>
       <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
       <div class="k">本地模型</div>
-      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3-4B-Instruct-2507">
+      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3.5-4B">
       <div class="k">云端地址</div>
       <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
       <div class="k">模型名</div>
@@ -1066,7 +1098,7 @@ FOOTER = """<footer class="statusbar">
       </select>
     </div>
     <div class="mdl-box" id="mdlBox">
-      <div class="mdl-title">本地模型（Qwen3-4B · 约 2.5 GB）</div>
+      <div class="mdl-title">本地模型（Qwen3.5-4B · 约 2.7 GB）</div>
       <div class="mdl-status" id="mdlStatus">正在检测是否已安装…</div>
       <div class="mdl-src">
         <label><input type="radio" name="mdlSrc" value="mirror" checked> 国内代理（推荐，快）</label>
@@ -1284,7 +1316,9 @@ JS = """
     deliver:{t:'正在生成全书成品',
       d:'按你确认过的处置重算全书，Word 成品放到原稿同一级文件夹。'},
     analyze:{t:'正在做基础识别',
-      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'}
+      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'},
+    cast:{t:'正在标注角色',
+      d:'规则先写确定的，模型给预选；画本与角色表放到原稿同级，未定的在「角色标注」里按回合确认。'}
   };
   var JOB={step:'',token:'',status:'',log:'',timer:null,busy:false,bg:false};
   // ===== 生成锁：生成窗口弹出/进行期间，锁住确认类控件 + 隐藏评审区 =====
@@ -1468,6 +1502,17 @@ JS = """
       writeProjectFile().catch(function(){});
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
+    }else if(step==='cast'){
+      jobEl('jobTitle').textContent='角色标注已生成';
+      jobEl('jobDesc').textContent='画本与全书角色表放在原稿同级；未定的块可在「角色标注」按回合确认。';
+      jobEl('jobWait').textContent=res.painted||'';
+      jobEl('jobReveal').hidden=false;
+      jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
+      loadCastForProject().then(function(){
+        if(!JOB.bg)setTimeout(closeJobModal,600);
+        paintProject();showPane('cast');
+        stat('角色标注完成：规则 '+(res.rule||0)+' 条、模型建议 '+(res.model||0)+' 条','var(--ok)');
+      });
     }else{
       jobEl('jobTitle').textContent='基础识别已完成';
       jobEl('jobDesc').textContent='原稿已经通读、分章，音效点也标好了。';
@@ -1631,6 +1676,99 @@ JS = """
       });
     }).catch(function(){return false;});
   }
+  // ===== 角色标注：按回合复核（数据只在项目目录，页面不内嵌正文）=====
+  var CAST=null;
+  function castPath(){return PROJ?pjoin(PROJ.project_dir,'角色判定.json'):'';}
+  function castColor(n){
+    var h=0,i;for(i=0;i<String(n).length;i++)h=(h*31+String(n).charCodeAt(i))>>>0;
+    return 'hsl('+(h%360)+' 45% 34%)';
+  }
+  function escCast(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function castManualCount(){
+    var s=(CAST&&CAST.stats)||{};
+    return Math.max(0,(s.blocks||0)-(s.rule||0));
+  }
+  function loadCastForProject(){
+    CAST=null;
+    var st=document.getElementById('castStats');if(st)st.textContent='';
+    var td=document.getElementById('castTurns');if(td)td.innerHTML='';
+    var nv=document.getElementById('navCast');if(nv)nv.textContent='';
+    if(!PROJ)return Promise.resolve(false);
+    return readJson(castPath()).then(function(d){
+      if(!d||!d.chapters)return false;
+      CAST=d;
+      var sel=document.getElementById('castChapter');
+      if(sel){
+        sel.innerHTML='';
+        Object.keys(d.chapters).forEach(function(t){
+          var o=document.createElement('option');o.value=t;o.textContent=t;sel.appendChild(o);
+        });
+        sel.onchange=renderCast;
+      }
+      renderCast();return true;
+    }).catch(function(){return false;});
+  }
+  function renderCast(){
+    if(!CAST)return;
+    var s=CAST.stats||{},manual=castManualCount();
+    var box=document.getElementById('castStats');
+    if(box)box.innerHTML='对白块 <b>'+(s.blocks||0)+'</b> ｜ 规则自动 <b>'+(s.rule||0)+
+      '</b> ｜ 交叉建议 <b>'+(s.cross||0)+'</b> ｜ 待确认 <b>'+manual+'</b>';
+    var nv=document.getElementById('navCast');if(nv)nv.textContent=manual||'';
+    var sel=document.getElementById('castChapter');
+    var keys=Object.keys(CAST.chapters);
+    if(!sel||!keys.length)return;
+    var ch=CAST.chapters[sel.value]||CAST.chapters[keys[0]]||{};
+    var blocks=ch.blocks||{},turns=ch.turns||[],host=document.getElementById('castTurns');
+    if(!host)return;
+    if(!turns.length){host.innerHTML='<div class="cast-empty">这一章没有对白。</div>';return;}
+    var names=(ch.cast||[]).map(function(e){return e.name;}).filter(Boolean),h=[];
+    turns.forEach(function(t,ti){
+      h.push('<div class="cast-turn'+(t.auto?' done':'')+'" data-turn="'+ti+'">');
+      h.push('<div class="cast-turn-head">回合 '+(t.id||ti+1)+' · '+t.lines.length+' 块'+
+             '<button class="btn btn-outline" data-pass="'+ti+'">通过本回合</button></div>');
+      t.lines.forEach(function(ln){
+        var b=blocks[String(ln)]||{},opts=[];
+        (b.cand||[]).concat(names,[b.pred,b.suggest]).forEach(function(n){
+          if(n&&n!=='未定'&&opts.indexOf(n)<0)opts.push(n);
+        });
+        var who=(b.pred&&b.pred!=='未定')?b.pred:
+                ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+        h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
+        h.push('<span class="tx" style="color:'+castColor(who)+'">'+escCast(b.text||'')+'</span>');
+        h.push('<select data-line="'+ln+'">');
+        opts.forEach(function(n){h.push('<option value="'+escCast(n)+'"'+
+          (n===who?' selected':'')+'>'+escCast(n)+'</option>');});
+        h.push('</select>'+(b.auto?'<span class="auto">已定</span>':'')+'</div>');
+      });
+      h.push('</div>');
+    });
+    host.innerHTML=h.join('');
+    host.querySelectorAll('[data-pass]').forEach(function(btn){
+      btn.onclick=function(){
+        var card=btn.closest('.cast-turn');
+        var sels=card?card.querySelectorAll('select[data-line]'):[];
+        for(var i=0;i<sels.length;i++){
+          var b=blocks[String(sels[i].getAttribute('data-line'))];
+          if(b){b.pred=sels[i].value;b.source='人工';b.auto=true;}
+        }
+        if(card)card.classList.add('done');
+        stat('本回合已确认，点「保存复核结果」写盘','var(--ok)');
+      };
+    });
+  }
+  function saveCast(){
+    if(!CAST||!PROJ){stat('先生成角色标注','var(--warn)');return;}
+    native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
+      .then(function(){stat('复核结果已保存；重新生成画本即写入新标注','var(--ok)');})
+      .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');});
+  }
+  var castGenBtn=document.getElementById('castGen');
+  if(castGenBtn)castGenBtn.onclick=function(){runJob('cast');};
+  var castSaveBtn=document.getElementById('castSave');
+  if(castSaveBtn)castSaveBtn.onclick=saveCast;
+
   // ===== 项目状态显示 =====
   function normPath(s){
     s=String(s||'').toLowerCase();
@@ -1761,7 +1899,9 @@ JS = """
         return touchIndex();
       });
     }).then(function(){
-      return loadReviewForProject();
+      return loadReviewForProject().then(function(ok){
+        return loadCastForProject().then(function(){return ok;});
+      });
     }).then(function(ok){
       paintProject();
       paintReviewMeta();
@@ -1996,6 +2136,7 @@ JS = """
     showPane(PROJ?'review':'welcome');
     // 若已有项目（将来恢复上次项目 / 内外调用传入），同样要按项目装载评审数据
     if(PROJ)loadReviewForProject().then(function(ok){
+      loadCastForProject();
       paintProject();paintReviewMeta();showPane(ok?'review':'tone');
     });
     if(NATIVE){
@@ -2860,6 +3001,7 @@ JS = """
     paintReviewGate();
     if(p!=='review')closeCard();
     if(p==='review')renderManuscript();
+    else if(p==='cast'){if(CAST)renderCast();else loadCastForProject();}
     else if(p==='files')renderFiles();
     else if(p==='manual')renderManual();
     else if(p==='tone')initTone();
@@ -3420,13 +3562,18 @@ JS = """
       +'<div class="step">原文特别大、被拆成多份（如《某书-画本【第1章-第100章】》等）时：<b>直接打开项目 → 文件 → 打开新文件</b>把每份加进来。'
       +'风格基调 / 样章评审按统一设置沿用，<b>不用重复选</b>；切到「主文稿」后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动。</div>'
       +'<h3>五、生成样章与成品</h3><div id="genBox"></div>'
+      +'<h3>五·二、角色标注（画本与角色表）</h3>'
+      +'<div class="step">左侧「角色标注」→「生成角色标注」：规则先写有句法证据的块（约三成，几乎不错），'
+      +'模型只给其余块的预选；本地服务没开时只跑规则。画本（带角色色前缀）和全书角色表 CSV 放在原稿同级，'
+      +'原稿只读不改。没定的块按「回合」复核：看一段来回对白，确认谁在说，点「通过本回合」，'
+      +'最后「保存复核结果」，再生成一次画本即写入新标注。</div>'
       +'<h3>六、遇到问题 / 错误反馈</h3>'
       +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
       +'<h3>七、设置：接云端大模型（本地固定 4B）</h3>'
-      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3-4B-Instruct-2507</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
+      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3.5-4B</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
       +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
@@ -3904,7 +4051,7 @@ JS = """
     }).then(function(s){
       var m=(s.result||{}).model||'';
       if(m)mdlStatus('已安装：'+mdlBase(m)+'（判断层可用）',true);
-      else mdlStatus('未安装本地模型：现在点「下载并安装」即可（约 2.5 GB）。不装也能用，按规则出稿、质量粗一些。',false);
+      else mdlStatus('未安装本地模型：现在点「下载并安装」即可（约 2.7 GB）。不装也能用，按规则出稿、质量粗一些。',false);
     }).catch(function(e){mdlStatus('检测失败：'+((e&&e.message)||e),false);});
   }
   function downloadModel(){
@@ -3917,7 +4064,7 @@ JS = """
     var barWrap=setId('mdlBarWrap'),barFill=setId('mdlBarFill'),logEl=setId('mdlLog');
     if(barWrap)barWrap.hidden=false;if(logEl){logEl.hidden=false;logEl.textContent='';}
     if(barFill)barFill.style.width='0%';
-    mdlStatus('准备从'+label+'下载（约 2.5 GB，请保持联网）…',false);
+    mdlStatus('准备从'+label+'下载（约 2.7 GB，请保持联网）…',false);
     setDir().then(function(dir){
       return native('migao.fs.ensureDir',{path:dir}).then(function(){
         return native('migao.fs.writeText',{path:pjoin(dir,'下载模型_请求.json'),
@@ -3941,7 +4088,7 @@ JS = """
                 if(s.state==='done'){clearInterval(tm);res(s);}
                 else if(s.state==='error'){clearInterval(tm);rej(new Error(s.error||'下载出错'));}
               }).catch(function(){});
-              // 约 2.5GB，慢网可能十几分钟：700ms × 1400 ≈ 16 分钟
+              // 约 2.7GB，慢网可能十几分钟：700ms × 1400 ≈ 16 分钟
               if(n>1400){clearInterval(tm);rej(new Error('下载超时，可再点一次继续（已下的文件会校验跳过）'));}
             },700);
           });

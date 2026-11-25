@@ -272,7 +272,27 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .pane{display:none}
 .pane.active{display:block}
 /* 三个表单/文档类面板统一左右留白，子块共用 712px 内容宽（760 − 48） */
-#pane-files,#pane-tone,#pane-manual{padding:0 24px}
+#pane-files,#pane-tone,#pane-manual,#pane-cast{padding:0 24px}
+/* 角色标注：统计 / 工具条 / 回合卡 */
+.cast-stats{display:flex;gap:18px;flex-wrap:wrap;padding:14px 0;color:var(--ink);
+  border-bottom:1px solid var(--oat);font-size:15px}
+.cast-stats b{color:var(--fin);font-size:17px}
+.cast-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 8px}
+.cast-tools label{font-size:14px;color:var(--ink)}
+.cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
+.cast-turns{max-width:860px}
+.cast-turn{border:1px solid var(--oat);border-radius:8px;background:var(--paper);
+  margin:0 0 14px;padding:12px 14px}
+.cast-turn.done{border-color:var(--ok);background:var(--paper)}
+.cast-turn-head{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px;color:var(--ink-50)}
+.cast-turn-head button{margin-left:auto}
+.cast-line{display:flex;gap:10px;align-items:flex-start;padding:5px 0;border-top:1px dashed var(--oat)}
+.cast-line:first-of-type{border-top:0}
+.cast-line .ln{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);min-width:52px}
+.cast-line .tx{flex:1;font-size:15px;line-height:1.6;word-break:break-word}
+.cast-line select{font-size:14px;max-width:170px}
+.cast-line .auto{font-size:12px;color:var(--ok);white-space:nowrap}
+.cast-empty{padding:30px 0;color:var(--ink-50);font-size:15px}
 .content.pr-review{overflow:hidden;padding:0}
 
 /* 本次统计：一行摘要，下滚收起 / 上滚出现 */
@@ -758,7 +778,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="fcf264d509c7 · 2026-11-19 02:07">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="54c0b4c422ee · 2026-11-26 01:22">
 </head><body>
 <div id="splash" role="status" aria-live="polite">
   <div class="sp-mark"><img class="lg-l" src="data:image/png;base64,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" alt=""><img class="lg-d" src="data:image/png;base64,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" alt=""></div>
@@ -786,6 +806,7 @@ body.help-off .help-hint{display:none!important}
   <button class="nav" data-pane="files">项目文件<span class="n" id="navFiles">0</span></button>
   <button class="nav" data-pane="tone">风格基调编辑</button>
   <button class="nav" data-pane="review">样章检查修改<span class="n" id="navCount">0</span></button>
+  <button class="nav" data-pane="cast">角色标注<span class="n" id="navCast">0</span></button>
   <button class="nav" data-pane="manual">使用手册</button>
   <div class="side-note">
     <div class="help-hint">所有过程材料都挂在原稿子目录里，成品放在原稿同级。</div>
@@ -835,6 +856,17 @@ body.help-off .help-hint{display:none!important}
       <div class="recent-rows" id="recentList"></div>
     </div>
   </div>
+</section>
+<section id="pane-cast" class="pane">
+  <div class="pane-head">角色标注：规则确定的已自动写好，剩下的按「回合」复核——看一段来回对白，确认这两个人是谁，比逐句点快得多。</div>
+  <div class="cast-stats" id="castStats"></div>
+  <div class="cast-tools">
+    <label>章节 <select id="castChapter"></select></label>
+    <button class="btn btn-outline" id="castGen">生成角色标注</button>
+    <button class="btn btn-primary" id="castSave">保存复核结果</button>
+  </div>
+  <div class="cast-hint">预选是模型给的建议，不保证对；拿不准就自己选。整段确认后一起写盘。</div>
+  <div class="cast-turns" id="castTurns"></div>
 </section>
 <section id="pane-files" class="pane">
   <div class="pane-head">项目文件（只列原稿，顺序即生成顺序；原文被拆成多份时把每一份都加进来，按统一风格处理，不用重复选基调）</div>
@@ -1021,7 +1053,7 @@ body.help-off .help-hint{display:none!important}
 <div class="modal" id="setModal" hidden>
   <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="about-name">设置</div>
-    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3-4B-Instruct-2507：软件自己找，找不到就走规则。</div>
+    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3.5-4B：软件自己找，找不到就走规则。</div>
     <div class="proj-grid">
       <div class="k">分析引擎</div>
       <select id="stMode">
@@ -1033,7 +1065,7 @@ body.help-off .help-hint{display:none!important}
       <div class="k">本地运行时</div>
       <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
       <div class="k">本地模型</div>
-      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3-4B-Instruct-2507">
+      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3.5-4B">
       <div class="k">云端地址</div>
       <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
       <div class="k">模型名</div>
@@ -1049,7 +1081,7 @@ body.help-off .help-hint{display:none!important}
       </select>
     </div>
     <div class="mdl-box" id="mdlBox">
-      <div class="mdl-title">本地模型（Qwen3-4B · 约 2.5 GB）</div>
+      <div class="mdl-title">本地模型（Qwen3.5-4B · 约 2.7 GB）</div>
       <div class="mdl-status" id="mdlStatus">正在检测是否已安装…</div>
       <div class="mdl-src">
         <label><input type="radio" name="mdlSrc" value="mirror" checked> 国内代理（推荐，快）</label>
@@ -1658,7 +1690,9 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     deliver:{t:'正在生成全书成品',
       d:'按你确认过的处置重算全书，Word 成品放到原稿同一级文件夹。'},
     analyze:{t:'正在做基础识别',
-      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'}
+      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'},
+    cast:{t:'正在标注角色',
+      d:'规则先写确定的，模型给预选；画本与角色表放到原稿同级，未定的在「角色标注」里按回合确认。'}
   };
   var JOB={step:'',token:'',status:'',log:'',timer:null,busy:false,bg:false};
   // ===== 生成锁：生成窗口弹出/进行期间，锁住确认类控件 + 隐藏评审区 =====
@@ -1842,6 +1876,17 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       writeProjectFile().catch(function(){});
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
+    }else if(step==='cast'){
+      jobEl('jobTitle').textContent='角色标注已生成';
+      jobEl('jobDesc').textContent='画本与全书角色表放在原稿同级；未定的块可在「角色标注」按回合确认。';
+      jobEl('jobWait').textContent=res.painted||'';
+      jobEl('jobReveal').hidden=false;
+      jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
+      loadCastForProject().then(function(){
+        if(!JOB.bg)setTimeout(closeJobModal,600);
+        paintProject();showPane('cast');
+        stat('角色标注完成：规则 '+(res.rule||0)+' 条、模型建议 '+(res.model||0)+' 条','var(--ok)');
+      });
     }else{
       jobEl('jobTitle').textContent='基础识别已完成';
       jobEl('jobDesc').textContent='原稿已经通读、分章，音效点也标好了。';
@@ -2005,6 +2050,99 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       });
     }).catch(function(){return false;});
   }
+  // ===== 角色标注：按回合复核（数据只在项目目录，页面不内嵌正文）=====
+  var CAST=null;
+  function castPath(){return PROJ?pjoin(PROJ.project_dir,'角色判定.json'):'';}
+  function castColor(n){
+    var h=0,i;for(i=0;i<String(n).length;i++)h=(h*31+String(n).charCodeAt(i))>>>0;
+    return 'hsl('+(h%360)+' 45% 34%)';
+  }
+  function escCast(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function castManualCount(){
+    var s=(CAST&&CAST.stats)||{};
+    return Math.max(0,(s.blocks||0)-(s.rule||0));
+  }
+  function loadCastForProject(){
+    CAST=null;
+    var st=document.getElementById('castStats');if(st)st.textContent='';
+    var td=document.getElementById('castTurns');if(td)td.innerHTML='';
+    var nv=document.getElementById('navCast');if(nv)nv.textContent='';
+    if(!PROJ)return Promise.resolve(false);
+    return readJson(castPath()).then(function(d){
+      if(!d||!d.chapters)return false;
+      CAST=d;
+      var sel=document.getElementById('castChapter');
+      if(sel){
+        sel.innerHTML='';
+        Object.keys(d.chapters).forEach(function(t){
+          var o=document.createElement('option');o.value=t;o.textContent=t;sel.appendChild(o);
+        });
+        sel.onchange=renderCast;
+      }
+      renderCast();return true;
+    }).catch(function(){return false;});
+  }
+  function renderCast(){
+    if(!CAST)return;
+    var s=CAST.stats||{},manual=castManualCount();
+    var box=document.getElementById('castStats');
+    if(box)box.innerHTML='对白块 <b>'+(s.blocks||0)+'</b> ｜ 规则自动 <b>'+(s.rule||0)+
+      '</b> ｜ 交叉建议 <b>'+(s.cross||0)+'</b> ｜ 待确认 <b>'+manual+'</b>';
+    var nv=document.getElementById('navCast');if(nv)nv.textContent=manual||'';
+    var sel=document.getElementById('castChapter');
+    var keys=Object.keys(CAST.chapters);
+    if(!sel||!keys.length)return;
+    var ch=CAST.chapters[sel.value]||CAST.chapters[keys[0]]||{};
+    var blocks=ch.blocks||{},turns=ch.turns||[],host=document.getElementById('castTurns');
+    if(!host)return;
+    if(!turns.length){host.innerHTML='<div class="cast-empty">这一章没有对白。</div>';return;}
+    var names=(ch.cast||[]).map(function(e){return e.name;}).filter(Boolean),h=[];
+    turns.forEach(function(t,ti){
+      h.push('<div class="cast-turn'+(t.auto?' done':'')+'" data-turn="'+ti+'">');
+      h.push('<div class="cast-turn-head">回合 '+(t.id||ti+1)+' · '+t.lines.length+' 块'+
+             '<button class="btn btn-outline" data-pass="'+ti+'">通过本回合</button></div>');
+      t.lines.forEach(function(ln){
+        var b=blocks[String(ln)]||{},opts=[];
+        (b.cand||[]).concat(names,[b.pred,b.suggest]).forEach(function(n){
+          if(n&&n!=='未定'&&opts.indexOf(n)<0)opts.push(n);
+        });
+        var who=(b.pred&&b.pred!=='未定')?b.pred:
+                ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+        h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
+        h.push('<span class="tx" style="color:'+castColor(who)+'">'+escCast(b.text||'')+'</span>');
+        h.push('<select data-line="'+ln+'">');
+        opts.forEach(function(n){h.push('<option value="'+escCast(n)+'"'+
+          (n===who?' selected':'')+'>'+escCast(n)+'</option>');});
+        h.push('</select>'+(b.auto?'<span class="auto">已定</span>':'')+'</div>');
+      });
+      h.push('</div>');
+    });
+    host.innerHTML=h.join('');
+    host.querySelectorAll('[data-pass]').forEach(function(btn){
+      btn.onclick=function(){
+        var card=btn.closest('.cast-turn');
+        var sels=card?card.querySelectorAll('select[data-line]'):[];
+        for(var i=0;i<sels.length;i++){
+          var b=blocks[String(sels[i].getAttribute('data-line'))];
+          if(b){b.pred=sels[i].value;b.source='人工';b.auto=true;}
+        }
+        if(card)card.classList.add('done');
+        stat('本回合已确认，点「保存复核结果」写盘','var(--ok)');
+      };
+    });
+  }
+  function saveCast(){
+    if(!CAST||!PROJ){stat('先生成角色标注','var(--warn)');return;}
+    native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
+      .then(function(){stat('复核结果已保存；重新生成画本即写入新标注','var(--ok)');})
+      .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');});
+  }
+  var castGenBtn=document.getElementById('castGen');
+  if(castGenBtn)castGenBtn.onclick=function(){runJob('cast');};
+  var castSaveBtn=document.getElementById('castSave');
+  if(castSaveBtn)castSaveBtn.onclick=saveCast;
+
   // ===== 项目状态显示 =====
   function normPath(s){
     s=String(s||'').toLowerCase();
@@ -2135,7 +2273,9 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         return touchIndex();
       });
     }).then(function(){
-      return loadReviewForProject();
+      return loadReviewForProject().then(function(ok){
+        return loadCastForProject().then(function(){return ok;});
+      });
     }).then(function(ok){
       paintProject();
       paintReviewMeta();
@@ -2370,6 +2510,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     showPane(PROJ?'review':'welcome');
     // 若已有项目（将来恢复上次项目 / 内外调用传入），同样要按项目装载评审数据
     if(PROJ)loadReviewForProject().then(function(ok){
+      loadCastForProject();
       paintProject();paintReviewMeta();showPane(ok?'review':'tone');
     });
     if(NATIVE){
@@ -3234,6 +3375,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     paintReviewGate();
     if(p!=='review')closeCard();
     if(p==='review')renderManuscript();
+    else if(p==='cast'){if(CAST)renderCast();else loadCastForProject();}
     else if(p==='files')renderFiles();
     else if(p==='manual')renderManual();
     else if(p==='tone')initTone();
@@ -3794,13 +3936,18 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'<div class="step">原文特别大、被拆成多份（如《某书-画本【第1章-第100章】》等）时：<b>直接打开项目 → 文件 → 打开新文件</b>把每份加进来。'
       +'风格基调 / 样章评审按统一设置沿用，<b>不用重复选</b>；切到「主文稿」后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动。</div>'
       +'<h3>五、生成样章与成品</h3><div id="genBox"></div>'
+      +'<h3>五·二、角色标注（画本与角色表）</h3>'
+      +'<div class="step">左侧「角色标注」→「生成角色标注」：规则先写有句法证据的块（约三成，几乎不错），'
+      +'模型只给其余块的预选；本地服务没开时只跑规则。画本（带角色色前缀）和全书角色表 CSV 放在原稿同级，'
+      +'原稿只读不改。没定的块按「回合」复核：看一段来回对白，确认谁在说，点「通过本回合」，'
+      +'最后「保存复核结果」，再生成一次画本即写入新标注。</div>'
       +'<h3>六、遇到问题 / 错误反馈</h3>'
       +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
       +'<h3>七、设置：接云端大模型（本地固定 4B）</h3>'
-      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3-4B-Instruct-2507</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
+      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3.5-4B</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
       +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
@@ -4278,7 +4425,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     }).then(function(s){
       var m=(s.result||{}).model||'';
       if(m)mdlStatus('已安装：'+mdlBase(m)+'（判断层可用）',true);
-      else mdlStatus('未安装本地模型：现在点「下载并安装」即可（约 2.5 GB）。不装也能用，按规则出稿、质量粗一些。',false);
+      else mdlStatus('未安装本地模型：现在点「下载并安装」即可（约 2.7 GB）。不装也能用，按规则出稿、质量粗一些。',false);
     }).catch(function(e){mdlStatus('检测失败：'+((e&&e.message)||e),false);});
   }
   function downloadModel(){
@@ -4291,7 +4438,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var barWrap=setId('mdlBarWrap'),barFill=setId('mdlBarFill'),logEl=setId('mdlLog');
     if(barWrap)barWrap.hidden=false;if(logEl){logEl.hidden=false;logEl.textContent='';}
     if(barFill)barFill.style.width='0%';
-    mdlStatus('准备从'+label+'下载（约 2.5 GB，请保持联网）…',false);
+    mdlStatus('准备从'+label+'下载（约 2.7 GB，请保持联网）…',false);
     setDir().then(function(dir){
       return native('migao.fs.ensureDir',{path:dir}).then(function(){
         return native('migao.fs.writeText',{path:pjoin(dir,'下载模型_请求.json'),
@@ -4315,7 +4462,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
                 if(s.state==='done'){clearInterval(tm);res(s);}
                 else if(s.state==='error'){clearInterval(tm);rej(new Error(s.error||'下载出错'));}
               }).catch(function(){});
-              // 约 2.5GB，慢网可能十几分钟：700ms × 1400 ≈ 16 分钟
+              // 约 2.7GB，慢网可能十几分钟：700ms × 1400 ≈ 16 分钟
               if(n>1400){clearInterval(tm);rej(new Error('下载超时，可再点一次继续（已下的文件会校验跳过）'));}
             },700);
           });

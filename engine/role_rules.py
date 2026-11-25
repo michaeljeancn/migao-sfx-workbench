@@ -1,0 +1,510 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""说话人判定规则层（v14）：规则只判有句法证据的块，其余交给模型建议 + 人工确认。
+
+来源：P0 v3 + P1 v5/v14 三轮实测，全书 6666 块基准 32.4% 覆盖 / 99.2% 准确。
+纯标准库，不读任何路径、不写任何文件；名字表由调用方从章节角色表传入。
+
+为什么只自动这一层：未判块里 37.3% 连人名都不在附近、20.3% 是纯对白，
+单点证据准确率只有 46~75%，达不到自动写盘的门槛（≥98%）。模型只做预选。
+"""
+import re
+
+
+# ---- 基础：子句切分 / 名字定位 / 主语 ----
+
+SPEECH_VERB = (
+    "说道|问道|答道|回道|应道|笑道|冷笑道|苦笑道|怒道|喝道|喊道|叫道|骂道|"
+    "低声道|沉声道|冷声道|嘶声道|平静道|淡淡的道|淡淡的解释道|开口道|开口问|"
+    "回答道|解释说|解释道|继续说|接着说|补充道|提醒道|反问道|追问道|"
+    "嘟囔|嘀咕|呢喃|喃喃|询问着|问着|喜道|失笑道|迎接道|"
+    "说|问|答|道|喊|叫|骂"
+)
+VERB_RE = re.compile("(?:%s)" % SPEECH_VERB)
+
+OBJ_MARK = ("对着", "对", "向", "朝", "冲", "给", "与", "和", "跟",
+            "向着", "朝着", "冲着", "询问着", "问着", "看着", "望着", "盯着", "打量着")
+# 分句以这些开头 → 状语/被动/动词短语，不在这里定主语
+ADV_HEAD = ("在", "从", "于", "被", "将", "把", "不待", "待到", "待", "等",
+            "随着", "听", "见", "看到", "看见", "望着", "看着", "见着",
+            "跟在", "坐在", "站在", "靠在", "来自", "处于", "位于")
+CAUSATIVE = ("让", "使", "令")
+PRONOUN = ("他们", "她们", "它", "他", "她", "对方", "两人", "众人")
+
+CLAUSE_RE = re.compile(r"[^，。；！？：、\n]+")
+
+
+def clauses(text):
+    return [c for c in CLAUSE_RE.findall(text or "") if c.strip()]
+
+
+def names_in(text, names):
+    hits, taken = [], [False] * len(text)
+    for name in sorted(names, key=len, reverse=True):
+        if not name:
+            continue
+        start = 0
+        while True:
+            i = text.find(name, start)
+            if i < 0:
+                break
+            if not any(taken[i:i + len(name)]):
+                for k in range(i, i + len(name)):
+                    taken[k] = True
+                hits.append((i, name))
+            start = i + len(name)
+    return sorted(hits)
+
+
+def is_object(text, pos):
+    head = text[max(0, pos - 3):pos]
+    return any(head.endswith(m) for m in OBJ_MARK)
+
+
+def is_possessive(text, pos, name):
+    """「X 的…」「X 那…」→ 修饰语，不是主语（允许中间夹 1–2 字：调侃的话语）。"""
+    tail = text[pos + len(name):pos + len(name) + 3]
+    return "的" in tail[:3] or tail[:1] in ("那", "这")
+
+
+OBJ_TAIL = ("了", "着", "过")
+
+
+def starts_with_adv(clause):
+    s = clause.strip()
+    return any(s.startswith(x) for x in ADV_HEAD)
+
+
+def subject_of(clause, names):
+    """分句主语（只认开头 ≤4 字修饰后的人名，排除宾语/领属）。"""
+    if starts_with_adv(clause):
+        return None
+    # 分句以代词开头 → 主语是代词，后文出现的人名一律不是主语
+    if any(clause.strip().startswith(x) for x in PRONOUN):
+        return None
+    for pos, name in names_in(clause, names):
+        if pos > 4:
+            return None
+        if is_object(clause, pos):
+            return None
+        if is_possessive(clause, pos, name):
+            return None
+        # 人名前紧邻动词助词（拦住了国王 / 看了拉弥娅一眼）→ 是宾语
+        if any(clause[max(0, pos - 3):pos].endswith(t) for t in OBJ_TAIL):
+            return None
+        return name
+    return None
+
+
+def causative_subject(clause, names):
+    """「让/使/令 + 人名」→ 该人名成为后续主语。"""
+    for cw in CAUSATIVE:
+        i = clause.find(cw)
+        if i < 0:
+            continue
+        seg = clause[i + len(cw):]
+        hits = names_in(seg, names)
+        if hits:
+            return hits[0][1]
+    return None
+
+
+def track_subject_before(before, names):
+    subj = None
+    answer = None
+    for cl in clauses(before):
+        s = subject_of(cl, names)
+        if s:
+            subj = s
+        else:
+            cs = causative_subject(cl, names)
+            if cs:
+                subj = cs
+            else:
+                lead = cl.strip()
+                if any(lead.startswith(x) for x in PRONOUN):
+                    pass                      # 代词沿用；subj 为空则仍为空
+        if VERB_RE.search(cl):
+            answer = subj
+    return answer
+
+
+def pick_after(after, names):
+    if not after:
+        return None
+    s = after.strip()
+    for pos, name in names_in(s, names):
+        if pos > 8:
+            return None
+        if is_object(s, pos):
+            return None
+        if VERB_RE.search(s[pos + len(name):pos + len(name) + 14]):
+            return name
+        return None
+    return None
+
+
+PURE_ATTR_RE = re.compile(
+    r"^[^，。！？]{0,6}(?:%s)[的]?[。！？：]?$" % SPEECH_VERB)
+
+
+def pick_next_line(nxt, names):
+    """下一行是「纯引导语」才认：整行除少量修饰外只剩 人名+说话动词+标点。"""
+    if not nxt:
+        return None
+    s = nxt.strip().strip("　 ")
+    if len(s) > 26:
+        return None
+    hits = names_in(s, names)
+    if not hits:
+        return None
+    pos, name = hits[0]
+    if pos > 4 or is_object(s, pos):
+        return None
+    if is_possessive(s, pos, name):
+        return None
+    body = s[pos:]                      # 从人名到行尾
+    if not PURE_ATTR_RE.match(body):
+        return None
+    if names_in(body[len(name):], names):
+        return None
+    return name
+
+
+
+# ---- v5 收束：宾语标记 / 地点状语 / 否定归属 ----
+
+def norm(s):
+    return re.sub(r"\s+", " ", (s or "").replace("　", " ")).strip()
+
+
+# ---- F4：宾语标记允许中间夹身份词 ----
+OBJ_RE = re.compile(r"(对着|对|向着|朝|朝着|冲|冲着|给|与|和|跟|问着|看着|望着|盯着|打量着|看向|望向|瞥向|扫向|瞧向|盯向|走向|问向|打断|喊住|叫住|拦住|拉住|扶住|抓住|拍了拍|看了看)"
+                    r"[^，。！？]{0,4}$")
+LOC_TAIL = ("身后", "身前", "面前", "身边", "身旁", "旁边", "对面", "眼中", "手里",
+            "背上", "肩上", "心里", "口中", "嘴上", "身侧", "座下", "脚下")
+NEG_HEAD = ("没", "不", "别", "未", "无需", "无法", "难以")
+NON_ATTR_TAIL = ("什么", "话", "过", "着", "的", "了")
+
+
+def is_object2(text, pos):
+    return bool(OBJ_RE.search(text[max(0, pos - 8):pos]))
+
+
+def locative_after(text, pos, name):
+    tail = text[pos + len(name):pos + len(name) + 2]
+    return any(tail.startswith(x) for x in LOC_TAIL)
+
+
+def attr_verb(nxt, name_pos, name_len):
+    """名字后面 24 字内的说动词，且不是「没说什么/不再说话」。"""
+    seg = nxt[name_pos + name_len:name_pos + name_len + 24]
+    for m in VERB_RE.finditer(seg):
+        before2 = seg[max(0, m.start() - 2):m.start()]
+        if any(before2.endswith(x) for x in NEG_HEAD):
+            continue
+        tail1 = seg[m.end():m.end() + 1]
+        if tail1 in NON_ATTR_TAIL:
+            continue
+        return True
+    return False
+
+
+def next_strict(nxt, names, pure):
+    if not nxt or not pure:
+        return None
+    hits = names_in(nxt, names)
+    if not hits or hits[0][0] != 0:
+        return None
+    nm = hits[0][1]
+    if len(set(h[1] for h in hits)) != 1:
+        return None
+    if locative_after(nxt, 0, nm):
+        return None
+    if not attr_verb(nxt, 0, len(nm)):
+        return None
+    return nm
+
+
+def unique_narr_local(before, after, names):
+    """只看紧邻引号的两小段：引号前最后一个子句、引号后第一个子句。"""
+    win = []
+    cb = clauses(before)
+    ca = clauses(after)
+    if cb:
+        win.append(cb[-1])
+    if ca:
+        win.append(ca[0])
+    cand = []
+    for cl in win:
+        nm = subject_of(cl, names)
+        if nm and nm not in cand:
+            cand.append(nm)
+    return cand[0] if len(cand) == 1 else None
+
+
+# ---- v14 定稿：唯一主语 / 严格下一行 / 呼语否决 ----
+
+TURN = ("却", "但", "可", "然而", "没想到", "结果", "反而", "竟", "谁知", "不料",
+        "偏偏", "只是", "不过", "随即", "接着", "然后")
+PRON = ("他们", "她们", "它", "他", "她")
+ANAPHOR = ("有人", "对方", "声音", "这位", "那位", "此人", "那人", "众人", "大家",
+           "两人", "几人", "一道", "一个")
+NAME_ALT = None
+
+
+def names_re(names):
+    return "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+
+
+def perceive2(before, names):
+    """只听/只见/忽听/就听/只听 + 人名 + 说动词 → 人名。"""
+    m = re.search(r"(?:只听|只见|忽听|就听|却听|又听|耳听|眼看)(%s)" % names_re(names),
+                  before or "")
+    if not m:
+        return None
+    tail = before[m.end():m.end() + 10]
+    if VERB_RE.search(tail) and "的声音" not in tail:
+        return m.group(1)
+    return None
+
+
+PERCEIVE = re.compile(r"(看着|望着|盯着|看向|望向|瞥向|扫向|瞧向|打量|对着|朝着|冲向|问向)")
+
+
+def de_subject(before, names):
+    """「…的 + 人名」：前置定语作主语；但「看向/对着…的X」是宾语。"""
+    m = re.search(r"的(%s)" % names_re(names), before or "")
+    if not m:
+        return None
+    nm = m.group(1)
+    head, tail = before[:m.start()], before[m.end():]
+    if PERCEIVE.search(head) or any(x in head for x in ("看向", "望向", "看向", "看",
+                                                        "望", "盯", "问向", "打断", "吓")):
+        return None
+    rest = names_in(tail, names)
+    if rest and rest[0][1] != nm:              # 后面还有别的名字（「的X和Y」）→ 不取
+        return None
+    return nm
+
+
+COMPOUND_BAD = (
+    "知道", "通道", "味道", "难道", "地道", "一道", "街道", "铁道", "霸道", "人道",
+    "天道", "大道", "王道", "车道", "跑道", "频道", "报道", "门道", "正道", "邪道",
+    "听说", "虽说", "小说", "传说", "据说", "学说", "解说", "劝说",
+    "叫喊", "叫声", "名叫", "叫做", "尖叫", "喊叫", "喊声", "呐喊", "呼喊",
+    "问题", "学问", "疑问", "顾问", "访问", "慰问", "骂声", "叫骂", "么说", "是说",
+)
+TAIL_OK = "，。！？：、” \t"
+
+
+def has_attr(clause):
+    """子句里有没有「真正的归属语」：说动词在子句末尾，且不是「知道/通道/一道」这类词。"""
+    s = (clause or "").strip()
+    for m in VERB_RE.finditer(s):
+        j = m.end()
+        if j < len(s) and s[j] in "着了":
+            j += 1
+        if j < len(s) and s[j] not in TAIL_OK:
+            continue
+        comp = s[max(0, m.start() - 1):m.end()]
+        if comp in COMPOUND_BAD:
+            continue
+        return True
+    return False
+
+
+OBJ_AFTER = ("一眼", "一下", "一大跳", "一声", "一遍", "一会", "一句", "一拳", "一脚")
+ADV_EXTRA = ("不等", "未等", "不待", "没等", "待到", "等到", "来到", "走到", "回到",
+             "进入", "走向", "赶往", "冲向", "走到", "坐在", "站在", "靠在", "躲在")
+
+
+def subject_strict(clause, names):
+    head = clause.strip()
+    if any(head.startswith(x) for x in ADV_HEAD + ADV_EXTRA):
+        return None
+    for pos, nm in names_in(clause, names):
+        if pos > 4:
+            continue
+        if is_object2(clause, pos):
+            continue
+        if is_possessive(clause, pos, nm):
+            continue
+        if clause[pos + len(nm):pos + len(nm) + 3].startswith(OBJ_AFTER):
+            continue
+        return nm
+    return None
+
+
+def unique_narr_local9(before, after, names):
+    win = []
+    cb = clauses(before)
+    ca = clauses(after)
+    if cb:
+        win.append(cb[-1])
+    if ca:
+        win.append(ca[0])
+    cand = []
+    for cl in win:
+        nm = subject_strict(cl, names)
+        if nm and nm not in cand:
+            cand.append(nm)
+    return cand[0] if len(cand) == 1 else None
+
+
+ANAPHOR_W = ("有人", "某人", "对方", "声音", "这位", "那位", "此人", "那人",
+             "众人", "一道", "一个")
+
+
+def unique_narr_wide(before, after, names):
+    """整段叙述扫一遍：只有一个人名像主语、且没有任何指代词 → 认。"""
+    cand = []
+    for seg in (before, after):
+        for cl in clauses(seg):
+            if any(a in cl for a in ANAPHOR_W):
+                return None
+            if any(cl.strip().startswith(p) for p in ("他", "她", "他们", "她们")):
+                return None
+            nm = subject_strict(cl, names)
+            if nm and nm not in cand:
+                cand.append(nm)
+    return cand[0] if len(cand) == 1 else None
+
+
+def next_strict9(nxt, names, pure):
+    if not nxt or not pure:
+        return None
+    hits = names_in(nxt, names)
+    if not hits or hits[0][0] != 0:
+        return None
+    nm = hits[0][1]
+    if len(set(h[1] for h in hits)) != 1:
+        return None
+    if locative_after(nxt, 0, nm):
+        return None
+    if not has_attr(nxt[len(nm):len(nm) + 26]):
+        return None
+    return nm
+
+
+def last_verb_clause(cls):
+    for k in range(len(cls) - 1, -1, -1):
+        if has_attr(cls[k]):
+            return k
+    return None
+
+
+def same_clause_v7(before, names):
+    cls = [c.strip() for c in clauses(before)]
+    if not cls:
+        return None
+    idx = last_verb_clause(cls)
+    if idx is None:
+        return None
+    cl = cls[idx]
+
+    # G3：转折句只认本句显式名字
+    turn = next((t for t in TURN if cl.startswith(t)), None)
+    body = cl[len(turn):] if turn else cl
+
+    # G1：代词主语直接弃权（她说道 ≠ 上一句的他）
+    if any(body.startswith(p) for p in PRON):
+        return None
+    # G2：指代词 — 指不出来就弃权
+    if any(a in body for a in ANAPHOR):
+        return None
+    # N1：听觉/视觉引出名字
+    nm = perceive2(body, names)
+    if nm:
+        return nm
+    # N2：前置定语主语
+    nm = de_subject(body, names)
+    if nm:
+        return nm
+
+    nm = subject_strict(body, names)
+    if nm:
+        return nm
+    if names_in(body, names):
+        return None                    # 句中有名字但不是主语 → 宾语/呼语，别猜
+
+    # 主语继承：从最近一个「带名字主语」的子句往回找
+    for k in range(idx - 1, -1, -1):
+        c = cls[k]
+        # G4：中间出现代词/指代词 → 指代已换人
+        if any(c.startswith(p) or ("，" + p) in c for p in PRON):
+            return None
+        if any(a in c for a in ("有人", "某人", "对方", "众人", "一道声音")):
+            return None
+        s = subject_strict(c, names)
+        if s:
+            return s
+        hits = names_in(c, names)
+        if hits:
+            # 该子句里有人名但不是主语：如果是「的X」定语，取最后一个
+            d = de_subject(c, names)
+            if d:
+                return d
+            return None
+    return None
+
+
+def is_vocative(speech, name):
+    """本块台词里「名字+逗号/叹号」= 在称呼这个人，他不可能是说话人。"""
+    if not speech or not name:
+        return False
+    for m in re.finditer(re.escape(name), speech):
+        tail = speech[m.end():m.end() + 1]
+        if tail in ("，", "！", "？", "啊", "呀", "、"):
+            return True
+        head = speech[max(0, m.start() - 2):m.start()]
+        if head.endswith(("大人", "陛下", "殿下", "少爷", "小姐", "老师", "先生")):
+            return True
+    return False
+
+
+def decide(p, i, paras, names):
+    clean = p.get("clean") or p.get("text") or ""
+    speech = p.get("speech_text") or ""
+    pos = clean.find(speech) if speech else -1
+    before = clean[:pos] if pos >= 0 else clean
+    after = clean[pos + len(speech):] if pos >= 0 else ""
+    kind = p["kind"]
+    if kind == "system":
+        return ("系统" if "系统" in names else None), "系统"
+
+    nxt = ""
+    if i + 1 < len(paras) and paras[i + 1].get("kind") == "narration":
+        nxt = re.sub(r"\s+", " ", paras[i + 1].get("clean") or paras[i + 1].get("text")).strip()
+
+    a = unique_narr_local9(before, after, names) if kind == "mixed" else None
+    aw = None
+    if not a and kind == "mixed":
+        aw = unique_narr_wide(before, after, names)
+    s = same_clause_v7(before, names)
+    if aw and s and aw != s:
+        aw = None
+    if a and s and a != s:
+        return None, "冲突弃权"
+    if a:
+        return a, "叙述唯一主语"
+    if s:
+        return s, "同句主语"
+    if aw:
+        return aw, "叙述唯一主语(宽)"
+    q = pick_after(after, names)
+    if q:
+        return q, "同句后置"
+    if kind != "inner":
+        q = pick_next_line(nxt, names)
+        if q:
+            return q, "下一行纯引导"
+    pure = not (before.strip() or after.strip())
+    if kind != "inner":
+        q = next_strict9(nxt, names, pure)
+        if q:
+            return q, "下一行严判"
+    if len([n for n in names if n != "系统"]) == 1:
+        return [n for n in names if n != "系统"][0], "本章唯一角色"
+    return None, ""
+
