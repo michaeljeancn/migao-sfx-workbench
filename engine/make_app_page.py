@@ -4940,7 +4940,7 @@ JS = """
       var cfg=SETCACHE||setDefaults();
       if(cfg.llm&&cfg.llm.remote)cfg.llm.remote.key_saved=!!cfg.llm.remote.key_enc;
       fillSettings(cfg);
-      setStat('改完点「保存」生效；不填也能出稿','var(--ink-60)');
+      setStat('改完点「保存」即生效并关闭；不填也能出稿','var(--ink-60)');
       refreshMdlStatus();
     }).catch(function(e){
       fillSettings(setDefaults());
@@ -5005,6 +5005,10 @@ JS = """
         return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),
                                            text:JSON.stringify(delta)});
       }).then(function(){return runSettingsStep(dir);});
+    }).then(function(s){
+      if(!s)return;                                  // runSettingsStep 内部已报错提示，留页面让用户改
+      var m=setId('setModal');if(m)m.hidden=true;    // 保存即关闭，符合桌面软件习惯
+      stat('设置已保存','var(--ok)');                // 全局状态栏提示，别让用户以为没生效
     }).catch(function(e){setStat('保存失败：'+((e&&e.message)||e),'var(--warn)');});
   }
   // ===== 本地模型下载（设置页卡片）=====
