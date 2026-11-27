@@ -301,9 +301,13 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .foot-link{background:none;border:0;padding:0;color:var(--fin);font:inherit;font-size:13px;
   text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .foot-link:hover{color:var(--ink)}
+#reviewTop{position:static;margin:0;padding:10px 16px;flex:0 0 auto;
+  background:var(--paper);border-bottom:1px solid var(--oat)}
 #pane-review .pane-foot{position:static;margin:0;padding:10px 16px;flex:0 0 auto;
   background:var(--paper)}
 .cast-tools label{font-size:14px;color:var(--ink)}
+.cast-tools .ct-hint{margin-left:auto;font-size:12.5px;color:var(--ink-50)}
+.cast-tools .btn{flex:0 0 auto}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
 .cast-tx{cursor:text;border-radius:3px}
 .cast-tx:hover{background:var(--fin-soft)}
@@ -858,7 +862,7 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="b7505f94d229 · 2026-11-28 00:46">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="0a9bbf50ff5a · 2026-11-28 01:10">
 </head><body>
 <div id="splash" role="status" aria-live="polite">
   <div class="sp-mark"><img class="lg-l" src="data:image/png;base64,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" alt=""><img class="lg-d" src="data:image/png;base64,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" alt=""></div>
@@ -875,8 +879,6 @@ body.help-off .help-hint{display:none!important}
   <div class="docname" id="docname">&nbsp;</div>
   <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
   <div class="tb-actions" id="tbActions">
-    <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
-    <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
     <button class="tb-gear" id="tbGear" title="设置：模型 / 云端接口 / API Key（Ctrl+,）" aria-label="设置"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </div>
 </header>
@@ -906,6 +908,11 @@ body.help-off .help-hint{display:none!important}
 </aside>
 <main class="content">
 <section id="pane-review" class="pane">
+  <div class="cast-tools" id="reviewTop" hidden>
+    <span class="ct-hint">这几章的音效与音乐改完就点右边确认；全书成品在下一步生成。</span>
+    <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
+    <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
+  </div>
   <div class="statsbar" id="statsbar"></div>
   <div class="review-empty" id="reviewEmpty" hidden>
     <b>还没有打开项目</b>
@@ -946,6 +953,10 @@ body.help-off .help-hint{display:none!important}
 </section>
 <section id="pane-cast" class="pane">
   <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。每一句对白归谁，到「样章对白检查」里看。</div>
+  <div class="cast-tools">
+    <span class="ct-hint">改完先存，再去看每一句归谁</span>
+    <button class="btn btn-primary" id="castSave">保存</button>
+  </div>
   <div class="cast-roles" id="castRoles"></div>
   <details class="cast-block" id="castAliasBox">
     <summary id="castAliasSum">角色表 · 称呼对应</summary>
@@ -963,7 +974,8 @@ body.help-off .help-hint{display:none!important}
   <div class="cast-stats" id="castStats"></div>
   <div class="cast-tools">
     <label>章节 <select id="castChapter"></select></label>
-    <button class="btn btn-primary" id="castSave">保存</button>
+    <span class="ct-hint">改完先存，再去看样章音效</span>
+    <button class="btn btn-primary" id="castLineSave">保存</button>
   </div>
   <div class="cast-hint" id="castTopHint">模型给的建议排在最上面；判得不对就直接改，改完点保存。</div>
   <div class="cast-turns" id="castTurns"></div>
@@ -972,7 +984,7 @@ body.help-off .help-hint{display:none!important}
     <div class="cast-anns" id="castAnns"></div>
   </details>
   <div class="pane-foot" id="castLineFoot">
-    <div class="foot-note" id="castFootNote">改完点右边保存；保存后进入下一步看音效与音乐。</div>
+    <div class="foot-note" id="castLineFootNote">改完点右边保存；保存后进下一步看音效与音乐。</div>
     <div class="foot-acts">
       <button class="foot-link" id="castGen" hidden>全书还没判 · 现在判完</button>
       <button class="btn btn-primary" id="castNext2">保存，下一步：样章音效检查</button>
@@ -2050,7 +2062,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         if(wasSilent){
           // 建工程后静默跑的那一次：别抢用户正在看的基调页，也别替他跳到样章。
           // 顺序是「基调 → 角色与对白 → 样章」（用户 11-28），跑完只把入口放到状态栏。
-          setJobRestore('done','角色标注好了 · 去确认');
+          setJobRestore('done','角色确认好了 · 去确认');
           var rb=jobEl('jobRestore');
           if(rb)rb.onclick=function(){showPane('cast');setJobRestore(null);};
           stat(doneMsg+' → 到「样章对白检查」逐句确认','var(--ok)');
@@ -2136,13 +2148,14 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
 
   // 旧名字保留：其它地方还在调 openNextStep('sample'|'deliver')
   function openNextStep(k){
-    if(k==='sample')return startSampleChain();
+    if(k==='sample'){
+      // 样章是按「每句归谁」铺音乐音效的，角色没定就生成等于让模型替用户拍板。
+      // 这里只把人送到该去的页；生成动作留在对白页底部的「保存，下一步」。
+      goPane(CAST?'castline':'cast');
+      stat('先确认角色与对白，再生成样章——对白页底部「保存，下一步」就会出样章','var(--ink-60)');
+      return Promise.resolve(false);
+    }
     if(k==='deliver')return runJob('deliver');
-  }
-  // 角色标注已在建工程时后台并行跑，这里只出样章评审（用户 2026-11-27 改）。
-  // 样章跑完直接进评审页；角色可在「角色标注」页随时复核。
-  function startSampleChain(){
-    return runJob('review');
   }
 
   function renderFlow(){
@@ -2615,7 +2628,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var head=document.getElementById('castLineHead');
     if(head)head.textContent=(s.discovered
       ? '样章对白检查：角色是从正文里发现的候选，可能漏人或认错——每一句都看一遍，行末的角色框里选或手输新名字；'
-        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（即删掉这行的角色标注），改完点保存。'
+        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（这行就不算人说话了），改完点保存。'
       : '样章对白检查：规则确定的已自动写好，剩下的看一段来回对白就知道谁在说，不对的直接改；'
         + '每行角色都能就地改，龙套与纯音效也有对应选项。');
     var box=document.getElementById('castStats');
@@ -2672,7 +2685,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         syncLineRole(ln,who);
         var tx=card?card.querySelector('.cast-tx[data-line="'+ln+'"]'):null;
         if(tx)tx.style.color=castColor(who);
-        stat('已改 L'+ln+(who==='音效'?'（已清角色标注）':'')+'；点保存写盘','var(--ok)');
+        stat('已改 L'+ln+(who==='音效'?'（已清说话人）':'')+'；点保存写盘','var(--ok)');
       };
     });
   }
@@ -2814,12 +2827,16 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   }
   // 页脚说明：只在「全书还没判」时露出判全书的入口，平时它是一行小字。
   function paintCastFoot(){
-    var el=document.getElementById('castFootNote'),g=document.getElementById('castGen');
+    // 两页各有一条页脚说明：角色页讲「谁是谁」，对白页讲「每句归谁」。
+    // 以前两条都用 id=castFootNote，getElementById 只命中第一个，对白页那条永远不变。
+    var el=document.getElementById('castFootNote'),el2=document.getElementById('castLineFootNote');
+    var g=document.getElementById('castGen');
     if(!el)return;
     var partial=!!(PROJ&&PROJ.cast_all===false);
+    var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
+    if(el)el.textContent='确认完点右边保存；保存后进下一步，逐句看对白归谁。';
     if(partial){
-      var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
-      el.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
+      if(el2)el2.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
         +'全书判完才能出成品。';
       if(g){
         g.hidden=false;
@@ -2827,7 +2844,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         g.onclick=castRunAll;
       }
     }else{
-      el.textContent='改完点右边保存；保存后进入下一步看音效与音乐。';
+      if(el2)el2.textContent='改完点右边保存；保存后进下一步看音效与音乐。';
       if(g)g.hidden=true;
     }
   }
@@ -2845,6 +2862,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
   if(castSaveBtn)castSaveBtn.onclick=saveCast;
+  var castLineSaveBtn=document.getElementById('castLineSave');
+  if(castLineSaveBtn)castLineSaveBtn.onclick=saveCast;
   // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
   var castNextBtn=document.getElementById('castNext');
   if(castNextBtn)castNextBtn.onclick=function(){
@@ -2904,7 +2923,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'《'+esc(bk)+'》这个项目里还没有本项目的评审数据'+why+'。'
       +(toned?'风格与基调已经存好了，下一步是按它出样章。':'还没定风格与基调——先选，再出样章。')
       +'<div class="re-actions">'
-      +(toned?'<button class="btn btn-primary" id="reGen">下一步：生成样章评审</button>'
+      +(toned?'<button class="btn btn-primary" id="reGen">下一步：确认角色与对白</button>'
              :'<button class="btn btn-primary" id="reTone">先定风格与基调</button>')
       +'<button class="btn btn-outline" id="reReload">已生成，重新载入</button>'
       +'<button class="btn btn-outline" id="reManual">怎么生成样章</button></div>'
@@ -2926,6 +2945,11 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var b3=document.getElementById('reManual');
     if(b3)b3.onclick=function(){showPane('manual');};
   }
+  // 三页的顶部主按钮统一：各自页内一条（.cast-tools），位置相同。
+  function paintTbActions(){
+    var rt=document.getElementById('reviewTop');
+    if(rt)rt.hidden=!(PROJ&&REVIEW.ready&&currentPane()==='review');
+  }
   function paintProject(){
     var chip=document.getElementById('projChip'),pp=document.getElementById('projPath');
     var dn=document.getElementById('docname'),tb=document.getElementById('tbActions');
@@ -2945,7 +2969,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       var ap2=document.getElementById('aboutProject');if(ap2)ap2.textContent='未选原稿';
     }
     // 处置按钮属于「本项目的评审」：没有本项目评审数据时不该出现
-    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&activePane()==='review');
+    paintTbActions();
     paintReviewGate();
     applyHelp();
     renderFlow();
@@ -3473,7 +3497,10 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     paintStyleAuto();
     loadTone();
   }
-  function openTone(){goPane('tone');}
+  var TONE_FROM=null;
+  function navNow(){var n=document.querySelector('.nav.active');return n?(n.dataset.pane||''):'';}
+  // 打开基调窗口前记下来路：关掉只是取消编辑，不该把人送去别的步骤。
+  function openTone(){TONE_FROM=navNow();goPane('tone');}
   function saveTone(payload){
     setToneStat('正在保存…');
     payload.sample_chapters=parseInt(val('tnSample')||'1',10)||1;
@@ -3548,7 +3575,9 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   var tnSkip=document.getElementById('tnSkip');
   if(tnSkip)tnSkip.addEventListener('click',skipTone);
   var tnClose=document.getElementById('tnClose');
-  if(tnClose)tnClose.addEventListener('click',function(){goPane('review');});
+  if(tnClose)tnClose.addEventListener('click',function(){
+    var back=TONE_FROM||(PROJ?'cast':'welcome');TONE_FROM=null;showPane(back);
+  });
   paintReviewMeta();
 
   var navs=[].slice.call(document.querySelectorAll('.nav[data-pane]'));
@@ -4101,9 +4130,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var ct=document.querySelector('main.content');
     if(ct)ct.classList.toggle('pr-review', p==='review');
     navs.forEach(function(n){n.classList.toggle('active', n.dataset.pane===p);});
-    // 处置按钮属于评审界面：只有「有项目 + 正在看评审」时才出现
-    var tb=document.getElementById('tbActions');
-    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&p==='review');
+    paintTbActions();
     var sb=document.getElementById('statsbar');
     if(sb)sb.classList.remove('hide');
     paintReviewGate();
@@ -4275,7 +4302,20 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       return saveLegacy(payload,n,'项目目录写入失败，已回落旧通道');
     });
   }
-  window.submitFeedback=function(){saveProject();};
+  // 出成品要用全书的对白归属；只判了样章就出稿，成品会缺两百多章的角色。
+  // 引擎会拒，但那要等全书分析跑完才报，不如在点下去的时候就说清楚。
+  function guardDeliver(){
+    if(PROJ&&PROJ.cast_all===false){
+      goPane('castline');
+      stat('全书角色还没判完：点页面底部的「全书还没判 · 现在判完」，判完再出成品','var(--warn)');
+      return false;
+    }
+    return true;
+  }
+  window.submitFeedback=function(){
+    if(!guardDeliver())return;
+    saveProject();
+  };
 
   var zoomLevel=1;
   function applyZoom(silent){
@@ -4635,15 +4675,15 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     if(!PROJ){box.innerHTML='<div class="pane-head" style="color:#9c9fa5">还没有项目：先「文件 → 新建项目…」选原稿。</div>';return;}
     var ps=primarySource();
     box.innerHTML='<div class="step">生成由软件自己完成，你不用输命令：<br>'
-      +'· <b>生成样章评审</b>：按当前风格与基调出样章（第一章或头三章），跑完自动载入评审页；<br>'
+      +'· <b>样章评审</b>：在「样章对白检查」页底部点「保存，下一步」，按当前基调出前几章的样章；<br>'
       +'· <b>生成全书成品</b>：按你确认过的处置重算全书，Word 放在原稿同一级文件夹。</div>'
       +'<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">'
-      +'<button class="btn btn-primary" id="genReview">生成样章评审</button>'
+      +'<button class="btn btn-primary" id="genReview">下一步：确认角色与对白</button>'
       +'<button class="btn btn-outline" id="genDeliver">生成全书成品</button></div>'
       +(ps?'<div class="flow-p" style="margin-top:10px">主文稿示例：'+esc(demoDocPath())+'</div>':'');
     var a=document.getElementById('genReview'),b=document.getElementById('genDeliver');
-    if(a)a.onclick=function(){runJob('review');};
-    if(b)b.onclick=function(){runJob('deliver');};
+    if(a)a.onclick=function(){openNextStep('sample');};
+    if(b)b.onclick=function(){if(guardDeliver())runJob('deliver');};
   }
   function renderManual(){
     var box=document.getElementById('manualBox');if(!box)return;
@@ -4719,17 +4759,17 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function generateOne(){
     if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
     var ps=primarySource();if(!ps){stat('还没选主文稿','var(--warn)');return;}
-    runJob('deliver');
+    if(guardDeliver())runJob('deliver');
   }
   function generateNew(){
     addSource().then(function(){
       if(!PROJ||!PROJ.sources.length)return;
-      runJob('deliver');
+      if(guardDeliver())runJob('deliver');
     }).catch(function(){});
   }
   function generateAll(){
     if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
-    runJob('deliver');
+    if(guardDeliver())runJob('deliver');
   }
 
   // ===== 弹窗 / 引导页按钮绑定 =====
