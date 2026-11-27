@@ -30,6 +30,8 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 #   group(1)=角色名 / group(2)=性别或 CV / group(3)=OS
 ROLE_RE = re.compile(r"【([^】]+?)-(男|女|[^】\-]+?)(?:-(OS))?】")
 SYSTEM_RE = re.compile(r"【[^】]*】")
+# 系统声部是「补丁」：纯文本里的系统对白常常**没有双引号**，只能靠【】认出来
+# （用户口径 11-26）。不认这一段，它会掉进叙述或对白，被judge判给某个人。
 SYSTEM_ONLY_RE = re.compile(r"(?:【[^】]*】)+")
 CHAPTER_RE = re.compile(r"^第[一二三四五六七八九十百千零〇\d]+\s*章")
 
@@ -90,6 +92,107 @@ def _scan_speech(s, inside=False):
     if buf_s:
         speech.append("".join(buf_s))
     return "".join(narr), "".join(speech), inside
+
+
+# 单引号整行包裹 = 想的话（内心独白）。要求内部没有第二种引号、且不是
+# 「‘回档’这样强大的能力」那种短专名——那条首尾不成对，天然被挡。
+_SQ_OS = re.compile(r"^‘[^‘’“”]{4,}’$")
+
+# 无引号的内心独白：第三人称小说里突然插一句「我……」。
+# 用户判据（11-26）：一直用第三人称描述，突然插入一句「我」怎么怎么样，
+# 大概率是 OS，不需要引号就能判。四条同时满足才收，宁少不错。
+_P_FIRST = re.compile(r"(?<![自各])我(?!们)")
+_P_SECOND = re.compile(r"[你您]")
+_P_SAY = re.compile(r"(说道|问道|笑道|答道|喊道|叫道|沉声|低声|轻声|开口|回答|"
+                    r"嘀咕|暗道|心道|想道|喃喃|怒吼|咆哮)")
+_OS_HEAD = 8          # 第一人称必须出现在句首 8 字内
+
+
+def looks_like_os(t):
+    """这一行像不像没有引号的内心独白。
+
+    · 全行没有任何引号——有任意一种就说明是排版过的对白或单引号 OS；
+    · 「我」在句首 8 字内——叙述里的「他说我」不在句首，不收；
+    · 没有第二人称——有「你/您」是在跟人说话，那是漏开引号的对白；
+    · 没有引述动词——「说道/心道」出现说明在写「谁在说」，不是谁在想。
+    """
+    if not t or len(t) < 4 or any(q in t for q in "“”‘’"):
+        return False
+    m = _P_FIRST.search(t)
+    if not m or m.start() > _OS_HEAD:
+        return False
+    # 「我」得是主语，不能是宾语：「他看着我」「德亚告诉我」不是内心独白。
+    # 句首到「我」之间出现第三人称，或紧贴着看/对/让这类词，都不收。
+    head = t[:m.start()]
+    if re.search(r"(他|她|它|他们|她们|它们)", head):
+        return False
+    tail = head.rstrip(" 　，,、")
+    if tail and tail[-1] in "对向朝给让被把跟与和看望听叫请找问拉扶推拦等带替为":
+        return False
+    if _P_SECOND.search(t) or _P_SAY.search(t):
+        return False
+    return True
+
+
+def os_rule_enabled(texts):
+    """这本书适不适合用「突然出现我 = OS」这条规则。
+
+    第一人称小说通篇都是「我」，那条规则会把正常叙述全判成内心独白。
+    所以先看全书占比：超过 15% 的行是「行首我 + 无引号」，就认定是第一人称
+    写法，规则关掉。短文本用绝对条数（20 条）兜底，避免几行样本就下结论。
+    """
+    texts = list(texts or [])
+    n = 0
+    for t in texts:
+        s = (t or "").strip()
+        if len(s) < 6 or any(q in s for q in "“”‘’"):
+            continue
+        m = _P_FIRST.search(s)
+        if m and m.start() <= _OS_HEAD and not _P_SECOND.search(s):
+            n += 1
+    if len(texts) < 150:
+        return n < 20
+    return n / float(len(texts)) < 0.15
+
+
+def classify_line(stripped, is_os=False, in_speech=False, os_enabled=True):
+    """把一行切成 (kind, action_text, speech_text, 结束时的 in_speech)。
+
+    txt 与 docx 两条解析路径共用这一处口径，避免同一本书换格式出两种结果。
+    三种「看着像叙述、其实不是」的写法在这里认掉，否则会被事件检测当成动作：
+      · 系统面板【…】整行；
+      · 内心独白：单引号 ‘…’ 整行包裹（本书 214 行），或原稿自带 -OS 前缀；
+      · 漏开引号的对白：行内有 ” 但没有 “，且上一行不在对白里（本书 6 行）。
+    用户口径（11-26）：这三种都是人声，不是音效，也不能拿去推「谁做了什么」。
+    """
+    if not stripped:
+        return "blank", "", "", in_speech
+    if SYSTEM_ONLY_RE.fullmatch(stripped):
+        return "system", "", stripped, in_speech
+    if _SQ_OS.match(stripped):
+        return "inner", "", stripped, False
+    if is_os and "“" not in stripped and "”" not in stripped:
+        return "inner", "", stripped, False
+    if "”" in stripped and "“" not in stripped and not in_speech:
+        # 前引号丢在上一段（或跨章重置）了：整行仍是角色说的话，本行收尾。
+        return "dialogue", "", stripped, False
+    if os_enabled and not in_speech and looks_like_os(stripped):
+        # 没有引号的「我……」，在第三人称叙述里就是内心独白（本书 81 行）。
+        # in_speech 必须为假：多段对白的中间段也没有引号，那是对白不是 OS。
+        return "inner", "", stripped, False
+    was_cont = in_speech
+    narr, speech, ins = _scan_speech(stripped, in_speech)
+    action_text = narr.strip(" 　“”")
+    speech_text = speech.strip()
+    if was_cont and not action_text:
+        kind = "speech_cont"       # 跨行对白延续/收尾，旧版误判为 narration
+    elif not action_text:
+        kind = "dialogue"          # 对白起始行（含开引号未闭合）
+    elif speech_text:
+        kind = "mixed"
+    else:
+        kind = "narration"
+    return kind, action_text, speech_text, ins
 
 
 def _text(node):
@@ -236,23 +339,19 @@ def derive_levels(chapters):
     if not stats:
         return {}
     n = len(stats)
-    # 按「出现章数」降序（章数相同按累计台词数）排名，书内相对分档
-    ranked = sorted(stats.items(), key=lambda kv: (len(kv[1]["ch"]), kv[1]["lines"]), reverse=True)
+    # 四档口径只有一处：role_discover.levels_for / level_by_rank。这里不另写
+    # 阈值，否则同一个人在「有前缀改稿」和「纯文本原稿」两条路上会判出不同层级。
+    # 排序也在那边做（台词占比 + 2×章数占比），这里只把数据喂进去。
+    import role_discover as RD
     levels = {}
-    for i, (name, s) in enumerate(ranked):
+    rest = []
+    for name, s in stats.items():
         lvl = _derive_level_from_desc(s["desc"])
         if lvl:
-            levels[name] = lvl
-            continue
-        ch_count = len(s["ch"])
-        if ch_count == 1:
-            levels[name] = "龙套"
-        elif i < max(1, round(n * 0.05)):
-            levels[name] = "主角"
-        elif i < max(2, round(n * 0.20)):
-            levels[name] = "主要配角"
+            levels[name] = lvl      # 描述里写明「主角/龙套/系统」的，人工口径优先
         else:
-            levels[name] = "次要配角"
+            rest.append((name, s["lines"], len(s["ch"])))
+    levels.update(RD.levels_for(rest, len(chapters)))
     return levels
 
 
@@ -306,6 +405,7 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
         with open(path, encoding="utf-8", errors="replace") as f:
             raw = f.read().splitlines()
 
+    os_ok = os_rule_enabled(raw)       # 第一人称小说要关掉「突然出现我=OS」
     chapters, cur, in_speech, line_no = [], None, False, 0
     for text in raw:
         line_no += 1
@@ -325,25 +425,9 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
         is_os = any(m.group(3) for m in ROLE_RE.finditer(text))
         clean = ROLE_RE.sub("", text)
         stripped = clean.strip()
-        if not stripped:
-            kind, action_text, speech_text = "blank", "", ""
-        elif SYSTEM_ONLY_RE.fullmatch(stripped):
-            kind, action_text, speech_text = "system", "", stripped
-        elif is_os and "“" not in stripped and "”" not in stripped:
-            kind, action_text, speech_text = "inner", "", stripped
-        else:
-            was_cont = in_speech
-            narr, speech, in_speech = _scan_speech(stripped, in_speech)
-            action_text = narr.strip(" 　“”")
-            speech_text = speech.strip()
-            if was_cont and not action_text:
-                kind = "speech_cont"
-            elif not action_text:
-                kind = "dialogue"
-            elif speech_text:
-                kind = "mixed"
-            else:
-                kind = "narration"
+        # 对白/独白/面板的切分口径只有一处：classify_line（两条解析路径共用）
+        kind, action_text, speech_text, in_speech = classify_line(
+            stripped, is_os, in_speech, os_ok)
         cur["paragraphs"].append({
             "line": line_no, "text": text, "clean": clean,
             "speakers": speakers, "os": is_os, "kind": kind,
@@ -452,6 +536,7 @@ def load_script(docx_path, role_md_path=None):
 
     chapters, cur, line_no = [], None, 0
     in_speech = False          # 跨行对白状态，按章重置
+    os_ok = os_rule_enabled([_text(n) for n in body.iter(W + "p")])
     pre_tables = []            # 首个章标题之前遇到的表（画本：全书总表 + 第一章角色表）
     pending_cast = None        # 当前章已有正文后遇到的表 → 属于下一章
     global_cast = None
@@ -496,28 +581,9 @@ def load_script(docx_path, role_md_path=None):
         is_os = any(m.group(3) for m in ROLE_RE.finditer(text))
         clean = ROLE_RE.sub("", text)
         stripped = clean.strip()
-        if not stripped:
-            kind, action_text, speech_text = "blank", "", ""
-        elif SYSTEM_ONLY_RE.fullmatch(stripped):
-            # 系统面板【姓名：…】= 系统台词，不是角色动作
-            kind, action_text, speech_text = "system", "", stripped
-        elif is_os and "“" not in stripped and "”" not in stripped:
-            # OS 心声／内心独白：想的内容，不是做的动作
-            kind, action_text, speech_text = "inner", "", stripped
-        else:
-            was_cont = in_speech
-            narr, speech, in_speech = _scan_speech(stripped, in_speech)
-            # 叙述部分保持原貌：不删【技能名】/‘引用’，那些由后续语境过滤处理
-            action_text = narr.strip(" 　“”")
-            speech_text = speech.strip()
-            if was_cont and not action_text:
-                kind = "speech_cont"       # 跨行对白延续/收尾，旧版误判为 narration
-            elif not action_text:
-                kind = "dialogue"          # 对白起始行（含开引号未闭合）
-            elif speech_text:
-                kind = "mixed"
-            else:
-                kind = "narration"
+        # 对白/独白/面板的切分口径只有一处：classify_line（两条解析路径共用）
+        kind, action_text, speech_text, in_speech = classify_line(
+            stripped, is_os, in_speech, os_ok)
         cur["paragraphs"].append({
             "line": line_no, "text": text, "clean": clean,
             "speakers": speakers, "os": is_os, "kind": kind,
@@ -550,16 +616,58 @@ def load_script(docx_path, role_md_path=None):
             "total": line_no, "chapters": chapters}
 
 
+def selftest():
+    """钉住四条分类口径：系统面板 / 单引号 OS / 漏开引号对白 / 无引号 OS。
+
+    这几条直接决定「哪一行算人说的话」，出错会连累事件检测与角色归属，
+    所以每条都要有正例和反例。
+    """
+    C = classify_line
+    # ① 系统面板
+    assert C("【姓名：德亚】")[0] == "system"
+    # ② 单引号整行 = 内心独白
+    assert C("‘我为什么要来这里。’")[0] == "inner"
+    # ② 反例：短专名引用不是 OS（首尾不成对）
+    assert C("‘回档’这样强大的能力，也有许多限制。")[0] == "narration"
+    assert C("‘砰！’")[0] == "narration"
+    # ③ 漏开引号的对白：有右引号无左引号、且不在对白中
+    k, a, s, ins = C("记住，你是要成为巫妖王的男人！”")
+    assert k == "dialogue" and not a and "巫妖王" in s and ins is False, (k, a, s)
+    # ③ 反例：正在对白中时，中间段是对白延续，不是新的对白起始
+    k2, a2, s2, _ = C("还有别的办法，你想想看。", in_speech=True)
+    assert k2 == "speech_cont" and not a2, (k2, a2)
+    # ④ 无引号内心独白：行首「我」+ 无引号 + 无第二人称 + 无引述动词
+    assert C("我不能辜负老师的期望，一定要成为一位魔道巨擘！")[0] == "inner"
+    assert C("我这是被调戏了？")[0] == "inner"
+    # ④ 反例：对白中间段即使以「我」开头也不能判 OS
+    assert C("我可不想因为一时的欢愉，而让自己的寿命终结于此。",
+             in_speech=True)[0] == "speech_cont"
+    # ④ 反例：有「您」是在跟人说话，不是想
+    assert C("您知道的，我过去混迹在一些灰色边缘地带。")[0] != "inner"
+    # ④ 反例：「我」不在句首（叙述里的「他看着我」）
+    assert C("他看着我，什么也没说。")[0] == "narration"
+    # ④ 开关：第一人称小说整本关闭该规则
+    assert os_rule_enabled(["我走进房间，看着窗外的雨。"] * 300) is False
+    assert os_rule_enabled(["　　他推门进来，看了一眼。"] * 300) is True
+    print("parse_script_docx selftest: 通过（系统面板/单引号OS/漏引号对白/无引号OS）")
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="解析已分配角色的完整改稿")
-    ap.add_argument("--docx", required=True, help="待解析文稿（.docx/.doc/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--docx", default="", help="待解析文稿（.docx/.doc/.txt/.md）；必须显式指定，不写死某本书")
+    ap.add_argument("--selftest", action="store_true", help="只跑分类口径自检")
     ap.add_argument("--roles", default=None, help="角色分配表 .md；缺省时按文稿位置就近解析")
     ap.add_argument("--chapter", type=int, default=1)
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--out", default="")
     ap.add_argument("--stats", action="store_true")
     a = ap.parse_args()
+    if a.selftest:
+        selftest()
+        return
+    if not a.docx:
+        ap.error("需要 --docx（或 --selftest）")
 
     data = load_script(a.docx, a.roles)
     print(f"源文件 {data['source']} | 段落 {data['total']} | 章节 {len(data['chapters'])} "

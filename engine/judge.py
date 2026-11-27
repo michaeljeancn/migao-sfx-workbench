@@ -29,6 +29,7 @@ import sys
 import time
 
 import tone_layer
+import voice_ann as VA
 
 # 4：候选段的划分口径变了——分析阶段现在会把「环境乐」（有源可听）单独切段，
 # 同一章的分段与旧版不同，旧裁定按旧段算的删除锚点会错位，必须作废重判。
@@ -39,7 +40,7 @@ import tone_layer
 #    对白标签、名词化希望、窗边/角落/书桌站位、他人进门、假设句等误判）。
 #    指纹只含版本+原文+基调+补丁，不含候选集合——不升版会命中旧缓存，
 #    新规则在既有项目里等于没生效，必须作废重判。
-# 8：规则层第三本书《超忆神探》实测抓出念头 / 对白 / 旁人 / 泛论里的位移词；
+# 8：跨书实测抓出念头 / 对白 / 旁人 / 泛论里的位移词；
 #    prompt 补「旁人进出、视角人物没动」与「打算/泛论不算换场」判据。
 # 9：五本书（含两本画本）全书对照后收紧兜底——「有位移词但没写出场所」
 #    不再直接出转场候选（原 1375 条中绝大多数是场景内/物体动作，4B 全盖章）；
@@ -54,7 +55,9 @@ import tone_layer
 #    口径三条（具象音效必留 / 情绪≠该删 / 删的理由必须是原文没有）+ 示例改「S1 留」后
 #    删除率回到 17%，且判得比 Qwen3 准。换模型与改口径必须同时生效，单改任一边都是退步。
 #    旧缓存不删除：版本不符时自动另存「判断缓存_v<旧版>_对照.json」供对照。
-JUDGE_VERSION = "11"
+# 12：用户新增「选段标注」（对白 / OS / 演员录制）。人声表演高于规则推测，
+#     标注的人声不再当音效；指纹同时计入标注内容，改标注后本章自动重判。
+JUDGE_VERSION = "12"
 CACHE_NAME = "判断缓存.json"
 
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
@@ -510,7 +513,7 @@ def _card_of(tone):
     return {}
 
 
-def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
+def build_prompt(chapter, cands, tone, patches, rules=None, mood="", voice=""):
     text_at = _text_at(chapter)
     card = _card_of(tone)
     blocks, asks = [], []
@@ -627,6 +630,7 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood=""):
         + word_hint
         + (("【本书规则】\n" + rb + "\n\n") if rb else "")
         + "【评审取舍（示例）】\n" + _patch_block(patches) + "\n\n"
+        + (voice or "")
         + trans_rule
         + "【候选点】" + scope + "\n" + "\n\n".join(blocks) + "\n\n"
         + keep_rule
@@ -748,7 +752,7 @@ def parse_reply(text, cands):
 # ---------------------------------------------------------------------------
 # 5. 缓存
 # ---------------------------------------------------------------------------
-def fingerprint(chapter, tone, patches, grade="", mood=""):
+def fingerprint(chapter, tone, patches, grade="", mood="", voice=""):
     h = hashlib.sha256()
     h.update(JUDGE_VERSION.encode("utf-8"))
     h.update((chapter.get("title") or "").encode("utf-8"))
@@ -770,6 +774,9 @@ def fingerprint(chapter, tone, patches, grade="", mood=""):
     # 只在传了 mood 时才参与哈希：不传 mood 的老调用指纹不变，既有缓存照常命中。
     if mood:
         h.update(("mood\x01%s" % mood).encode("utf-8"))
+    # 人工选段标注变了，旧裁定（尤其是人声是不是音效）不能沿用。
+    if voice:
+        h.update(("voice\x01%s" % voice).encode("utf-8"))
     return h.hexdigest()[:16]
 
 
@@ -871,17 +878,18 @@ def _split_cands(cands, size=6):
 
 def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
                   use_cache=True, log=None, no_think=True, batch=6,
-                  verdict_base=None, save=True, tag="", rules=None, mood=""):
+                  verdict_base=None, save=True, tag="", rules=None, mood="", voice=""):
     """返回 {"verdict": {...}, "cached": bool, "raw": str}，失败时 verdict 为空。
 
     verdict_base：本批之前的裁定（两遍判断时把第一遍的转场结论带进第二遍）。
     save：写不写缓存。分两遍跑时只有最后一遍落盘，避免同一 key 被写两次。
     tag：日志里的阶段名（「转场」「音乐+音效」）。
     mood：本章基调 key（tone_schema.CHAPTER_MOODS）。进了指纹，改了基调旧裁定自动作废。
+    voice：本章人工选段标注（提示词 + 指纹），改标注后本章自动重判。
     """
     if tone is None:
         tone = load_tone_card(pdir)
-    fp = fingerprint(chapter, tone, patches, grade, mood)
+    fp = fingerprint(chapter, tone, patches, grade, mood, voice)
     key = "%s#%s" % (chapter.get("title") or "?", fp)
     # 无论是否 force 都要先读磁盘：force 只表示「本章不认旧裁定」，
     # 写成 `{"chapters": {}}` 会让每章的 save 覆盖掉前面所有章，
@@ -909,7 +917,7 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
             verdict[k].update((verdict_base.get(k) or {}))
     raws, failed = [], 0
     for part in _split_cands(cands, batch):
-        prompt = build_prompt(chapter, part, tone, patches, rules, mood)
+        prompt = build_prompt(chapter, part, tone, patches, rules, mood, voice)
         try:
             raw = backend.complete(sys_msg, prompt)
         except Exception as e:                   # 模型挂了不能拖垮出稿
@@ -938,7 +946,7 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
     return {"verdict": verdict, "cached": False, "raw": "\n".join(raws)}
 
 
-def cached_verdict(pdir, chapter, tone, patches, grade="", mood=""):
+def cached_verdict(pdir, chapter, tone, patches, grade="", mood="", voice=""):
     """出稿时只读缓存，不调模型。没有缓存（或指纹不匹配）就返回 None，
     成品按规则结果出——出稿仍是秒级，判断在单独步骤里做。"""
     if not pdir:
@@ -946,7 +954,7 @@ def cached_verdict(pdir, chapter, tone, patches, grade="", mood=""):
     if tone is None:
         tone = load_tone_card(pdir)
     key = "%s#%s" % (chapter.get("title") or "?",
-                     fingerprint(chapter, tone, patches, grade, mood))
+                     fingerprint(chapter, tone, patches, grade, mood, voice))
     cache = load_cache(pdir)
     hit = (cache.get("chapters") or {}).get(key)
     return _normalize_verdict(hit) if hit else None
@@ -1678,12 +1686,12 @@ def judge_moods(pdir, pairs, tone, backend, log=None, force=False,
     return out
 
 
-def _save_verdict(pdir, chapter, patches, grade, verdict, mood=""):
+def _save_verdict(pdir, chapter, patches, grade, verdict, mood="", voice=""):
     """把裁定写进缓存。judge_chapter 会自己写，但「没有候选」那条早退路径不写，
-    分两遍跑时第一遍的结论就会丢。mood 必须与 judge_chapter 写侧一致，
+    分两遍跑时第一遍的结论就会丢。mood / voice 必须与 judge_chapter 写侧一致，
     否则这一路落盘的 key 出稿时同样查不到。"""
     tone = load_tone_card(pdir)
-    fp = fingerprint(chapter, tone, patches, grade, mood)
+    fp = fingerprint(chapter, tone, patches, grade, mood, voice)
     key = "%s#%s" % (chapter.get("title") or "?", fp)
     cache = load_cache(pdir)
     cache["chapters"][key] = verdict
@@ -1710,6 +1718,15 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     md = os.path.join(pdir, "建议文档.md")
     pt = patches_from_dir(os.path.join(pdir, "评审", "反馈补丁"))
     data = P.load_script(src)
+    # 人工选段标注：对白 / OS / 演员录制。人工高于规则与模型推测，
+    # 主配角的人声不出音效，龙套的可以出；OS 一律归演员。
+    anns = VA.load(pdir)
+    try:
+        _roles = json.load(io.open(os.path.join(pdir, "角色判定.json"), encoding="utf-8"))
+        levels = VA.levels_from_result(_roles)
+    except Exception:
+        levels = {}
+    log("人工选段标注：%d 条" % len(anns.get("annotations") or []))
     bgms, _ = R.bgm_for_book(md, src, None)
     gkey = _grade_of(pdir) if not grade else grade
     backend = L.LocalServerBackend(base_url=server, model=model,
@@ -1755,21 +1772,31 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 progress(idx, total_ch)
             except Exception:
                 pass
+        ch_anns = VA.for_chapter(anns, ch.get("title"))
+        voice = VA.prompt_block(ch_anns, levels)
+        voice_sig = VA.signature(ch_anns)
         try:
             # 已判过且指纹一致的章直接跳过，不必再走两遍。
             if not force and cached_verdict(pdir, ch, None, pt, gkey,
-                                           mood=moods.get(no, "")):
+                                           mood=moods.get(no, ""), voice=voice_sig):
                 hit += 1
                 continue
             bg = [b for b in bgms if ch["line"] <= b["start"] <= ch["paragraphs"][-1]["line"]]
             inv, g = rule_state(ch, bg, pdir, gkey)
             sc, ev = inv["scenes"], inv["events"]
+            # 人工标过「演员录制」的人声不再当音效：候选里撤掉，裁定里也写「删」，
+            # 免得第二遍模型又把同一条判回「留」。同行别的物理音效不受影响。
+            voice_drop = VA.drops(ch_anns, ev, levels)
             # 音效与转场都不依赖音乐切分，合成第一遍；音乐留到边界定完再切。
             # 先多收一些音效再按用户处置剔除、最后截断——顺序反了的话，
             # 用户在开头几行处置过几条，这一章的音效候选就被剔空（实测第一章
             # 只剩 4 条，全是没被动过的）。
             base = collect_candidates(ch, sc, [], ev, max_sfx=18)
             base = drop_user_owned(base, pt)
+            if voice_drop:
+                base["sfx"] = [s for s in base["sfx"]
+                               if not (set(s.get("sounds") or [])
+                                       & set(voice_drop.get(s.get("line"), [])))]
             base["sfx"] = base["sfx"][:6]
 
             # ── 第一遍：转场 + 音效 ────────────────────────────────────────
@@ -1777,12 +1804,16 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
             # 「只给转场」时第一章 L110（愤怒升级，不是情绪反转）从「否」退回「是」，
             # 信息越少越像盖章。
             v1 = {"music": {}, "transitions": {}, "sfx": {}}
+            for ln, sounds in voice_drop.items():
+                v1["sfx"][int(ln)] = list(sounds)
             if base["transitions"] or base["sfx"]:
                 r1 = judge_chapter(pdir, ch, base, None, pt, backend, grade=gkey,
                                    use_cache=False, log=log, save=False,
                                    tag="转场+音效", rules=rules,
-                                   mood=moods.get(no, ""))
+                                   mood=moods.get(no, ""), voice=voice)
                 v1 = r1["verdict"] or v1
+                for ln, sounds in voice_drop.items():
+                    v1["sfx"][int(ln)] = list(sounds)
                 apply_verdict({}, sc, [], v1)      # 原地取消被否的转场标记
 
             # ── 第二遍：用确认后的边界切音乐 ────────────────────────────────
@@ -1795,13 +1826,13 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 r2 = judge_chapter(pdir, ch, c2, None, pt, backend, grade=gkey,
                                    use_cache=False, log=log, verdict_base=v1,
                                    tag="音乐", rules=rules,
-                                   mood=moods.get(no, ""))
+                                   mood=moods.get(no, ""), voice=voice)
                 v = r2["verdict"] or v1
             else:
                 # 没有音乐候选就不会走写缓存那条路，第一遍的转场/音效裁定得自己落盘，
                 # 否则「样章被用户全处置过」的章会静默丢掉裁定。
                 v = v1
-                _save_verdict(pdir, ch, pt, gkey, v, moods.get(no, ""))
+                _save_verdict(pdir, ch, pt, gkey, v, moods.get(no, ""), voice=voice_sig)
             done += 1
             drop += sum(1 for x in (v.get("music") or {}).values() if not x.get("keep"))
         except Exception as e:

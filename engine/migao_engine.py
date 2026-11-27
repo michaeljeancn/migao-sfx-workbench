@@ -419,7 +419,13 @@ def load_project(pdir):
 
 
 def source_label(proj, src):
-    return (proj.get("book_name") or _src_stem(src) or "未命名").strip()
+    """成品命名用的书名：项目名称或原稿名，只取第一段工程名。
+
+    与界面 deriveBook/cleanBook 同一口径：「xxx_完整改稿_对白标注.docx」→「xxx」。
+    不写死任何书名；换书、拆书、改项目名都从这里派生。
+    """
+    name = (proj.get("book_name") or _src_stem(src) or "未命名").strip()
+    return name.split("_", 1)[0] or name
 
 
 def resolve_tone(pdir):
@@ -753,7 +759,53 @@ def _md_mode(md):
     return ""
 
 
-def ensure_md(proj, src_path, pdir, st):
+def _md_limit(md):
+    """读建议文档头部声明的覆盖范围：0=全书，正整数=前 N 行，None=老文件（没写，按全书算）。"""
+    try:
+        with open(md, encoding="utf-8", errors="replace") as f:
+            head = f.read(1200)
+    except OSError:
+        return None
+    m = re.search(r"覆盖范围：前\s*(\d+)\s*行", head)
+    if m:
+        return int(m.group(1))
+    if "覆盖范围：全书" in head:
+        return 0
+    return None
+
+
+def _md_covers(md, limit_lines):
+    """这份建议文档够不够用：要全书就必须是全书；只要求前 N 行时，全书或覆盖更多都算够。"""
+    lim = _md_limit(md)
+    if lim is None:
+        return True          # 老版本产物一律按全书算，不因为升级就全量重跑
+    if int(limit_lines or 0) <= 0:
+        return lim == 0
+    return lim == 0 or lim >= int(limit_lines)
+
+
+def _sample_limit_lines(src_path, nch):
+    """前 N 章的末行行号（1 起，与 `--limit-lines` 同一口径）。
+
+    解析失败就返回 0＝不限制：宁可慢一点，也不能把样章切在章中间。
+    """
+    try:
+        import parse_script_docx as PD
+        data = PD.load_script(src_path)
+        chs = data.get("chapters") or []
+        if not chs:
+            return 0
+        i = max(0, min(int(nch or 1), len(chs)) - 1)
+        pgs = chs[i].get("paragraphs") or []
+        if not pgs:
+            return 0
+        ln = int(pgs[-1].get("line") or 0)
+        return ln if ln > 0 else 0
+    except Exception:
+        return 0
+
+
+def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md", keep_llm=False):
     """建议文档.md：缺了就生成，源稿更新过也重生成。返回路径与是否本次生成。
 
     深度分析优先：找得到本地模型（llama-server + Qwen3.5-4B 权重）就用它通读正文判场景与情绪，
@@ -762,13 +814,17 @@ def ensure_md(proj, src_path, pdir, st):
     实测全书约 9 分钟（0.6B 时期数据；4B 约慢 3 倍），且覆盖率接近 100%；
     hybrid（每行输出多字段 JSON）要 70 分钟以上、还有大量空值，不适合当默认。
     端点可用环境变量 MIGAO_LLM_ENDPOINT 覆盖。
+
+    limit_lines>0 时只分析前 N 行，md_name 另起一个文件名：样章评审走这条，
+    3 章≈328 行只要 1–2 片，十几秒；全书 3 万行是 175 片、二十多分钟。两份 md
+    各自落盘，评审改基调重跑直接复用，出稿（deliver）仍认全书那份。
     """
-    md = os.path.join(pdir, "建议文档.md")
+    md = os.path.join(pdir, md_name)
     fresh = os.path.exists(md) and mtime(md) >= mtime(src_path)
     # 已有 md 但它是「规则预筛」产物（比如上次跑的时候模型没起来），
     # 只要现在有模型就重做一遍——否则用户重装软件后点一次，拿到的还是旧规则稿，
     # 会以为「模型根本没生效」。反过来，md 已经是模型产物就不因为服务没起而降级。
-    if fresh and _md_mode(md) != "rule":
+    if fresh and _md_mode(md) != "rule" and _md_covers(md, limit_lines):
         st.push("建议文档已是最新，直接用")
         return md, False
 
@@ -793,6 +849,8 @@ def ensure_md(proj, src_path, pdir, st):
             raise
 
     base = [sys.executable, "-u", "sfx_tool.py", ingest_src, "--out", md, "--offline"]
+    if int(limit_lines or 0) > 0:
+        base += ["--limit-lines", str(int(limit_lines))]
     rule_argv = base + ["--mode", "rule"]
     endpoint = _ensure_llm(st)
     llm, _S = _llm_cfg()
@@ -820,12 +878,18 @@ def ensure_md(proj, src_path, pdir, st):
         st.push("建议文档是规则模式产物；当前没有可用模型，先沿用（启动模型后可重做）")
         return md, False
 
+    # stage 文案照实说读了多大范围：用户看到「片 75/175」才知道慢在哪；
+    # 样章阶段就该写「只读样章前 328 行」，别让人以为又在读全书。
+    _lim = int(limit_lines or 0)
+    _stage_deep = ("深度分析：只读样章前 %d 行、判场景与情绪" % _lim) if _lim > 0 \
+        else "深度分析：模型通读全书、判场景与情绪"
+    _stage_rule = "基础识别：只读样章、分章节、标音效点" if _lim > 0 \
+        else "基础识别：通读原稿、分章节、标音效点"
     try:
         if endpoint:
-            st.flush(force=True, stage="深度分析：模型通读全文、判场景与情绪",
-                     pct=SPAN["analyze"][0])
+            st.flush(force=True, stage=_stage_deep, pct=SPAN["analyze"][0])
             try:
-                run_stage(server_argv, st, "深度分析：模型通读全文、判场景与情绪",
+                run_stage(server_argv, st, _stage_deep,
                           *SPAN["analyze"], extra_env=child_env)
             except Exception as e:
                 st.push("模型分析失败（%s），回退规则模式重跑" % e)
@@ -834,21 +898,18 @@ def ensure_md(proj, src_path, pdir, st):
                         os.remove(md)
                     except OSError:
                         pass
-                st.flush(force=True, stage="基础识别：通读原稿、分章节、标音效点",
-                         pct=SPAN["analyze"][0])
-                run_stage(rule_argv, st, "基础识别：通读原稿、分章节、标音效点",
-                          *SPAN["analyze"])
+                st.flush(force=True, stage=_stage_rule, pct=SPAN["analyze"][0])
+                run_stage(rule_argv, st, _stage_rule, *SPAN["analyze"])
         else:
-            st.flush(force=True, stage="基础识别：通读原稿、分章节、标音效点",
-                     pct=SPAN["analyze"][0])
+            st.flush(force=True, stage=_stage_rule, pct=SPAN["analyze"][0])
             st.push("本次按规则模式出稿；要按正文做深度判断，可在「设置」里指定模型或填云端接口")
-            run_stage(rule_argv, st, "基础识别：通读原稿、分章节、标音效点",
-                      *SPAN["analyze"])
+            run_stage(rule_argv, st, _stage_rule, *SPAN["analyze"])
     finally:
-        _stop_llm()
+        if not keep_llm:
+            _stop_llm()
 
     if not os.path.exists(md):
-        raise EngineError("基础识别没有产出 建议文档.md")
+        raise EngineError("基础识别没有产出 " + md_name)
     return md, True
 
 
@@ -953,12 +1014,49 @@ def _judge_sample_moods(pdir, nch, st):
 
 
 def step_analyze(ctx, st):
+    """样章阶段的基础识别：只读前 N 章，不碰全书。
+
+    全书 3 万行要切 175 片、二十多分钟，而评审只看前几章——先读全书再让用户
+    审 3 章，等于白烧一遍算力，出稿时还得再读一次。全书那份留给 deliver：
+    用户确认样章之后，才值得花那二十多分钟。
+    """
     # ctx = (proj, src, src_path, pdir)；ensure_md 要的是 (proj, src_path, pdir, st)。
     # 这里以前写成 ctx[:3]，把 src（一个 dict）当成了 src_path、把 src_path 当成了
     # 项目目录，分析步骤必然 TypeError。
     proj, _src, src_path, pdir = ctx
-    md, _ = ensure_md(proj, src_path, pdir, st)
+    nch = int((proj.get("settings") or {}).get("sample_chapters") or 1)
+    nch = max(1, min(nch, 3))
+    md, _ = ensure_md(proj, src_path, pdir, st,
+                      limit_lines=_sample_limit_lines(src_path, nch),
+                      md_name="建议文档_样章.md")
+    st.push("本次只分析样章前 %d 章；全书等你在评审页确认后，出稿时一次读完" % nch)
     st.done(md=md)
+
+
+def _carry_manual(result, old):
+    """把上一轮用户改过的块搬回新结果：重判不该把人工意见冲掉。
+
+    只搬 source=人工 且 pred 与原判断不同的那些——那才是他真正动过手的地方。
+    返回搬了几处，用来在日志里说清。
+    """
+    if not old:
+        return 0
+    n = 0
+    for title, och in (old.get("chapters") or {}).items():
+        nch = (result.get("chapters") or {}).get(title)
+        if not nch:
+            continue
+        for ln, ob in (och.get("blocks") or {}).items():
+            if ob.get("source") != "人工":
+                continue
+            nb = (nch.get("blocks") or {}).get(ln)
+            if nb is None or nb.get("pred") == ob.get("pred"):
+                continue
+            nb["pred"] = ob.get("pred")
+            nb["source"] = "人工"
+            nb["auto"] = True
+            n += 1
+    return n
 
 
 def step_cast(ctx, st):
@@ -966,21 +1064,32 @@ def step_cast(ctx, st):
     import parse_script_docx as PD
     import role_assign as RA
     import role_render as RR
+    import voice_ann as VA
 
     proj, src, src_path, pdir = ctx
     st.push("角色标注：读取原稿与角色表")
     data = PD.load_script(src_path)
     fp = RA.fingerprint(data)
     cached = RA.load(pdir)
-    if cached and cached.get("fp") == fp:
+    # 先只判样章：用户越快看到、越快改，模型的错就越少带进全书（用户 11-28）。
+    # 想判全书就把 settings.cast_scope 置成 "all"，出稿前必须走一次。
+    _set = proj.get("settings") or {}
+    _want_all = (_set.get("cast_scope") or "sample") == "all"
+    _nch = max(1, min(int(_set.get("sample_chapters") or 1), 3))
+    scope = None if _want_all else list(range(min(_nch, len(data["chapters"]))))
+    scope_titles = ([c["title"] for c in data["chapters"]] if scope is None
+                    else [data["chapters"][i]["title"] for i in scope])
+    if cached and cached.get("fp") == fp and (cached.get("scope") or []) == scope_titles:
         result = cached
         st.push("命中既有角色判定（原文未变，不重算）")
     else:
-        server = "http://127.0.0.1:8080/v1" if _llm_alive() else None
+        # 角色判定也要能用模型：应用自己把本地模型拉起来，用户不需要先开终端。
+        # 找不到模型就退回规则 + 回合推断，流程照走，只是预选少一些。
+        server = _ensure_llm(st)
         if not server:
-            st.push("本地模型服务未启动：只跑规则层，其余留给你在复核界面确认")
+            st.push("本地模型不可用：本次只跑规则与回合推断，其余留给你在复核界面改")
         done = [0]
-        total = max(1, len(data["chapters"]))
+        total = max(1, len(scope_titles))
 
         def progress(title, stats):
             done[0] += 1
@@ -990,22 +1099,99 @@ def step_cast(ctx, st):
             st.push("第 %d/%d 章 %s：规则 %d、模型建议 %d"
                     % (done[0], total, title, stats["rule"], stats["model"]))
 
-        result = RA.assign(data, server=server, progress=progress)
+        # 对应表跟项目走：同一个人的多种叫法（真名/称谓/「穿红衣的男人」）
+        # 归到一个人，写回 pdir 供页面改。
+        result = RA.assign(data, server=server, chapters=scope, progress=progress,
+                           alias_path=os.path.join(pdir, "角色别名.json"))
         result["fp"] = fp
+        result["scope"] = scope_titles
+        _n_carry = _carry_manual(result, cached)
+        if _n_carry:
+            st.push("保留了上次你改过的 %d 处，没被这次重判覆盖" % _n_carry)
         RA.save(pdir, result)
 
+    # 用户可能在页面上改过对应表：命中缓存时也按表重新应用一遍（幂等）。
+    # 对应表是「谁是谁」的唯一真源，不能因为没重算判定就忽略用户的改动；
+    # 反过来，规则也得在这里再跑一次——否则老项目命中缓存后，新加的错字归并
+    # 永远进不了表，画本里也就没有那条批注。
+    tab = None
+    try:
+        import role_alias as RAL
+        tab = RAL.Table(os.path.join(pdir, "角色别名.json"))
+        ast = RAL.resolve({"chapters": result.get("chapters") or {}}, data, tab,
+                          save=True, structural=False)
+        if ast.get("variant"):
+            st.push("原文有 %d 种名字写法与全书不一致（同字换位／同音），已并到正名，"
+                    "正文未改" % ast["variant"])
+        if tab.unresolved:
+            st.push("有 %d 个称呼还不能确定是谁（%s），已记下；"
+                    "后续出现自我介绍等证据会自动合并，也可以在页面上指定"
+                    % (len(tab.unresolved), "、".join(tab.unresolved[:3])))
+    except Exception:
+        tab = None
+
     stats = result.get("stats") or {}
-    out_dir = proj.get("output_dir") or os.path.dirname(src_path)
+    if stats.get("discovered"):
+        st.push("原稿没有角色前缀：已从正文发现角色候选，逐章列在页面下拉里，供你确认或改写")
+    if scope is not None:
+        # 只判了样章：画本按全书逐章写前缀，缺 250 章就是残稿，所以这一步不写成品。
+        # 用户改完对白、点出全书时（cast_scope=all）才出画本与角色表。
+        st.push("这次只判前 %d 章（%d 块）：先把这几章的对白改对，其余章节等你说「出全书」时再判"
+                % (len(scope_titles), stats.get("blocks", 0)))
+        _stop_llm()
+        proj["cast_all"] = False
+        write_json(os.path.join(pdir, "项目.json"), proj)
+        st.done(data=os.path.join(pdir, RA.CACHE_NAME), scope="sample",
+                chapters=len(scope_titles), blocks=stats.get("blocks", 0))
+        return
+    # 三份成品一律落在**源文本所在目录**，不受旧项目 output_dir 影响。
+    out_dir = os.path.dirname(src_path)
     base = source_label(proj, src)
     painted = os.path.join(out_dir, base + "_画本.docx")
     table = os.path.join(out_dir, base + "_角色表.csv")
-    n = RR.write_painted_docx(src_path, result, painted)
-    m = RR.write_role_csv(result, table)
+    # 原文写错的名字（同字换位／同音异写）已在对应表里并回正名：每一处都贴一条
+    # Word 批注说明「原文是什么、为什么改」，正文一个字不改，用户可自行决定改回。
+    notes, forms = [], []
+    try:
+        import role_alias as RAL
+        if tab is not None:
+            bad = RAL.bad_map(tab)
+            notes = RAL.variant_notes(data, bad)
+            forms = sorted({r.get("form") for v in bad.values() for r in v})
+    except Exception:
+        notes, forms = [], []
+    if RR.can_preserve_docx(src_path):
+        n = RR.write_painted_docx(src_path, result, painted, comments=notes)
+    else:
+        # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
+        n = RR.write_painted_flat_docx(data, result, painted, comments=notes)
+    m = RR.write_role_csv(result, table, tab)
+    # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
+    # 这一步在命中缓存时也会跑：用户改过标注、没改原文，照样能重新导出清单。
+    texts = {}
+    for ch in data["chapters"]:
+        recs = ((result.get("chapters") or {}).get(ch.get("title")) or {}).get("blocks") or {}
+        for p in ch.get("paragraphs") or []:
+            ln = str(p.get("line"))
+            if ln in recs:
+                texts[ln] = p.get("clean") or p.get("text") or ""
+    VA.save_texts(pdir, texts)
+    anns = VA.load(pdir)
+    # 录制清单是过程材料，不是给源稿目录的第四份成品；放在项目目录里随项目走。
+    recording = os.path.join(pdir, "演员录制清单.csv")
+    k = VA.write_recording_csv(result, anns, recording)
     proj.setdefault("files", {})["画本.docx"] = painted
     proj.setdefault("files", {})["角色表.csv"] = table
+    proj["files"]["演员录制清单.csv"] = recording
+    proj["cast_all"] = True
     write_json(os.path.join(pdir, "项目.json"), proj)
-    st.push("画本插入前缀 %d 处；角色表 %d 人" % (n, m))
+    st.push("画本插入前缀 %d 处；角色表 %d 人；选段标注 %d 条" % (n, m, k))
+    if notes:
+        st.push("原文有 %d 处名字写法与全书不一致（%s），已在画本对应段落贴批注，"
+                "写明原文写法与判断依据；正文未改" % (len(notes), "、".join(forms)))
+    _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
     st.done(data=os.path.join(pdir, RA.CACHE_NAME), painted=painted, table=table,
+            recording=recording, annotations=k,
             rule=stats.get("rule", 0), model=stats.get("model", 0),
             manual=stats.get("manual", 0))
 
@@ -1022,31 +1208,41 @@ def step_review(ctx, st):
     grade_key, grade_label = grade_for(pdir)
     st.push("制作精度：" + grade_label + "（决定场景搭建组数、音乐首数与音效条数）")
 
-    md, _ = ensure_md(proj, src_path, pdir, st)
-    lo = SPAN["review"][0]
-
-    # 样章基调必须先于评审页：页面上「本章基调」那一行、以及首条音乐段的定调
-    # 都读它。模型不在线时静默跳过（评审照出）。
-    _judge_sample_moods(pdir, int((proj.get("settings") or {}).get("sample_chapters") or 1), st)
-
+    nch = int((proj.get("settings") or {}).get("sample_chapters") or 1)
+    nch = max(1, min(nch, 3))
     out_dir = os.path.join(pdir, "评审")
     os.makedirs(out_dir, exist_ok=True)
     html = os.path.join(out_dir, "样章评审.html")
     data = os.path.join(out_dir, "评审数据.json")
-    nch = int((proj.get("settings") or {}).get("sample_chapters") or 1)
-    nch = max(1, min(nch, 3))
 
-    run_stage([
-        sys.executable, "-u", "review_harness.py",
-        "--script", src_path,
-        "--md", md,
-        "--chapters", str(nch),
-        "--grade", grade_label,
-        "--sfx", "auto",
-        "--tone", tone,
-        "--out", html,
-        "--data-out", data,
-    ], st, "生成样章评审：按基调铺音乐与音效", lo, SPAN["review"][1])
+    # 评审只碰前 N 章，深度分析就只跑到样章末行。原先是整本一起读：255 章 30524 行
+    # 要切 175 片、二十多分钟，用户等到 11 分钟还停在「片 75/175」；而样章 3 章
+    # 只有 328 行、1–2 片。样章版单独落一份 md，出稿（deliver）仍用全书那份。
+    #
+    # keep_llm：分析跑完先别卸模型——紧接着要判样章基调，卸了再拉等于白等一次冷启动。
+    try:
+        md, _ = ensure_md(proj, src_path, pdir, st, keep_llm=True,
+                          limit_lines=_sample_limit_lines(src_path, nch),
+                          md_name="建议文档_样章.md")
+        lo = SPAN["review"][0]
+
+        # 样章基调必须先于评审页：页面上「本章基调」那一行、以及首条音乐段的定调
+        # 都读它。模型不在线时静默跳过（评审照出）。
+        _judge_sample_moods(pdir, nch, st)
+
+        run_stage([
+            sys.executable, "-u", "review_harness.py",
+            "--script", src_path,
+            "--md", md,
+            "--chapters", str(nch),
+            "--grade", grade_label,
+            "--sfx", "auto",
+            "--tone", tone,
+            "--out", html,
+            "--data-out", data,
+        ], st, "生成样章评审：按基调铺音乐与音效", lo, SPAN["review"][1])
+    finally:
+        _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
 
     if not os.path.exists(data):
         raise EngineError("评审数据没生成出来：" + data)
@@ -1074,11 +1270,16 @@ def step_deliver(ctx, st):
 
     md, _ = ensure_md(proj, src_path, pdir, st)
 
-    settings = proj.get("settings") or {}
-    out_dir = proj.get("output_dir") or os.path.dirname(src_path)
-    name = settings.get("output_name") or (source_label(proj, src) + "_音效音乐建议.docx")
-    if not name.lower().endswith(".docx"):
-        name += ".docx"
+    # 角色判定只判了样章时，画本缺后面几百章的角色前缀——这时候出稿等于交残稿。
+    # 直接拦住并说清怎么办，比让用户拿到一份没有前缀的成品强。
+    if proj.get("cast_all") is False:
+        raise EngineError(
+            "角色判定还只做了样章：请先到「角色标注」点「完成角色标注」跑完全书，再出稿")
+
+    # 最终成品名由书名唯一派生，不接受项目里的旧 output_name 覆盖；
+    # 位置始终是源文本所在目录，保证换机器/换项目名也不会散落到别处。
+    out_dir = os.path.dirname(src_path)
+    name = source_label(proj, src) + "_画本_音效标注.docx"
     out = os.path.join(out_dir, name)
 
     # 用户点「确认修改完毕」存下的处置，必须先变成四类补丁再出稿。
@@ -1356,7 +1557,7 @@ def step_settings(_pdir, st):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="音效工作台 · 一步跑完整条链（桌面壳调用）")
+    ap = argparse.ArgumentParser(description="文稿工作台 · 一步跑完整条链（桌面壳调用）")
     ap.add_argument("--step", required=True, choices=STEPS)
     ap.add_argument("--project", required=True, help="项目目录（含 项目.json）；settings 步骤传设置目录即可")
     ap.add_argument("--status", default="", help="状态文件路径；缺省写 项目目录/评审/_运行状态_<step>.json")
@@ -1377,7 +1578,7 @@ def main():
     lock = None if a.step == "settings" else StepLock(status_path, a.step)
     if lock is not None and not lock.acquire():
         wait = time.time() - float((lock.holder or {}).get("started_at") or 0)
-        label = {"analyze": "基础识别", "review": "生成样章评审",
+        label = {"analyze": "样章分析", "review": "生成样章评审",
                  "deliver": "生成成品"}.get(a.step, a.step)
         st.fail("上一次「%s」还没跑完（%d 秒前开始），等它结束再点。"
                 "重复点会让两个进程抢同一个进度文件；窗口已关掉的话一分钟内会自动释放。"

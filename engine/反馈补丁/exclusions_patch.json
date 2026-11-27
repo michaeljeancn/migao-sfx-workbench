@@ -1,0 +1,28 @@
+[
+  {
+    "trigger": "脚步声",
+    "kind": "sfx",
+    "propagate": false,
+    "terms": [],
+    "matches": 0,
+    "chapters_hit": [],
+    "note": "脚步声过多，本书基调冷峻，无需处处点",
+    "bucket": "单点音效（规则）",
+    "line": 27,
+    "warning": ""
+  },
+  {
+    "trigger": "血肉分离声",
+    "kind": "sfx",
+    "propagate": false,
+    "terms": [],
+    "matches": 1,
+    "chapters_hit": [
+      "第一章 死灵学派"
+    ],
+    "note": "这一处血腥音效过重",
+    "bucket": "单点音效（规则）",
+    "line": 116,
+    "warning": ""
+  }
+]

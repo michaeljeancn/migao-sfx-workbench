@@ -1,0 +1,1866 @@
+# -*- coding: utf-8 -*-
+"""指称对应表：同一个角色的多种叫法，靠证据合并成一条。
+
+用户口径（11-26）：角色抽取要留一份对应表——有人名的直接对应；突然出现的
+新称呼先按新角色记下，后续过程中一旦能确定是已出现过的角色，就合并。
+
+为什么必须这么做：原稿是**按章**叙述的。主角在第三章不认识某人，只能写成
+「穿红衣的男人」，到第五章此人才自我介绍「我叫张三」。若每章独立判定，
+这就是两个角色——张三前 10 句对白凭空消失，还多出一个查无此人的描述。
+所以描述性指称必须先作为**独立角色**记下来（不能丢），再靠证据并回去。
+
+证据三档，只有①②自动合并，③只出候选给用户看：
+  ① 自称——同一章里「我叫张三」，且本章只有这一个待定指称 → 合并；
+  ② 唯一——全书只有一个待定描述性指称 → 任何一处自称都归它；
+  ③ 特征——修饰语（红衣/独眼/银发）与某人小传/其他指称重叠 → 只提示。
+反证：两个指称在同一章里**交替说话**，那肯定是两个人，永不合并。
+
+另有一类「同一个人被写成两种字形」：原书错字（卡尔米／卡米尔、梅维斯／
+梅薇丝）。这类不靠语义，靠**全文分布**裁决，见下方 `bind_variants`。
+
+对应表落在项目目录 `角色别名.json`，用户可直接改；`src="user"` 的条目
+自动合并永不覆盖（人工高于规则）。
+"""
+import bisect
+import io
+import json
+import os
+import re
+
+VERSION = "3"
+CACHE_NAME = "角色别名.json"
+
+# 人形名词：描述性指称的尾巴
+_TAIL = r"(?:男人|女人|少年|少女|年轻人|中年人|老者|老人|男子|女子|身影|人)"
+
+# 修饰语里必须有的「可辨识特征」。只有泛称（有的人/这样的人/其他人）或只有
+# 年龄（年轻人/老者）都不够——那是泛指，不是某个具体角色。
+# 判据：颜色 / 服饰动作 / 身体特征，这三类能区分「哪一个」。
+# 动词类特征要「及物」：「穿红衣」是特征，「穿过人群」「持有」「握关于」不是。
+# 漏这两个字，末世/都市文里「穿越到人山人海的人」会被当成一个角色（实测 265 种里
+# 前 10 就有 4 个是这类动词短语）。
+_FEAT = re.compile(
+    r"(?:穿(?![越过])|戴|披|裹|遮|持(?![有])|握(?![关手])|拄|抱|扛)"
+    r"|独眼|独臂|断臂|断腿|跛|疤|纹身|光头|秃|蒙面|白大褂|"
+    r"红|黑|白|银|金|青|灰|绿|蓝|紫|褐|棕|花白")
+
+# 指示词前缀：剥掉它之后还剩特征才算具体（「那个穿红衣的男人」算，「那个年轻人」不算）
+_DEMON_PRE = re.compile(r"^(?:这个|那个|这些|那些|一个|两个|三个|几个|某个|几个|一位|那位|这位)")
+
+# 泛指：即使形态像描述性指称，也不是某个具体的人
+_GENERIC = set("""
+有的人 这样的人 那样的人 那些人 其他的 其他的 无数的 所有的 每个人 任何人
+这些人 某些人 别人 他人 旁人 众人 所有人 一个人 两个人 三个人 一群人
+这里的人 那里的人 城里的人 村里的人 教团的人 家族的人 手下的人 身边的人
+自己的人 对方的人 上面的人 下面的人 外面的人 里面的人 成年的人 年老的人
+""".split())
+
+_TAIL_GENERIC = set("有些人 有的人 这种人 那种人 什么人 任何人".split())
+
+# 「…的描述性指称」：允许前面有定语，但整体不能太长
+# 修饰语最多 8 字：太宽的 {2,10} 会把前面的动词一起吞掉
+# （「看着眼前这个穿红衣的男人」会从「看着」开始匹配成一个长修饰语）
+_P_DESC = re.compile(
+    r"([\u4e00-\u9fa5]{2,8}的" + _TAIL +
+    r"|那(?:个|位|名|只)[\u4e00-\u9fa5]{0,8}" + _TAIL + r")")
+
+# 裸代称：特征 + 人形名词。三类形态，共同前提是「特征落在具象物上」：
+#   ① 服饰动作 + 人 —— 持枪人 / 蒙面人 / 披甲人
+#   ② 身体特征 + 人 —— 独眼老者 / 光头大汉
+#   ③ 颜色 + 服饰/族裔 + 人 —— 黑衣人 / 白种人 / 绿巨人
+# ③ 必须夹一个具象物（衣/袍/种/巨…），不能写成「颜色 + 任意 0-3 字」：
+# 纯形状扫全书会命中 4586 种，绝大多数是「或者/让人/没有人」；只放宽到颜色也
+# 不行——「叶展青两人」「青璇两个人」会把名字里的「青」当颜色（实测占前 20 的 7 个）。
+_NOV = r"[^\s的了着是在和与对向把被给让过有关于到去来入出么们这那他她]"
+_P_BARE = re.compile(
+    r"((?:穿|戴|披|裹|蒙|遮|持|握|拄|抱|扛)" + _NOV + r"{0,2}" + _TAIL +
+    r"|(?:独眼|独臂|断臂|断腿|跛|疤|纹身|光头|秃|蒙面)" + _NOV + r"{0,2}" + _TAIL +
+    r"|(?:红|黑|白|银|金|青|灰|绿|蓝|紫|褐|棕|花白)"
+    r"(?:衣|袍|衫|甲|巾|纱|冠|帽|靴|斗篷|披风|面纱|发|须|种|巨)" + _NOV + r"{0,2}" + _TAIL + r")")
+
+# 无特征的场景泛称（帅哥 / 胖子 / 老者 / 少女）。形状上认不出是谁，但在
+# 「本章只有他一个未定人物」时就是唯一的那个人。只在本章内用，不跨章。
+_GENERIC_ALIAS = set("""
+帅哥 美女 胖子 瘦子 高个 矮个 大个子 小个子 老头 老太太 老者 老人 少女 少年
+青年 汉子 大汉 姑娘 女人 男人 少女 小孩 孩子 少年 侍女 仆人 侍卫 士兵 商人
+""".split())
+
+# 说话位置：说话动词 或 「：」后接引号。与 role_discover 同源，长词优先。
+import role_rules as RR                                  # noqa: E402
+_V_LONG = "|".join(sorted(RR.SPEECH_VERB.split("|"), key=len, reverse=True))
+_P_SPEAK = re.compile("(?:" + _V_LONG + r")|[：:]\s*[“\"]")
+
+# 自称：可靠的是「我叫X」「称呼我为X」「我的名字是X」。
+# 「我就是X」不可靠（「我就是这样的人」「我就是为了他才来找你」），不收。
+_P_INTRO = re.compile(
+    r"(?:(?<![等请让要教派])我(?:叫|的名字(?:是|叫)|名为)|"
+    r"可以(?:叫我|称我为|称呼我为)|"
+    r"(?:你|您|阁下|大人)?(?<![等请让])叫我|"
+    r"称呼我为)\s*[「“\"']?([\u4e00-\u9fa5A-Za-z.·]{2,12})")
+
+# 自称抽出来是称谓而不是名字：「你应该称呼我为大人」
+_INTRO_TITLE = set("""
+大人 陛下 阁下 殿下 先生 女士 小姐 少爷 老师 师父 队长 将军 团长 军团长
+主教 大主教 教宗 祭司 大祭司 首长 长官 老板 老大 哥哥 姐姐 弟弟 妹妹
+""".split())
+
+# 自称抽出来的不能是这些：代词、指示、虚词开头
+_INTRO_BAD_HEAD = set("我你他她它这那哪什怎个样些声位名")
+_INTRO_BAD_TAIL = set("的了着是在和与对向把被给让使而却便就也都又还只才")
+_INTRO_STOP = set("""
+这样的人 那个苦主 您虔诚的信徒 你的人 我的朋友 你的朋友 一声 个名字 什么
+""".split())
+
+# 「叫我安东尼就好」「我叫马坦，大人」：名字后面粘的语气词要剥掉
+_INTRO_TAIL = re.compile(r"(?:就好|就行|就可以了|就行吧|吧|了|啊|呢|哦|嘛|呀|哈)+$")
+
+# 片段边界
+_BOUND = set("，。；！？：、 　“”\"'（）()《》\n\t")
+
+
+def _clean_mention(s):
+    """描述性指称只做轻度清理：去空白、去首尾虚词，不动「的」。"""
+    s = (s or "").strip(" 　，,、。；;：:")
+    if not s:
+        return ""
+    if s in _GENERIC or s in _TAIL_GENERIC:
+        return ""
+    if len(s) < 3 or len(s) > 14:
+        return ""
+    # 泛指形态：以这些开头的一律不是具体角色
+    if re.match(r"^(有|这样|那样|其他|其他|所有|每|任何|这些|某些|别|旁|众|一|两|三|几)", s):
+        return ""
+    # 剥掉指示词后必须还剩可辨识特征，否则「那个年轻人」这类没有区分度
+    core = _DEMON_PRE.sub("", s)
+    if not _FEAT.search(core):
+        return ""
+    # 数量词短语不是某个人：「光头几人」「新出三个紫色级别的人」「持一个小时运动量的人」
+    if re.search(r"[一二两三四五六七八九十几多][个位名只群种条件张把支人次岁]", core):
+        return ""
+    # 含介词的短语是「谁对谁做了什么」，不是「这个人是谁」：「叶展青对旁边的人说道」
+    if re.search(r"[对向朝跟和与把被让给冲望]", core):
+        return ""
+    # 指称里不能有人称代词或说话动词
+    if re.search(r"(他|她|它|我们|你们|他们|她们|说道|问道|笑道|答道|喊道|叫道)", s):
+        return ""
+    return s
+
+
+def mentions(text):
+    """一段文本里所有描述性指称（不要求在说话位置）。
+
+    只用于「这个人长什么样」这类特征比对；**判定谁在说话时用 speech_mentions**。
+    扫全文会把叙述里的判断句当指称（「坎贝尔公爵是一个正直的人」），不能直接当角色。
+    """
+    out = []
+    for _s, _e, raw in _desc_iter(text or ""):
+        s = _clean_mention(raw)
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def speech_mentions(text):
+    """只在**说话位置**出现的描述性指称。
+
+    原稿按章叙述：主角第三章还不认识某人，只能写「穿红衣的男人说道」。
+    这类指称必须能进候选，否则这 10 句对白无处归属、只能记成「未定」。
+    判据与 role_discover 一致：回退到标点取片段，指称要在片段领头。
+    """
+    out = []
+    for m in _P_SPEAK.finditer(text or ""):
+        j = m.start()
+        while j > 0 and m.start() - j < 16 and text[j - 1] not in _BOUND:
+            j -= 1
+        d = _desc_at(text[j:m.start()])
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+_DESC_PATTERNS = (_P_DESC, _P_BARE)
+
+# 原文自己给出的等同关系：「长发女，也就是红姐」「黑衣人，本名张三」。
+# 这是全书里唯一**不需要推断**的合并依据——比时序、比特征都硬。
+# 必须要求「新称呼后面紧跟标点」，否则「也就是说」「也就是这家店的店长」
+# 这类解释句会被当成命名（实测一本 1000 万字的书里「也就是」出现 710 次，
+# 绝大多数是解释，不是命名）。
+_P_APPOS = re.compile(
+    r"([\u4e00-\u9fa5]{2,6})[，,]\s*"
+    r"(?:也就是|本名|真名|原名|又名|外号|名叫|叫做)\s*[，,]?\s*"
+    r"([\u4e00-\u9fa5]{2,3})(?=[，,。；！？、”’」』\s]|$)")
+_APPOS_STOP = set("""这样 那样 这么 那么 什么 怎么 如此 一样 这些 那些 这样 这种
+这时候 此时 现在 刚才 他的 她的 我们 你们 他们 大家 自己""".split())
+
+
+def apposition(text):
+    """原文里的等同声明：[(旧称呼, 新称呼, 原句片段)]。
+
+    「长发女，也就是红姐，环视了下四周」→ ("长发女", "红姐", 原句)。
+    只认叙述里的声明，不认对白内容（对白里的「也就是说」是角色在解释事情）。
+    """
+    out = []
+    for m in _P_APPOS.finditer(text or ""):
+        a, b = m.group(1), m.group(2)
+        if a in _APPOS_STOP or b in _APPOS_STOP or a == b:
+            continue
+        if len(a) < 2 or len(b) < 2:
+            continue
+        seg = (text or "")[max(0, m.start() - 12):m.end() + 12]
+        out.append((a, b, seg))
+    return out
+
+
+def _desc_iter(frag):
+    """一句话里所有描述性指称的位置（含「X 的 + 人」与「特征 + 人」两种形态）。"""
+    out = []
+    for rx in _DESC_PATTERNS:
+        for m in rx.finditer(frag or ""):
+            out.append((m.start(), m.end(), m.group(1)))
+    out.sort()
+    return out
+
+
+def _desc_at(frag, strict=True):
+    """片段**末尾**是不是一个描述性指称（「穿红衣的男人低声」→「穿红衣的男人」）。
+
+    只认末尾，是因为我们要的是「谁在说话」：名字在片段中间说明说话的是别人。
+    strict 还要求指称在片段**领头**——「看着眼前这个穿红衣的男人说道」里
+    说话的不是那个男人，前面还有成分。
+    """
+    frag = (frag or "").strip(" 　")
+    if not frag:
+        return ""
+    best = ""
+    for _s, e, raw in _desc_iter(frag):
+        # 叙述里常以冒号收尾（「穿红衣的男人说道：」），先剥掉
+        tail = frag[e:].rstrip("：: 　")
+        # 后面只允许状语（低声/冷冷/忽然…）与说话动词，最多 6 字
+        if len(tail) > 6 or re.search(r"[，。；！？：、]", tail):
+            continue
+        s = _clean_mention(raw)
+        if not s:
+            continue
+        if strict and _s > 0 and not frag[:_s].rstrip().endswith("的"):
+            continue
+        best = s
+    return best
+
+
+def self_intro(text):
+    """一段文本里的自称：返回 [(名字, 原句片段)]。
+
+    Qwen/人工都可能把「我就是这样的人」当自我介绍，所以只认
+    「我叫 / 称呼我为 / 我的名字是」，不认「我就是」。
+    """
+    out = []
+    for m in _P_INTRO.finditer(text or ""):
+        name = _INTRO_TAIL.sub("", m.group(1) or "")
+        if not name or name in _INTRO_STOP or name in _INTRO_TITLE:
+            continue
+        if name[0] in _INTRO_BAD_HEAD or name[-1] in _INTRO_BAD_TAIL:
+            continue
+        if re.search(r"(说|道|问|笑|样|些|么|个|声)", name):
+            continue
+        if len(name) < 2:
+            continue
+        seg = (text or "")[max(0, m.start() - 10):m.end() + 6].strip()
+        out.append((name, seg))
+    return out
+
+
+def _plausible(s):
+    """像不像一个称呼（用于过滤自称抽出来的碎片）。"""
+    if not s or len(s) < 2 or len(s) > 14:
+        return False
+    if s in ("系统", "未定"):
+        return False
+    if s[0] in _INTRO_BAD_HEAD or s[-1] in _INTRO_BAD_TAIL:
+        return False
+    return True
+
+
+class Table(object):
+    """对应表：alias → 正式名。用户写的条目不覆盖。"""
+
+    def __init__(self, path=None):
+        self.path = path
+        self.aliases = {}
+        self.unresolved = []
+        self.rejected = []
+        self.candidates = {}     # {代称: [{to, why, score}]}：只提示，不自动合
+        self.pending = {}        # 待定角色表：前文出现、真名还没露的角色
+        self.load()
+
+    def load(self):
+        if not self.path or not os.path.exists(self.path):
+            return
+        try:
+            d = json.load(io.open(self.path, encoding="utf-8"))
+        except Exception:
+            return
+        for k, v in (d.get("aliases") or {}).items():
+            if isinstance(v, str):
+                self.aliases[k] = {"to": v, "src": "auto", "why": ""}
+            elif isinstance(v, dict) and v.get("to"):
+                self.aliases[k] = v
+        self.unresolved = list(d.get("unresolved") or [])
+        self.rejected = list(d.get("rejected") or [])
+        self.candidates = dict(d.get("candidates") or {})
+        self.pending = dict(d.get("pending") or {})
+
+    def save(self):
+        if not self.path:
+            return False
+        d = {"version": VERSION,
+             "aliases": self.aliases,
+             "unresolved": self.unresolved,
+             "rejected": self.rejected,
+             "candidates": self.candidates,
+             "pending": self.pending}
+        tmp = self.path + ".tmp"
+        try:
+            with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.path)
+            return True
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            return False
+
+    def canon(self, name):
+        """查最终名；表里没有就返回原名。"""
+        seen = set()
+        cur = name
+        while cur in self.aliases and cur not in seen:
+            seen.add(cur)
+            cur = self.aliases[cur].get("to") or cur
+        return cur
+
+    def reject(self, alias):
+        """用户说「这两个不是一个人」：记下来，自动规则以后不许再合。
+
+        只删条目是不够的——下一次判定规则又会把它合回去，用户等于白改。
+        """
+        if not alias:
+            return False
+        if alias not in self.rejected:
+            self.rejected.append(alias)
+        self.aliases.pop(alias, None)
+        if alias in self.unresolved:
+            self.unresolved.remove(alias)
+        return True
+
+    def bind(self, alias, target, why="", chapter="", src="auto", bad=None):
+        """把 alias 绑到 target。用户条目不许被自动合并改掉。
+
+        bad 非空表示「alias 是原文写错的那一种写法」，记下来供角色表与页面标记。
+        """
+        if not alias or not target or alias == target:
+            return False
+        if alias in self.rejected:
+            if src != "user":
+                return False                 # 用户断开过，规则不许再合
+            self.rejected.remove(alias)
+        old = self.aliases.get(alias)
+        if old and old.get("src") == "user" and src != "user":
+            return False
+        # 防止 A→B 与 B→A 成环
+        if self.canon(target) == alias:
+            return False
+        rec = {"to": target, "src": src, "why": why, "chapter": chapter}
+        if bad:
+            rec["bad"] = dict(bad)
+        elif old and old.get("bad"):
+            rec["bad"] = old["bad"]
+        self.aliases[alias] = rec
+        if alias in self.unresolved:
+            self.unresolved.remove(alias)
+        return True
+
+
+# 称谓前缀：「魔女梅薇丝」是「称谓 + 名字」，合并到「梅薇丝」。
+_TITLE_PRE = re.compile(
+    r"^(老管家|管家|魔女|大魔女|先生|大人|陛下|小姐|女士|大祭司|大主教|教宗|牧首|"
+    r"首相|王后|公主|大王子|二王子|骑士|法师|牧师|祭司|船长|老板|队长|团长|会长|"
+    r"主教|大公|公爵|伯爵|子爵|男爵|勋爵|长老|大师|助理|副官|亲信|卫兵|侍者)")
+_SEP_NAME = re.compile(r"[.·]")
+
+
+def bind_structural(result, table=None):
+    """结构归一：同一个人的几种**写法**，不靠语义就能确定的两种。
+
+      ① 西式全名——短名是长名带中点/句点的前半段（亚伯 ⊂ 亚伯.杜瓦尔）；
+      ② 称谓前缀——去掉「魔女/大祭司/伯爵…」后剩下的名字也在表里。
+    「国王」与「国王管家」不合并：前缀不是称谓，可能是两个人。
+
+    这两条原在 `role_assign._merge_aliases` 里直接改数据，现在改成写进对应表，
+    由 `Table.canon` 统一应用——合并只留一处真源，用户手改的那条才不会被盖。
+    """
+    table = table or Table(None)
+    cnt = {}
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            for k in ("pred", "suggest"):
+                n = b.get(k)
+                if n and n not in ("未定", "系统"):
+                    cnt[n] = cnt.get(n, 0) + 1
+    if len(cnt) < 2:
+        return []
+    names = set(cnt)
+    out = []
+    for n in sorted(names):
+        target, why = None, ""
+        for m in sorted(names):
+            if m == n or len(m) <= len(n):
+                continue
+            if _SEP_NAME.search(m) and m.startswith(n):
+                target, why = m, "西式全名"
+                break
+        if not target:
+            mt = _TITLE_PRE.match(n)
+            if mt and len(n) - mt.end() >= 2:
+                short = n[mt.end():]
+                if short in cnt:
+                    target, why = short, "称谓前缀"
+        if target and table.bind(n, target, why=why, src="auto"):
+            out.append((n, target, why))
+    return out
+
+
+# ======================= 原文错字／异写 =======================
+# 用户口径（11-10 已定、11-26 重申）：原书可能有错字错词，同一个人被写成两种
+# 字形。要**根据全文**判断是不是笔误——哪种写法贯穿全书、哪种只在个别处冒出
+# 来；确认之后按**第一次出现**的写法合并，并把原错误记下来（不静默改）。
+#
+# 为什么不能只看字面：雷蒙德／雷克斯 差两字、霍金／霍根 差一字，都是**不同的
+# 人**；卡尔米／卡米尔 只是把两个字调了个序。所以字面相似只用来**找候选**，
+# 判定靠三条：①读音相同或同字换位 ②全文次数悬殊 ③从不在同一段里并列出现。
+VARIANT_MIN = 3          # 2 字名里称谓太多（大祭司／大主教），不做自动判断
+VARIANT_RATIO = 0.15     # 少数写法超过多数写法的 15% → 更像两个实体
+
+# 同音字组：组内任一对照视为「同音」。**宁可少收**——表外只是不自动合并，
+# 不会误并。刻意按声母韵母分组（不区分声调，错字常同音不同调）。
+_HOMO_TEXT = """
+威微薇危巍韦围唯维潍违伟伪委萎纬慰卫位味未魏谓畏为
+斯丝思司私撕嘶四寺似饲肆嗣祀巳
+诗师狮尸失施湿石时十实识食蚀史使始士氏示世市式事侍势视试饰室是适逝释誓仕
+米迷谜弥眯靡糜秘密蜜觅泌幂
+尔耳儿而饵洱二贰迩珥
+奇齐骑棋旗祈祁琦琪崎其期欺漆七妻戚凄栖岂企启起气汽弃器泣契砌
+莎沙纱砂杀傻
+莉丽利力历厉立粒笠李里理礼离梨犁璃黎篱狸沥例隶栗吏
+特忒忑
+卡咖咔
+拉啦喇
+娅亚雅压押鸭牙芽崖哑讶
+派湃拍排牌徘
+翠脆萃悴淬瘁摧
+蒂帝弟第地低底抵滴敌笛迪涤递缔
+伊依衣一医仪宜移遗疑姨夷怡意义艺忆议译易益异翼亦役疫毅逸溢乙已以
+文纹闻蚊温瘟稳吻问
+雷蕾磊累泪类
+蒙萌盟檬朦猛梦孟
+德得
+克刻客课柯珂颗棵科可
+金今津斤巾筋禁尽近进劲晋
+根跟
+三山珊衫善扇闪
+林琳霖淋临邻鳞麟
+娜纳呐钠
+露路卢鲁陆鹿璐禄
+西希曦熙溪夕汐膝习席袭洗喜细系戏
+托拖脱陀驼
+马玛码蚂
+穆木牧幕慕墓暮目
+萨洒撒
+塞赛腮噻
+塔踏塌榻
+波玻菠拨博伯勃泊柏
+弗福夫芙扶符服伏浮府辅复付富
+罗洛珞落骆络
+艾爱埃哀矮
+安庵按暗岸
+贝倍备背北杯悲
+比毕碧壁必避鼻彼笔
+布步部捕卜
+采彩菜蔡才财
+"""
+_SOUND_GROUP = {}
+for _gi, _line in enumerate(_HOMO_TEXT.split()):
+    for _ch in _line:
+        _SOUND_GROUP.setdefault(_ch, _gi)
+# 组 id → 组内所有字（建正则字符类用，省得每次都回头扫 _HOMO_TEXT）
+_GROUP_CHARS = {}
+for _ch, _gi in _SOUND_GROUP.items():
+    _GROUP_CHARS.setdefault(_gi, []).append(_ch)
+
+# 称谓／群体词：两条都落在这里就说明是「不同头衔」或「一群人」，不是错字。
+_ROLE_WORDS = set("""
+祭司 主教 教宗 教母 教士 长老 公爵 伯爵 子爵 男爵 大公 王子 公主 王后 国王
+王妃 法师 骑士 士兵 将军 军团长 团长 队长 船长 村长 牧师 萨满 巫妖 海盗 助理
+大臣 长官 护卫 随从 仆人 管家 魔女 大王 大帝 修士 修女 圣女 神子 神明 使徒
+先知 术士 巫师 德鲁伊 军需官 指挥官 军官 工头 报童 亲信 小弟 水手 佣兵 犯人
+少年 少女 老人 老者 男人 女人 孩童 孩子 妇女 守卫 民众 信徒 顾客 贵族 狱卒
+女巫 兽人 精灵 矮人 巨龙 黑龙 骨龙 亡灵 恶魔 天使 猎鹰骑士 大祭司 大主教
+""".split())
+_ROLE_PRE = ("大", "小", "老", "副", "总", "前", "后", "年轻", "年长", "男", "女")
+_SPECIES = ("木精灵", "精灵", "兽人", "矮人", "巨龙", "黑龙", "骨龙", "亡灵", "恶魔")
+
+
+def _is_role_word(n):
+    """是不是称谓／群体词（大祭司／精灵守卫／众士兵）。是就不参与错字合并。"""
+    if n in _ROLE_WORDS:
+        return True
+    if n.startswith("众"):
+        return True
+    for p in _ROLE_PRE:
+        if n.startswith(p) and n[len(p):] in _ROLE_WORDS:
+            return True
+    for sp in _SPECIES:
+        if n.startswith(sp) and n[len(sp):] in _ROLE_WORDS:
+            return True
+    # 「海军大臣」「木精灵孩童」：尾巴是称谓词，前面只是限定语（≤2 字）
+    for w in _ROLE_WORDS:
+        if n.endswith(w) and 0 < len(n) - len(w) <= 2:
+            return True
+    return False
+
+
+def _same_sound(x, y):
+    a, b = _SOUND_GROUP.get(x), _SOUND_GROUP.get(y)
+    return a is not None and a == b
+
+
+def _is_subseq(short, long_):
+    """短串是不是长串的子序列（增删一字的判据，保序）。"""
+    it = iter(long_)
+    return all(c in it for c in short)
+
+
+def variant_evidence(a, b):
+    """两个名字**形态上**像不像同一个人的两种写法。返回证据说明或 ""。
+
+    只认两种：同字换位（卡尔米／卡米尔）、同音替换（梅维斯／梅薇丝）。
+    「霍金／霍根」读音不同、「雷蒙德／雷克斯」两处都不同音，一律不进候选——
+    宁可漏，不可把两个人并成一个。
+    """
+    if not a or not b or a == b:
+        return ""
+    if len(a) < VARIANT_MIN or len(b) < VARIANT_MIN:
+        return ""
+    if a[0] != b[0]:                        # 中文名首字是姓，错在姓上的极少
+        return ""
+    if a in b or b in a:                    # 结构归一（西式全名）管这种
+        return ""
+    if _is_role_word(a) or _is_role_word(b):
+        return ""
+    if len(a) != len(b):
+        if abs(len(a) - len(b)) != 1:
+            return ""
+        short, long_ = (a, b) if len(a) < len(b) else (b, a)
+        return "增删一字" if _is_subseq(short, long_) else ""
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    if not diff or len(diff) > 2:
+        return ""
+    if sorted(a) == sorted(b):
+        return "同字换位"
+    if all(_same_sound(x, y) for x, y in diff):
+        return "同音" if len(diff) == 1 else "同音两处"
+    return ""
+
+
+def _cls(ch):
+    """一个字 → 正则字符类（同音字全收；不在表里就只认它自己）。"""
+    g = _SOUND_GROUP.get(ch)
+    if g is None:
+        return re.escape(ch)
+    return "[" + "".join(re.escape(c) for c in _GROUP_CHARS.get(g) or [ch]) + "]"
+
+
+def _variant_re(names):
+    """把全部角色名编成**一条**正则：同音替换 + 相邻换位，一次扫完全文。
+
+    为什么要这么做：原文的错写往往根本没成为角色——模型读上下文时直接按正名判了，
+    所以从角色表里两两比对是找不到它的。只能在正文里按形状找。
+    """
+    alts = []
+    for n in names:
+        if len(n) < VARIANT_MIN:
+            continue
+        cls = [_cls(c) for c in n]
+        alts.append("".join(cls))
+        for i in range(len(n) - 1):
+            if n[i] != n[i + 1]:
+                alts.append("".join(cls[:i]) + re.escape(n[i + 1])
+                            + re.escape(n[i]) + "".join(cls[i + 2:]))
+    if not alts:
+        return None
+    return re.compile("|".join(sorted(set(alts), key=len, reverse=True)))
+
+
+def _full_scan(data):
+    """全文索引：拼接文本 + 每段起始偏移 + 每章文本。"""
+    parts, offs, chmap = [], [], []
+    pos = 0
+    for ch in (data or {}).get("chapters") or []:
+        t = ch.get("title") or ""
+        buf = []
+        for p in ch.get("paragraphs") or []:
+            s = p.get("clean")
+            if s is None:
+                s = p.get("text") or ""
+            offs.append((pos, p.get("line") or 0))
+            parts.append(s)
+            buf.append(s)
+            pos += len(s) + 1
+        chmap.append((t, "\n".join(buf)))
+    return "\n".join(parts), offs, chmap
+
+
+def _line_at(offs, off):
+    """字符偏移 → 行号。"""
+    if not offs or off < 0:
+        return 0
+    lo, hi = 0, len(offs) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if offs[mid][0] <= off:
+            lo = mid
+        else:
+            hi = mid - 1
+    return offs[lo][1]
+
+
+def _profile(name, whole, offs, chmap):
+    """这个名字在**全文**里的分量：出现次数、首现、覆盖章数。"""
+    n = whole.count(name)
+    first = whole.find(name)
+    return {"n": n, "first": first, "chs": sum(1 for _t, s in chmap if name in s),
+            "line": _line_at(offs, first)}
+
+
+def _decide(a, b, prof):
+    """全文裁决：(正名, 错写, 依据, 定名规则) 或 None。
+
+    正名口径（用户 11-10 定）：**以第一次出现的写法为准**；唯一例外是第一次
+    只出现一次、后文全部用另一种写法——那第一次那处本身就是笔误，正名取后文。
+    """
+    pa, pb = prof.get(a) or {}, prof.get(b) or {}
+    if pa.get("n", 0) < 1 or pb.get("n", 0) < 1:
+        return None                          # 有一边在正文里找不到，无从比
+    na, nb = pa["n"], pb["n"]
+    big, small = (a, b) if na >= nb else (b, a)
+    if min(na, nb) / float(max(na, nb)) > VARIANT_RATIO:
+        return None                          # 势均力敌 → 两个实体
+    ps = prof[small]
+    if ps["chs"] > max(3, prof[big]["chs"] * 0.5):
+        return None                          # 少数写法铺得太开 → 不是笔误
+    good, bad = (a, b) if pa["first"] <= pb["first"] else (b, a)
+    rule = "first"
+    if prof[good]["n"] <= 1 and prof[bad]["chs"] >= 2 and prof[bad]["n"] >= 3:
+        good, bad = bad, good                # 首现是孤例笔误，正名取后文
+        rule = "majority"
+    ratio = min(na, nb) / float(max(na, nb))
+    return good, bad, "全文 %d:%d（%.0f%%）" % (prof[good]["n"], prof[bad]["n"],
+                                                ratio * 100), rule
+
+
+def _co_paragraph(data, a, b, cap=2):
+    """两种写法在**同一段**里出现过几次。
+
+    注意：这**不是**反证。真值样本里「苏塞塔尼／苏赛塔尼」「莎莉斯特／莎莉
+    丝特」都有同段混用（作者自己一段里两种写法都写）。留着只做诊断。
+    """
+    hits = 0
+    for ch in (data or {}).get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            s = p.get("clean")
+            if s is None:
+                s = p.get("text") or ""
+            if a in s and b in s:
+                hits += 1
+                if hits >= cap:
+                    return hits
+    return hits
+
+
+def bind_variants(result, data, table=None):
+    """把「原文写错的名字」并到正名，并记下错在哪。返回统计。
+
+    只在**角色名**里找：没有说过话的名字（霍金那种一次科普梗）根本不进候选池。
+    """
+    table = table or Table(None)
+    st = {"names": 0, "auto": 0, "skip": 0}
+    talk = {}
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            for k in ("pred", "suggest"):
+                n = b.get(k)
+                if n and n not in ("未定", "系统"):
+                    n = table.canon(n)
+                    talk[n] = talk.get(n, 0) + 1
+        for e in ch.get("cast") or []:
+            n = table.canon(e.get("name") or "")
+            if n and n not in ("未定", "系统"):
+                talk.setdefault(n, 0)
+    names = sorted(n for n in talk if len(n) >= VARIANT_MIN and not _is_role_word(n))
+    st["names"] = len(names)
+    if not names:
+        return st
+    whole, offs, chmap = _full_scan(data)
+    prof = {}
+
+    def _prof(n):
+        if n not in prof:
+            prof[n] = _profile(n, whole, offs, chmap)
+        return prof[n]
+
+    def _both(a, b):
+        _prof(a)
+        _prof(b)
+        return prof
+
+    def _record(good, bad, ev, rule, how):
+        p, g = _prof(bad), _prof(good)
+        info = {"form": bad, "n": p["n"], "line": p["line"], "chs": p["chs"],
+                "good_n": g["n"], "good_line": g["line"], "good_chs": g["chs"],
+                "rule": rule, "ev": ev}
+        if table.bind(bad, good, why="%s，%s" % (ev, how), src="auto", bad=info):
+            st["auto"] += 1
+            return True
+        st["skip"] += 1
+        return False
+
+    # ① 两个角色名互为异写（判定层把两种写法都当成了角色）
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            ev = variant_evidence(a, b)
+            if not ev:
+                continue
+            if table.canon(a) != a or table.canon(b) != b:
+                continue                     # 已被别的对并走
+            dec = _decide(a, b, _both(a, b))
+            if not dec:
+                st["skip"] += 1
+                continue
+            good, bad, how, rule = dec
+            _record(good, bad, ev, rule, how)
+
+    # ② 正文里的异写根本没成为角色（模型按正名直接判了台词），只能在正文里找：
+    #    与某个角色名同音或相邻换位的写法，逐个按全文裁决，能定的才并。
+    rx = _variant_re(names)
+    if not rx:
+        return st
+    found = {m.group(0) for m in rx.finditer(whole)} - set(names)
+    by_first = {}
+    for n in names:
+        by_first.setdefault(n[0], []).append(n)
+    for f in sorted(found):
+        if _is_role_word(f) or f in table.aliases or table.canon(f) != f:
+            continue
+        for n in by_first.get(f[0]) or []:       # 首字不同的先挡掉，省掉绝大部分比对
+            if table.canon(n) != n:
+                continue
+            ev = variant_evidence(f, n)
+            if not ev:
+                continue
+            dec = _decide(f, n, _both(f, n))
+            if not dec:
+                continue
+            good, bad, how, rule = dec
+            if _record(good, bad, ev, rule, how):
+                break
+    return st
+
+
+def bad_map(table):
+    """{正名: [错写记录]}，给角色表 CSV 与页面用。"""
+    out = {}
+    for a, v in (table.aliases or {}).items():
+        bd = v.get("bad")
+        if not bd:
+            continue
+        rec = dict(bd)
+        rec.setdefault("form", a)
+        rec.setdefault("ev", (v.get("why") or "").split("，")[0])
+        out.setdefault(v.get("to") or a, []).append(rec)
+    for v in out.values():
+        v.sort(key=lambda r: -(r.get("n") or 0))
+    return out
+
+
+# 错写成因的白话：批注要给读者看，不能只写「同音」两个字。
+_EV_TEXT = {"同字换位": "只是把相邻两个字写倒了",
+            "同音": "只差一个同音字",
+            "同音两处": "差两个同音字",
+            "增删一字": "只差一个多写或漏写的字"}
+
+
+def note_text(good, rec, co=0):
+    """一条批注要说清三件事：**原文是什么、为什么改、怎么改回**。
+
+    用户口径（11-10，2026-11-26 重申）：批注是给用户自己判断用的，
+    不是替他决定——所以必须写出原文写法，并告诉他改回来的入口在哪。
+
+    co = 两种写法在同一段里并列出现过几次。真值样本里作者会在一段里前后混写
+    （11-10 已确认这**不是**「两个人」的反证），所以批注要如实说，不能一口咬定
+    「从不同段」——那是假话。
+    """
+    form = rec.get("form") or ""
+    same = _EV_TEXT.get(rec.get("ev") or "") or "写法相近"
+    n, ln, chs = rec.get("good_n"), rec.get("good_line"), rec.get("good_chs")
+    if n and ln:
+        ref = "全文 %d 处作「%s」（首见第 %d 行，覆盖 %d 章）" % (n, good, ln, chs)
+    else:
+        ref = "全文其余各处均作「%s」" % good
+    if co:
+        side = "本书还有 %d 段把两种写法混着写，作者自己也没统一；" % co
+    else:
+        side = "两种写法从不在同一段里并列出现；"
+    if rec.get("rule") == "majority":
+        why = "首次出现的那一处是孤例，后文一律作「%s」，故以后文为准" % good
+    else:
+        why = "按第一次出现的写法定名，统一作「%s」" % good
+    return ("原文此处写作「%s」，%s；两者%s，%s%s。正文文字未改，若认为原写法没错，"
+            "可在应用的「称呼对应」里断开这一条。" % (form, ref, same, side, why))
+
+
+def variant_notes(data, bad=None):
+    """每一处错写都会得到一条批注：[(行号, 文字)]，按行号排序。
+
+    逐处都标，是因为读者翻到哪一处都该看见——只标首见，中间那几处就没人管了。
+    """
+    forms = {}
+    for good, recs in (bad or {}).items():
+        for r in recs:
+            f = r.get("form")
+            if f:
+                forms[f] = (good, r)
+    out = []
+    if not forms:
+        return out
+    hits, co = {}, {}
+    for ch in (data or {}).get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            s = p.get("clean")
+            if s is None:
+                s = p.get("text") or ""
+            for f, (good, _r) in forms.items():
+                if f in s:
+                    hits.setdefault(f, []).append(p.get("line") or 0)
+                    if good in s:
+                        co[f] = co.get(f, 0) + 1
+    for f, lines in hits.items():
+        good, r = forms[f]
+        text = note_text(good, r, co.get(f, 0))
+        for ln in lines:
+            out.append({"line": ln, "text": text})
+    out.sort(key=lambda x: x["line"])
+    return out
+
+
+def _chapter_parts(data):
+    """{章标题: (叙述, 对白)}，两部分必须分开。
+
+    用户口径（11-11，已多次重申）：**对白里面的内容不能指代角色**——那是角色
+    说的话，不是叙述者对他的指称。所以：
+      · 抽指称只用 `action_text`（只含叙述，解析层已剥掉对白／面板／OS）；
+      · 自我介绍例外，它本身就在对白里，只作**合并证据**，绝不作为角色来源。
+    """
+    narr, speech = {}, {}
+    for ch in (data or {}).get("chapters") or []:
+        t = ch.get("title") or ""
+        ns, ss = [], []
+        for p in ch.get("paragraphs") or []:
+            a = p.get("action_text")
+            if a is None:                       # 兼容只有 clean 的夹具
+                a = p.get("clean") or p.get("text") or ""
+            if a:
+                ns.append(a)
+            s = p.get("speech_text") or ""
+            if s:
+                ss.append(s)
+        narr[t] = "\n".join(ns)
+        speech[t] = "\n".join(ss)
+    return narr, speech
+
+
+def _blocks_by_chapter(result):
+    """{章标题: [block 列表（按行号排序）]}"""
+    out = {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        bl = ch.get("blocks") or {}
+        items = sorted(bl.items(), key=lambda kv: _num(kv[0]))
+        out[title] = [b for _k, b in items]
+    return out
+
+
+def _num(k):
+    try:
+        return int(k)
+    except Exception:
+        return 0
+
+
+def _speaker(b):
+    return (b.get("pred") if b.get("pred") not in (None, "", "未定")
+            else b.get("suggest")) or ""
+
+
+def _alternates(blocks, a, b):
+    """a 与 b 是否在同一章里**交替说话**（相邻两个说话块分属两者）。
+
+    这是「两个指称是同一个人」的反证：同一场景里一来一回，只能是一问一答。
+    """
+    seq = [_speaker(x) for x in blocks
+           if _speaker(x) in (a, b)]
+    for i in range(1, len(seq)):
+        if seq[i] != seq[i - 1]:
+            return True
+    return False
+
+
+def _mention_lines(data, mention):
+    """这个指称在**叙述**里出现在哪些章、几次。对白内容不参与。"""
+    narr, _sp = _chapter_parts(data)
+    hits = {}
+    for t, txt in narr.items():
+        n = txt.count(mention)
+        if n:
+            hits[t] = n
+    return hits
+
+
+_LEVEL_WEIGHT = {"主角": 4, "主要配角": 3, "次要配角": 2, "系统声部": 2, "龙套": 1}
+
+
+def _dedup_cast(cast):
+    """合并后同一章可能出现两条同名：去重，保留台词多、层级高的那条。"""
+    out, idx = [], {}
+    for e in cast or []:
+        n = e.get("name") or ""
+        if not n:
+            continue
+        if n not in idx:
+            idx[n] = len(out)
+            out.append(dict(e))
+            continue
+        old = out[idx[n]]
+        # 台词数取大（可能一条带全书写法、一条只带本章）
+        try:
+            if int(str(e.get("lines") or 0)) > int(str(old.get("lines") or 0)):
+                old["lines"] = e.get("lines")
+        except Exception:
+            pass
+        if not old.get("desc") and e.get("desc"):
+            old["desc"] = e["desc"]
+        if _LEVEL_WEIGHT.get(e.get("level"), 0) > _LEVEL_WEIGHT.get(old.get("level"), 0):
+            old["level"] = e.get("level")
+            old["is_extra"] = e.get("is_extra", old.get("is_extra"))
+    return out
+
+
+def _desc_tracks(data):
+    """{代称: {chs, n, first, last}}：全书每一个描述性指称出现在哪些章。"""
+    out, n = {}, 0
+    for ch in (data or {}).get("chapters") or []:
+        n += 1
+        for p in ch.get("paragraphs") or []:
+            if p.get("kind") not in ("dialogue", "mixed", "speech_cont", "inner"):
+                continue
+            for m in speech_mentions(p.get("action_text") or ""):
+                r = out.setdefault(m, {"chs": set(), "n": 0})
+                r["chs"].add(n)
+                r["n"] += 1
+    for r in out.values():
+        r["first"], r["last"] = min(r["chs"]), max(r["chs"])
+    return out
+
+
+def _ident_set():
+    """身份/种族/职务词闭集，从判定层单一真源取，不在这里另抄一份。"""
+    try:
+        import role_rules as RR
+        return set(getattr(RR, "_IDENT", ()) or ())
+    except Exception:
+        return set()
+
+
+def _para_text(p):
+    a = (p or {}).get("action_text")
+    if a is None:
+        a = (p or {}).get("clean") or (p or {}).get("text") or ""
+    return a or ""
+
+
+def _clip(s):
+    return re.sub(r"\s+", " ", (s or "").strip())[:120]
+
+
+def _hit(chapter, paras, i):
+    """一处原文出处：所在章、行号、本段、前后各两段和台词。"""
+    p = paras[i] or {}
+    return {
+        "chapter": chapter,
+        "line": p.get("line") or (i + 1),
+        "text": _clip(_para_text(p)),
+        "speech": _clip(p.get("speech_text") or ""),
+        "before": [x for x in (_clip(_para_text(paras[j]))
+                                for j in range(max(0, i - 2), i)) if x],
+        "after": [x for x in (_clip(_para_text(paras[j]))
+                               for j in range(i + 1, min(len(paras), i + 3))) if x],
+    }
+
+
+def _mention_hits(data, name, limit=2, strict=True):
+    """名字作为说话人被提到/出现的原文出处。strict 只认说话位置的指称。"""
+    out = []
+    for ch in (data or {}).get("chapters") or []:
+        title = ch.get("title") or ""
+        paras = ch.get("paragraphs") or []
+        for i, p in enumerate(paras):
+            if p.get("kind") not in ("dialogue", "mixed", "speech_cont", "inner"):
+                continue
+            a = _para_text(p)
+            ok = (name in speech_mentions(a)) if strict else (name in a)
+            if not ok:
+                continue
+            out.append(_hit(title, paras, i))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _pred_hits(data, result, name, limit=2):
+    """名字在判定结果里开口说话的原文出处（按行号对齐原文段落）。"""
+    by_line = {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        for k, b in (ch.get("blocks") or {}).items():
+            try:
+                by_line[int(k)] = (title, b)
+            except Exception:
+                pass
+    out = []
+    for ch in (data or {}).get("chapters") or []:
+        title = ch.get("title") or ""
+        paras = ch.get("paragraphs") or []
+        for i, p in enumerate(paras):
+            ent = by_line.get(p.get("line"))
+            if not ent or ent[1].get("pred") != name:
+                continue
+            h = _hit(title, paras, i)
+            h["chapter"] = ent[0] or title
+            out.append(h)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _target_ev(data, result, name):
+    h = [x for x in _pred_hits(data, result, name, 4) if x.get("text")][:2]
+    if h:
+        return h
+    return [x for x in _mention_hits(data, name, 4, strict=False) if x.get("text")][:2]
+
+
+_GENERIC_PERSON = set("""
+老太太 老大爷 老者 老人 年轻人 中年人 少年 少女 男人 女人 男子 女子 身影 路人
+""".split())
+
+
+_PREFIX_VERB = re.compile(
+    r"有着|有一位|一位|一名|是|看着|说|道|这位|那位|这个|那个|"
+    r"名叫|叫做|以及|和|与|在|把|被|给|让|从|对|向|为")
+
+
+def _full_ident(a, start, w):
+    """身份词前若有名词性定语，纳入形成完整称呼（通用规则，不写死词）。
+
+    「晨曦教会的教宗」比裸「教宗」具体：候选按它抽，用户合并后它就是
+    真名的别名，符合人工「身份作别名、人名作主名」的做法。
+      · 先并入紧邻的身份修饰词（大/首席/总/大主教…）；
+      · 再往前取以「的」结尾、且不含动词的短定语。
+    挡不住动词时退回裸词，宁可粗也不把句子成分当称呼。
+    """
+    seg = a[max(0, start - 20):start].rstrip()
+    for mod in ("大主教", "大祭司", "大魔女", "大公", "首席", "大", "总"):
+        if seg.endswith(mod) and not w.startswith(mod):
+            w = mod + w
+            seg = seg[:-len(mod)].rstrip()
+            break
+    if seg.endswith("的"):
+        k = len(seg) - 1
+        j = k - 1
+        while j >= 0 and seg[j] not in "，。；：、！？,.!?;" and not seg[j].isspace():
+            j -= 1
+        pre = seg[j + 1:k]
+        if (1 <= len(pre) <= 10) and not _PREFIX_VERB.search(pre):
+            w = pre + "的" + w
+    return w
+
+
+def _bare_ident(name):
+    """从可能带前缀的称呼里取回裸身份词，供泛称剔除聚合用。"""
+    ident = _ident_set()
+    best = ""
+    for w in ident:
+        if w in (name or "") and len(w) > len(best):
+            best = w
+    return best or name
+
+
+def _co_name_candidates(data, result, table, known, speakers, limit=3):
+    """同位连写：叙述里「教宗柯尔卡迪二世」这类称呼紧接真名。
+
+    短的那一个必须**真的说过话**或者是身份词；长的那一个必须在名册里。
+    两边都是书里真实出现过的称呼才出候选，仍然只提示不自动合并——
+    「银龙」可能对应好几条龙，得由用户看上下文决定。
+    """
+    ident = _ident_set()
+    short = [w for w in sorted(known, key=len, reverse=True)
+             if w and 2 <= len(w) <= 6 and (w in speakers or w in ident)]
+    names = [n for n in sorted(known, key=len, reverse=True)
+             if n and len(n) >= 2 and n not in ("未定", "系统")]
+    if not short or not names:
+        return {}
+    rx = re.compile(r"(?P<w>" + "|".join(re.escape(w) for w in short)
+                    + r")(?P<n>" + "|".join(re.escape(n) for n in names) + r")")
+    out, seen = {}, set()
+    for ch in (data or {}).get("chapters") or []:
+        title = ch.get("title") or ""
+        paras = ch.get("paragraphs") or []
+        for i, p in enumerate(paras):
+            a = _para_text(p)
+            for m in rx.finditer(a):
+                w, n = m.group("w"), m.group("n")
+                if w == n or len(n) <= len(w) or table.canon(n) != n:
+                    continue
+                full = _full_ident(a, m.start("w"), w)
+                if n in _GENERIC_PERSON and n not in speakers:
+                    continue                  # 「精灵老太太」是描写，不是名字
+                if n not in speakers and not re.search(
+                        re.escape(n) + r".{0,14}(?:道|喊道|问道|说道|轻声|微笑).{0,3}：", a):
+                    continue                  # 长名得真的说过话，挡「XX公爵领」
+                if (full, n) in seen or full in table.aliases or full in table.rejected:
+                    continue
+                seen.add((full, n))
+                seg = re.sub(r"\s+", "", a[max(0, m.start() - 10):m.end() + 14])[:60]
+                h = _hit(title, paras, i)
+                row = {
+                    "to": n, "basis": "同位连写", "gap": 0,
+                    "first": 0, "last": 0, "lines": 0, "score": 0.9,
+                    "why": "原文写着「%s」——「%s」和「%s」指同一个人；"
+                           "不自动合并，你看证据再定" % (seg, full, n),
+                    "ev": {"from": [h], "to": _target_ev(data, result, n)},
+                    "alias": full,
+                }
+                cur = out.setdefault(full, [])
+                if len(cur) < limit:
+                    cur.append(row)
+    return out
+
+
+def _pure_generic_aliases(cands, result, table):
+    """纯泛称：身份词 + 候选指向 >=2 个不同真名 + 自身没有任何独立台词。
+
+    「法师」在原文里是「王国首席法师艾维斯」「大法师伊尔文」的身份前缀，
+    候选指向三个人，自己一次台词都没有——它不是角色。反过来「教宗」若真有
+    独立台词（pred 命中），说明本书把它当独立声部用，必须保留。
+    有人工指定（aliases）或人工断开（rejected）的一律不碰。
+    """
+    ident = _ident_set()
+    groups = {}
+    for name, rows in (cands or {}).items():
+        bare = _bare_ident(name)
+        groups.setdefault(bare, set()).update(r.get("to") for r in rows or [])
+        if name in table.aliases or name in table.rejected:
+            groups.pop(bare, None)          # 人工认过或断开的，整组不动
+    out = {bare for bare, tos in groups.items()
+           if bare in ident and len(tos) >= 2}
+    if not out:
+        return out
+    spoken = set()
+    for ch in (result or {}).get("chapters", {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            p = b.get("pred")
+            if p and p not in ("未定", "系统"):
+                spoken.add(p)
+    return {n for n in out if n not in spoken}
+
+
+def temporal_candidates(data, result, table=None, min_n=2, gap=12):
+    """代称 → 真名的**时序候选**：某称呼先出现、消失在先，某人随后开口。
+
+    典型情形（用户 11-26 举的）：第 1–50 章只有「黑衣人」在说话，第 51 章
+    他自报姓名「我叫张三」，此后全用「张三」。判据：
+      · 代称至少说过 2 次（只说一次的「那个人」是临时指代，不是角色）；
+      · 真名首次开口章 ≥ 代称最后一次出现章（接替，而不是同时在场）；
+      · 两者**从不在同一章同时出现**（同章并存 = 两个人，永不合并）；
+      · 间隔不超过 gap 章。
+    **只出候选，不自动合并**——代称认人靠上下文，猜错的代价是整段台词归错人。
+    """
+    tracks = _desc_tracks(data)
+    order = {t: i + 1 for i, t in enumerate((result or {}).get("chapters") or {})}
+    named = {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        i = order.get(title, 0)
+        for b in (ch.get("blocks") or {}).values():
+            who = b.get("pred")
+            if not who or who in ("未定", "系统"):
+                continue
+            r = named.setdefault(who, {"chs": set(), "lines": 0})
+            if i:
+                r["chs"].add(i)
+            r["lines"] += 1
+    out = {}
+    for alias, tr in tracks.items():
+        if tr["n"] < min_n:
+            continue
+        if table is not None and (alias in table.aliases or alias in table.rejected):
+            continue
+        best = []
+        for nm, r in named.items():
+            if nm == alias or not r["chs"]:
+                continue
+            if tr["chs"] & r["chs"]:
+                continue                       # 同章并存：两个人
+            first = min(r["chs"])
+            if first < tr["last"]:
+                continue                       # 名字在代称还在用时已开口：不是接替
+            d = first - tr["last"]
+            if d > gap:
+                continue
+            best.append({
+                "to": nm, "gap": d, "first": first, "lines": r["lines"],
+                "score": round(1.0 / (1 + d), 3),
+                "basis": "时序接替",
+                "why": "「%s」用到第 %d 章；「%s」从第 %d 章开始说话（%d 句），"
+                       "中间隔 %d 章，且从未同章出现" % (alias, tr["last"], nm, first,
+                                                        r["lines"], d),
+                "ev": {"from": _mention_hits(data, alias, 2),
+                       "to": _target_ev(data, result, nm)},
+            })
+        if best:
+            best.sort(key=lambda x: (-x["score"], -x["lines"]))
+            out[alias] = best[:3]
+    # 同位连写补上「同一章并存、时序判据看不到」的那一类。两边都要是书里
+    # 真实出现过的称呼，证据直接给原文句子和上下文，用户看完自己定。
+    known = set(named)
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for e in ch.get("cast") or []:
+            n = e.get("name")
+            if n and n not in ("未定", "系统"):
+                known.add(n)
+    for a, rows in _co_name_candidates(data, result, table or Table(None),
+                                       known, set(named)).items():
+        cur = out.setdefault(a, [])
+        have = {r["to"] for r in cur}
+        for row in rows:
+            if row["to"] not in have and len(cur) < 3:
+                cur.append(row)
+                have.add(row["to"])
+    return out
+
+
+_KIN_IN_NAME = ("妈妈", "爸爸", "母亲", "父亲", "奶奶", "爷爷", "外婆", "外公",
+                "姥姥", "姥爷", "阿姨", "叔叔", "舅舅", "姑姑", "伯伯", "婶婶",
+                "大娘", "大爷", "哥哥", "姐姐", "弟弟", "妹妹", "儿子", "女儿",
+                "老婆", "老公", "丈夫", "妻子", "嫂子", "姐夫", "妹夫")
+
+
+def pending_roster(data, result, table=None, min_n=2):
+    """待定角色表：前文出现过、还判断不了是谁的人。
+
+    用户口径（11-26）：超长篇里很多角色前几十章只有代称（「黑衣人」「帅哥」）
+    或身份称呼（「马超妈妈」），真名要到很后面才出现；人工做画本也是先把它
+    列进表里，等后文出现相同特征或明显指代再合。所以这张表本身是产物——
+    每条带首末章、说话次数和当前状态，不是中间日志。
+
+    三类进表：
+      · 描述性指称（只在说话位置抽，≥ `min_n` 次）——「穿红衣的男人」
+      · 身份称呼——名字含亲属词，如「马超妈妈」「黄瑜奶奶」
+      · 被更长名字包含的短名——「飞云」⊂「熊猫飞云」，且两者从未同章出现
+
+    已进 `aliases`（合完了）和 `rejected`（用户说不是一个人）的不进表。
+    """
+    table = table or Table(None)
+    out = {}
+    order = {t: i + 1 for i, t in enumerate((result or {}).get("chapters") or {})}
+    lines, chs = {}, {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        i = order.get(title, 0)
+        for b in (ch.get("blocks") or {}).values():
+            who = b.get("pred")
+            if not who or who in ("未定", "系统"):
+                continue
+            lines[who] = lines.get(who, 0) + 1
+            if i:
+                chs.setdefault(who, set()).add(i)
+
+    def blocked(k):
+        return k in table.aliases or k in table.rejected
+
+    for k, tr in _desc_tracks(data).items():
+        if tr["n"] < min_n or blocked(k):
+            continue
+        out[k] = {"first": tr["first"], "last": tr["last"],
+                  "speech": lines.get(k, 0),
+                  "ev": "只有代称，全书没有出现真名", "status": "待定",
+                  "samples": _mention_hits(data, k, 1)}
+
+    names = sorted(chs, key=lambda x: (-lines.get(x, 0), x))
+    for n in names:
+        if blocked(n) or n in out:
+            continue
+        if any(w in n for w in _KIN_IN_NAME):
+            out[n] = {"first": min(chs[n]), "last": max(chs[n]),
+                      "speech": lines.get(n, 0),
+                      "ev": "身份称呼，不是真名", "status": "待定",
+                      "samples": _mention_hits(data, n, 1, strict=False)}
+
+    # 短名 ⊂ 长名：全都指同一个人的可能性大，但要看有没有并存反证。
+    for n in names:
+        if blocked(n) or n in out:
+            continue
+        for m in names:
+            if n == m or len(n) >= len(m) or n not in m:
+                continue
+            if len(m) - len(n) > 3:
+                continue
+            if lines.get(n, 0) < lines.get(m, 0):
+                continue                     # 简称应该比全称更常用
+            if chs[n] & chs.get(m, set()):
+                continue                     # 同章并存：两个人
+            out[n] = {"first": min(chs[n]), "last": max(chs[n]),
+                      "speech": lines.get(n, 0), "may": m,
+                      "ev": "可能是「%s」的简称，两者从未同章出现" % m,
+                      "status": "待定",
+                      "samples": _mention_hits(data, n, 1, strict=False)}
+            break
+    return out
+
+
+def resolve(result, data, table=None, save=False, structural=True,
+            variants=True):
+    """把多种叫法并回一个人。返回统计。
+
+    顺序：结构归一（写法）→ 错字归一（同字换位/同音）→ 自称合并 → 统一应用。
+    只做能确定的三档，剩下记进 unresolved 供页面提示，不猜。
+    """
+    table = table or Table(None)
+    stats = {"bound": 0, "kept": 0, "blocked": 0, "user": 0}
+    if structural:
+        stats["structural"] = len(bind_structural(result, table))
+    if variants:
+        vst = bind_variants(result, data, table)
+        stats["variant"] = vst["auto"]
+        stats["variant_skip"] = vst["skip"]
+    narr, speech = _chapter_parts(data)
+    blocks = _blocks_by_chapter(result)
+
+    # 全书收集：待定指称（只来自叙述）、各章自称（来自对白，仅作证据）
+    pending = {}
+    intros = {}
+    for title in narr:
+        for name, seg in self_intro(speech.get(title) or ""):
+            intros.setdefault(title, []).append((name, seg))
+        for d in speech_mentions(narr.get(title) or ""):
+            # 已能直接映射到某个已知名字的，不算待定
+            if table.canon(d) != d:
+                continue
+            pending.setdefault(d, {}).setdefault(title, 0)
+            pending[d][title] += 1
+
+    # 已知人名（判定结果里出现过的、且不是描述性指称）
+    known = set()
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for e in ch.get("cast") or []:
+            n = table.canon(e.get("name") or "")
+            if n and not speech_mentions(n) and not mentions(n):
+                known.add(n)
+
+    # 原文同位声明：「长发女，也就是红姐」「老侯，也就是侯耀林」。
+    # 这是唯一不需要推断的合并依据，直接落表（用户可在页面上断开）。
+    # 新称呼必须**真的是一个说过话的人**（在 known 里），否则「巨人丧尸，
+    # 也就是爆裂者」「元素巫师，也就是法师」这类定义句会被当成命名。
+    appos = {}
+    for title in narr:
+        for a, b, seg in apposition(narr.get(title) or ""):
+            if b not in known or a == b:
+                continue
+            if a in table.rejected or a in table.aliases or b in table.aliases:
+                continue
+            appos.setdefault(a, (b, title, seg))
+    for a, (b, title, seg) in appos.items():
+        if table.bind(a, b, why="原文声明：%s" % re.sub(r"\s+", "", seg)[:26],
+                      chapter=title, src="rule"):
+            stats["appos"] = stats.get("appos", 0) + 1
+
+    for d in sorted(pending, key=lambda x: -sum(pending[x].values())):
+        # 用户已经指定过的（合并或明确断开），照办
+        if d in table.aliases or d in table.rejected:
+            stats["user"] += 1
+            continue
+        target = None
+        why = ""
+        # ① 同章自称：本章只有这一个待定指称
+        for title in pending[d]:
+            names = [n for n, _s in intros.get(title) or [] if _plausible(n)]
+            if not names:
+                continue
+            others = [x for x in pending if x != d and title in pending[x]]
+            if others:
+                continue
+            if _alternates(blocks.get(title) or [], d, names[0]):
+                stats["blocked"] += 1
+                continue
+            target, why = names[0], "同章自称"
+            break
+        # ② 全书唯一：全书就这一个待定描述性指称
+        if not target and len(pending) == 1:
+            allnames = [n for t in intros.values() for n, _s in t if _plausible(n)]
+            if len(set(allnames)) == 1:
+                target, why = allnames[0], "全书唯一自称"
+        if target and target not in (d,):
+            chs = list(pending[d])
+            if table.bind(d, target, why=why, chapter=chs[0] if chs else ""):
+                stats["bound"] += 1
+            continue
+        # 剩下的是「还不确定」：留着，页面提示用户
+        if d not in table.unresolved:
+            table.unresolved.append(d)
+        stats["kept"] += 1
+
+    # 应用对应表到判定结果
+    applied = 0
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for e in ch.get("cast") or []:
+            n = e.get("name")
+            if n and table.canon(n) != n:
+                e["name"] = table.canon(n)
+                applied += 1
+        for b in (ch.get("blocks") or {}).values():
+            for k in ("pred", "suggest"):
+                n = b.get(k)
+                if n and n not in ("未定", "系统") and table.canon(n) != n:
+                    b[k] = table.canon(n)
+                    applied += 1
+        if ch.get("cast"):
+            ch["cast"] = _dedup_cast(ch["cast"])
+    stats["applied"] = applied
+    stats["bad"] = bad_map(table)
+    # 代称 → 真名的时序候选：只提示，绝不自动合。用户点了才 bind。
+    try:
+        cands = temporal_candidates(data, result, table)
+    except Exception:
+        cands = {}
+    # 身份泛称（法师/精灵…）若候选指向多个不同真名，且它自己
+    # 从来没有独立台词（pred 命中为 0），它就是「一群人的身份」而非一个人：
+    # 从名册里剔除，候选证据仍保留给用户逐句判断。有独立台词的（如本书
+    # 「教宗」真有 26 处 pred）必须留着——那是真值里的独立角色，不能一刀切。
+    # 判据只看身份词闭集 + 多真名 + 零 pred，不写死任何书名。
+    try:
+        generic = _pure_generic_aliases(cands, result, table)
+    except Exception:
+        generic = set()
+    if generic:
+        stats["generic"] = len(generic)
+        for ch in (result or {}).get("chapters", {}).values():
+            ch["cast"] = [e for e in (ch.get("cast") or [])
+                          if e.get("name") not in generic]
+            for b in (ch.get("blocks") or {}).values():
+                for k in ("pred", "suggest"):
+                    if b.get(k) in generic:
+                        b[k] = "未定"
+    # 每次重算整体覆盖：用户点过的条目已从 candidates 里删掉，不该再回来。
+    table.candidates = cands or {}
+    if cands:
+        stats["desc_candidates"] = sum(len(v) for v in cands.values())
+    # 待定角色表：前文只有代称/身份称呼、真名还没露的人。它是产物不是日志，
+    # 后文出现同位声明或时序指代时，下一轮会把人从表里移走。
+    try:
+        table.pending = pending_roster(data, result, table) or {}
+    except Exception:
+        table.pending = {}
+    if table.pending:
+        stats["pending"] = len(table.pending)
+    if save:
+        table.save()
+    return stats
+
+
+def selftest():
+    # ① 描述性指称要抽出来，泛指不要
+    assert mentions("穿红衣的男人站在门口") == ["穿红衣的男人"], mentions("穿红衣的男人站在门口")
+    assert "有的人" not in mentions("有的人天生含着金钥匙")
+    assert "这样的" not in mentions("这样的人才能活着")
+    assert mentions("戴银色面具的女人说道") == ["戴银色面具的女人"]
+    # 只在说话位置抽：叙述里的判断句不是指称
+    assert speech_mentions("穿红衣的男人说道：“别动。”") == ["穿红衣的男人"]
+    assert speech_mentions("坎贝尔公爵是一个正直的人。") == []
+    assert speech_mentions("看着眼前这个穿红衣的男人说道") == []   # 说话的不是这个男人
+    # 对白内容不能指代角色：这句里的「穿红衣的男人」是德亚说的，不是叙述者的指称
+    assert speech_mentions("德亚说道：") == []
+    assert "穿红衣的男人" not in speech_mentions("德亚说道：")
+    # 片段末尾才算说话人
+    assert _desc_at("穿红衣的男人低声") == "穿红衣的男人"
+    # 只认片段末尾：说话人是「德亚」，不是后面的状语
+    # （「德亚对着穿红衣的男人道」这种受话人，在调用本函数之前已由 role_discover._ADDR_TAIL 切掉）
+    assert _desc_at("德亚低声") == ""
+
+    # ①-b 裸代称：特征必须落在具象物上。放宽成「颜色 + 任意 0-3 字」时，
+    # 名字里的颜色字会被当特征——一本末世长篇里「叶展青两人」「青璇两个人」
+    # 「白两人」占了抽出结果前 20 的 7 个，噪声比信号多一倍。
+    assert mentions("两名黑衣人站在门口") == ["黑衣人"], mentions("两名黑衣人站在门口")
+    assert mentions("持枪人点了点头") == ["持枪人"], mentions("持枪人点了点头")
+    assert mentions("蒙面人退到墙角") == ["蒙面人"], mentions("蒙面人退到墙角")
+    for bad in ("叶展青两人走进来", "青璇两个人对视一眼", "白两人都笑了",
+                "握了人", "持的人", "青在机器人旁边"):
+        assert not mentions(bad), (bad, mentions(bad))
+    # 数量词短语（光头几人）与介词短语（X 对旁边的人）都不是「某个人」
+    assert not mentions("光头几人围了上来"), mentions("光头几人围了上来")
+    assert not speech_mentions("叶展青对旁边的人吩咐道：“关门。”")
+
+    # ② 自称：只认「我叫/称呼我为」，不认「我就是」
+    assert [n for n, _s in self_intro("我叫艾伦，魔女大人！")] == ["艾伦"]
+    assert [n for n, _s in self_intro("你可以称呼我为艾维斯")] == ["艾维斯"]
+    assert self_intro("我就是这样的人") == []
+    assert self_intro("我就是为了他才来找你") == []
+    assert self_intro("等我叫来的人还有明天那支冒险团队到了") == []   # 「等我叫」不是自称
+    assert self_intro("你应该称呼我为大人") == []                     # 称谓不是名字
+    assert [n for n, _s in self_intro("安东尼.奥斯丁，叫我安东尼就好")] == ["安东尼"]
+
+    # ③ 对应表：绑定、链式查、用户条目不被自动改
+    t = Table(None)
+    assert t.bind("穿红衣的男人", "张三", why="同章自称")
+    assert t.canon("穿红衣的男人") == "张三"
+    t.bind("张三", "张三.李四", why="x")
+    assert t.canon("穿红衣的男人") == "张三.李四"
+    t2 = Table(None)
+    t2.bind("黑袍人", "老王", src="user")
+    assert not t2.bind("黑袍人", "小李")            # 用户写过，不许自动盖
+    assert t2.canon("黑袍人") == "老王"
+    assert not t2.bind("老王", "黑袍人")            # 不许成环
+    # 用户断开过的，规则以后不许再合（人工高于规则）
+    t3 = Table(None)
+    t3.bind("梅维斯", "梅薇丝", why="同音")
+    t3.reject("梅维斯")
+    assert t3.canon("梅维斯") == "梅维斯" and "梅维斯" in t3.rejected
+    assert not t3.bind("梅维斯", "梅薇丝", why="同音")   # 规则再算一次也不许回来
+    assert t3.bind("梅维斯", "梅薇丝", src="user")       # 用户改主意可以再合
+    assert "梅维斯" not in t3.rejected and t3.canon("梅维斯") == "梅薇丝"
+
+    # ④ 交替说话是两个人的反证
+    bl = [{"pred": "甲"}, {"pred": "乙"}, {"pred": "甲"}]
+    assert _alternates(bl, "甲", "乙")
+    bl2 = [{"pred": "甲"}, {"pred": "甲"}, {"pred": ""}]
+    assert not _alternates(bl2, "甲", "乙")
+
+    # ⑤ 代称 → 真名：跨章时序候选，只出候选不合并
+    d6 = {"chapters": []}
+    r6 = {"chapters": {}}
+    for k in range(1, 6):
+        d6["chapters"].append({"title": "第%d章" % k, "paragraphs": [
+            {"line": k * 10, "kind": "dialogue",
+             "action_text": "黑衣人沉声道：", "speech_text": "走。"}]})
+        r6["chapters"]["第%d章" % k] = {"blocks": {str(k * 10): {"pred": "黑衣人"}}}
+    for k in range(6, 9):
+        d6["chapters"].append({"title": "第%d章" % k, "paragraphs": [
+            {"line": k * 10, "kind": "dialogue",
+             "action_text": "张三说道：", "speech_text": "我叫张三。"}]})
+        r6["chapters"]["第%d章" % k] = {"blocks": {str(k * 10): {"pred": "张三"}}}
+    t6 = Table(None)
+    c6 = temporal_candidates(d6, r6, t6)
+    assert c6.get("黑衣人") and c6["黑衣人"][0]["to"] == "张三", c6
+    assert "黑衣人" not in t6.aliases, "候选不许自动合并"
+    # 反例：同章并存 = 两个人
+    d7 = {"chapters": [
+        {"title": "第一章", "paragraphs": [
+            {"line": 1, "kind": "dialogue", "action_text": "黑衣人说道："},
+            {"line": 2, "kind": "dialogue", "action_text": "黑衣人说道："}]},
+        {"title": "第二章", "paragraphs": [
+            {"line": 5, "kind": "dialogue", "action_text": "黑衣人说道："},
+            {"line": 6, "kind": "dialogue", "action_text": "张三说道："}]}]}
+    r7 = {"chapters": {"第一章": {"blocks": {"1": {"pred": "黑衣人"}, "2": {"pred": "黑衣人"}}},
+                       "第二章": {"blocks": {"5": {"pred": "黑衣人"}, "6": {"pred": "张三"}}}}}
+    assert not temporal_candidates(d7, r7, Table(None)), "同章并存不该出候选"
+    # 反例：只出现一次的「那个人」是临时指代，不进候选
+    d8 = {"chapters": [
+        {"title": "第一章", "paragraphs": [
+            {"line": 1, "kind": "dialogue", "action_text": "黑衣人说道："}]},
+        {"title": "第二章", "paragraphs": [
+            {"line": 5, "kind": "dialogue", "action_text": "张三说道："}]}]}
+    r8 = {"chapters": {"第一章": {"blocks": {"1": {"pred": "黑衣人"}}},
+                       "第二章": {"blocks": {"5": {"pred": "张三"}}}}}
+    assert not temporal_candidates(d8, r8, Table(None)), "只出现一次不该出候选"
+
+    # ⑤ 端到端：张三前章说话，本章只以描述出现，下一章自称
+    data = {"chapters": [
+        {"title": "第一章", "paragraphs": [
+            {"line": 1, "action_text": "张三说道：", "speech_text": "我先走了。"},
+            {"line": 2, "action_text": "他推门出去。"}]},
+        {"title": "第二章", "paragraphs": [
+            {"line": 10, "action_text": "穿红衣的男人说道：", "speech_text": "别动。"},
+            {"line": 11, "action_text": "穿红衣的男人低声说道：", "speech_text": "我说了别动。"}]},
+        {"title": "第三章", "paragraphs": [
+            {"line": 20, "action_text": "张三说道：",
+             "speech_text": "我叫张三，你们可以叫我张三。"}]},
+    ]}
+    res = {"chapters": {
+        "第一章": {"cast": [{"name": "张三"}],
+                   "blocks": {"1": {"pred": "张三", "suggest": "张三"}}},
+        "第二章": {"cast": [{"name": "穿红衣的男人"}],
+                   "blocks": {"10": {"pred": "穿红衣的男人", "suggest": "穿红衣的男人"},
+                              "11": {"pred": "穿红衣的男人", "suggest": "穿红衣的男人"}}},
+        "第三章": {"cast": [{"name": "张三"}],
+                   "blocks": {"20": {"pred": "张三", "suggest": "张三"}}},
+    }}
+    tab = Table(None)
+    st = resolve(res, data, tab, save=False)
+    assert tab.canon("穿红衣的男人") == "张三", (st, tab.aliases)
+    names = {e["name"] for c in res["chapters"].values() for e in c["cast"]}
+    assert "穿红衣的男人" not in names, names
+    assert res["chapters"]["第二章"]["blocks"]["10"]["pred"] == "张三"
+    # ⑥ 结构归一（写法层面）：西式全名、称谓前缀；「国王/国王管家」不并
+    res2 = {"chapters": {"第一章": {
+        "cast": [], "blocks": {
+            "1": {"pred": "亚伯", "suggest": "亚伯"},
+            "2": {"pred": "亚伯.杜瓦尔", "suggest": "亚伯.杜瓦尔"},
+            "3": {"pred": "魔女梅薇丝", "suggest": "魔女梅薇丝"},
+            "4": {"pred": "梅薇丝", "suggest": "梅薇丝"},
+            "5": {"pred": "国王", "suggest": "国王"},
+            "6": {"pred": "国王管家", "suggest": "国王管家"},
+        }}}}
+    tab2 = Table(None)
+    bind_structural(res2, tab2)
+    assert tab2.canon("亚伯") == "亚伯.杜瓦尔", tab2.aliases
+    assert tab2.canon("魔女梅薇丝") == "梅薇丝", tab2.aliases
+    assert tab2.canon("国王管家") == "国王管家", tab2.aliases
+
+    # ⑦ 原文错字：只认同字换位与同音，读音不同的一律不碰
+    assert variant_evidence("卡尔米", "卡米尔") == "同字换位"
+    assert variant_evidence("阿尔奇", "阿奇尔") == "同字换位"
+    assert variant_evidence("梅维斯", "梅薇丝") == "同音两处"
+    assert variant_evidence("莎莉斯特", "莎莉丝特") == "同音"
+    assert variant_evidence("霍金", "霍根") == ""        # 金/根 不同音：不是错字
+    assert variant_evidence("雷蒙德", "雷克斯") == ""    # 蒙/克、德/斯 都不同音
+    assert variant_evidence("大祭司", "大主教") == ""    # 两种职位
+    assert variant_evidence("精灵少年", "精灵守卫") == ""
+    assert _is_role_word("众士兵") and _is_role_word("精灵村长")
+    assert not _is_role_word("卡米尔")
+    # 全文裁决：以第一次出现的写法为准
+    prof = {"卡尔米": {"n": 1, "first": 500, "chs": 1},
+            "卡米尔": {"n": 300, "first": 100, "chs": 40}}
+    assert _decide("卡尔米", "卡米尔", prof)[:2] == ("卡米尔", "卡尔米")
+    # 例外：首现只出现一次、后文全部一致 → 首现那处才是笔误，正名取后文
+    prof2 = {"三山": {"n": 1, "first": 10, "chs": 1},
+             "三珊": {"n": 40, "first": 400, "chs": 12}}
+    assert _decide("三山", "三珊", prof2)[:2] == ("三珊", "三山")
+    # 势均力敌 → 两个实体，不判
+    assert _decide("甲甲", "甲甲甲", {"甲甲": {"n": 100, "first": 1, "chs": 9},
+                                     "甲甲甲": {"n": 90, "first": 2, "chs": 9}}) is None
+
+    # ⑧ 端到端：错字并回正名，并在对应表里记下「原文写错」
+    ps = [{"line": 10 + k, "clean": "卡米尔说道。", "action_text": "卡米尔说道。",
+           "speech_text": ""} for k in range(10)]
+    data2 = {"chapters": [
+        {"title": "第一章", "paragraphs": ps},
+        {"title": "第二章", "paragraphs": [
+            {"line": 500, "clean": "卡尔米说道。", "action_text": "卡尔米说道。",
+             "speech_text": ""}]}]}
+    res3 = {"chapters": {
+        "第一章": {"cast": [{"name": "卡米尔"}],
+                   "blocks": {str(10 + k): {"pred": "卡米尔"} for k in range(10)}},
+        "第二章": {"cast": [{"name": "卡尔米"}],
+                   "blocks": {"500": {"pred": "卡尔米"}}}}}
+    tab3 = Table(None)
+    st3 = resolve(res3, data2, tab3, save=False)
+    assert tab3.canon("卡尔米") == "卡米尔", tab3.aliases
+    bd = bad_map(tab3)["卡米尔"]
+    assert bd[0]["form"] == "卡尔米" and bd[0]["line"] == 500 and bd[0]["n"] == 1, bd
+    assert st3["variant"] == 1, st3
+    assert "卡尔米" not in {e["name"] for c in res3["chapters"].values()
+                            for e in c["cast"]}
+
+    # ⑨ 批注文字：原文写法、为什么改、怎么改回，三件都要写清
+    bd2 = bad_map(tab3)["卡米尔"][0]
+    t = note_text("卡米尔", bd2)
+    assert "卡尔米" in t and "卡米尔" in t and "称呼对应" in t, t
+    assert "正文文字未改" in t, t
+    ns = variant_notes(data2, bad_map(tab3))
+    assert len(ns) == 1 and ns[0]["line"] == 500, ns
+    # 孤例首现的例外：批注要说明「以后文为准」，不能说「按首现定名」
+    t2 = note_text("三珊", {"form": "三山", "ev": "同音", "rule": "majority",
+                            "good_n": 40, "good_line": 400, "good_chs": 12})
+    assert "孤例" in t2 and "三山" in t2, t2
+    # 同段混写要如实说（11-10 已确认这不是「两个人」的反证，不能说「从不同段」）
+    t3b = note_text("卡米尔", bd2, co=2)
+    assert "混着写" in t3b and "从不在同一段" not in t3b, t3b
+    assert "从不在同一段" in t
+
+    # ⑩ 正文里的错写根本没成为角色（判定层直接按正名判了台词），也要能抓出来
+    ps2 = [{"line": 1 + k, "clean": "卡米尔说道。", "action_text": "卡米尔说道。",
+            "speech_text": ""} for k in range(10)]
+    ps2.append({"line": 40, "clean": "半精灵仆从卡尔米站在旁边。",
+                "action_text": "半精灵仆从卡尔米站在旁边。", "speech_text": ""})
+    data4 = {"chapters": [{"title": "第一章", "paragraphs": ps2}]}
+    res4 = {"chapters": {"第一章": {
+        "cast": [{"name": "卡米尔"}],
+        "blocks": {str(1 + k): {"pred": "卡米尔"} for k in range(10)}}}}
+    tab4 = Table(None)
+    st4 = resolve(res4, data4, tab4, save=False)
+    assert tab4.canon("卡尔米") == "卡米尔", (st4, tab4.aliases)
+    assert st4["variant"] == 1, st4
+    n4 = variant_notes(data4, bad_map(tab4))
+    assert len(n4) == 1 and n4[0]["line"] == 40, n4
+
+    # ⑪ 待定角色表：前文只有代称 / 身份称呼 / 简称的人，要单独列出来
+    def _mk(texts, pred=None):
+        ps = [{"line": i + 1, "kind": "dialogue", "action_text": t,
+               "speech_text": "嗯。"} for i, t in enumerate(texts)]
+        dd = {"chapters": [{"title": "第一章", "paragraphs": ps}]}
+        rr = {"chapters": {"第一章": {
+            "cast": [{"name": pred}] if pred else [],
+            "blocks": {str(i + 1): {"pred": pred} for i in range(len(texts))}}}}
+        return dd, rr
+
+    # 代称：全书没出现真名 → 待定
+    d7, r7 = _mk(["黑衣人沉声道："] * 3, "黑衣人")
+    p7 = pending_roster(d7, r7, Table(None))
+    assert "黑衣人" in p7 and p7["黑衣人"]["status"] == "待定", p7
+
+    # 身份称呼：含亲属词 → 待定（用户口径：这也是角色名）
+    d8, r8 = _mk(["马超妈妈连声问道："] * 3, "马超妈妈")
+    p8 = pending_roster(d8, r8, Table(None))
+    assert "马超妈妈" in p8 and "身份称呼" in p8["马超妈妈"]["ev"], p8
+
+    # 简称 ⊂ 全称：都指一个人 → 提示可以合，但不自动合
+    p9 = pending_roster(
+        {"chapters": [{"title": "第一章", "paragraphs": []},
+                      {"title": "第二章", "paragraphs": []}]},
+        {"chapters": {
+            "第一章": {"cast": [{"name": "飞云"}],
+                     "blocks": {"1": {"pred": "飞云"}, "2": {"pred": "飞云"},
+                                "3": {"pred": "飞云"}}},
+            "第二章": {"cast": [{"name": "熊猫飞云"}],
+                     "blocks": {"4": {"pred": "熊猫飞云"}}}}},
+        Table(None))
+    assert p9.get("飞云", {}).get("may") == "熊猫飞云", p9
+
+    # 同章并存：两个人，不许提示合并
+    p10 = pending_roster(
+        {"chapters": [{"title": "第一章", "paragraphs": []}]},
+        {"chapters": {"第一章": {"cast": [{"name": "飞云"}, {"name": "熊猫飞云"}],
+                               "blocks": {"1": {"pred": "飞云"},
+                                          "2": {"pred": "熊猫飞云"},
+                                          "3": {"pred": "飞云"},
+                                          "4": {"pred": "熊猫飞云"}}}}},
+        Table(None))
+    assert "飞云" not in p10, p10
+
+    # 原文同位声明：直接合，且理由写进对应表
+    d11 = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "kind": "dialogue", "action_text": "长发女，也就是红姐，说道：",
+         "speech_text": "快走。"}]}]}
+    r11 = {"chapters": {"第一章": {"cast": [{"name": "红姐"}],
+                                "blocks": {"1": {"pred": "红姐"}}}}}
+    t11 = Table(None)
+    resolve(r11, d11, t11, save=False)
+    assert t11.canon("长发女") == "红姐", t11.aliases
+    assert "原文声明" in (t11.aliases.get("长发女") or {}).get("why", ""), t11.aliases
+    # 定义句不许当命名：「巨人丧尸，也就是爆裂者」——爆裂者不是角色
+    d12 = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "kind": "dialogue", "action_text": "巨人丧尸，也就是爆裂者，很凶。",
+         "speech_text": "嗯。"}]}]}
+    r12 = {"chapters": {"第一章": {"cast": [{"name": "刘明宇"}],
+                                "blocks": {"1": {"pred": "刘明宇"}}}}}
+    t12 = Table(None)
+    resolve(r12, d12, t12, save=False)
+    assert "巨人丧尸" not in t12.aliases, t12.aliases
+
+    # ⑫ 候选必须带出处和上下文：用户看得懂「凭什么认为是一个人」
+    ps13 = [
+        {"line": 1, "kind": "dialogue", "action_text": "黑袍人低声道：",
+         "speech_text": "别出声。", "clean": "黑袍人低声道：「别出声。」"},
+        {"line": 2, "kind": "dialogue", "action_text": "黑袍人又问道：",
+         "speech_text": "是谁？", "clean": "黑袍人又问道：「是谁？」"},
+    ]
+    ps14 = [
+        {"line": 3, "kind": "dialogue", "action_text": "教宗李三丰注视着门口，说道：",
+         "speech_text": "进来。", "clean": "教宗李三丰注视着门口，说道：「进来。」"},
+        {"line": 4, "kind": "dialogue", "action_text": "李三丰点头道：",
+         "speech_text": "好。", "clean": "李三丰点头道：「好。」"},
+    ]
+    d13 = {"chapters": [{"title": "第一章", "paragraphs": ps13},
+                        {"title": "第二章", "paragraphs": ps14}]}
+    r13 = {"chapters": {
+        "第一章": {"cast": [{"name": "黑袍人"}],
+                 "blocks": {"1": {"pred": "黑袍人"}, "2": {"pred": "黑袍人"}}},
+        "第二章": {"cast": [{"name": "教宗"}, {"name": "李三丰"}],
+                 "blocks": {"3": {"pred": "李三丰"}, "4": {"pred": "李三丰"}}}}}
+    c13 = temporal_candidates(d13, r13, Table(None))
+    seq = [x for x in c13.get("黑袍人", []) if x["to"] == "李三丰"]
+    assert seq and seq[0]["basis"] == "时序接替", c13
+    ev = seq[0]["ev"]
+    assert ev["from"][0]["line"] == 1 and "黑袍人" in ev["from"][0]["text"], ev
+    assert ev["to"][0]["line"] == 3 and "李三丰" in ev["to"][0]["text"], ev
+    co = [x for x in c13.get("教宗", []) if x["to"] == "李三丰"]
+    assert co and co[0]["basis"] == "同位连写", c13
+    assert "教宗李三丰" in co[0]["why"], co
+    assert co[0]["ev"]["from"][0]["line"] == 3, co
+    p13 = pending_roster(d13, r13, Table(None))
+    assert p13["黑袍人"]["samples"][0]["line"] == 1, p13
+
+    # ⑬ 纯泛称剔除：「法师」候选指向多真名、自己零台词 → 不是角色；
+    #     「教宗」虽有同类候选但自己有台词 → 真值里的独立角色，必须留。
+    dg = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "action_text": "王国首席法师艾维斯注视着众人，说道：",
+         "speech_text": "是我。"},
+        {"line": 2, "action_text": "九环大法师伊尔文缓缓起身，说道：",
+         "speech_text": "你去吧。"}]}]}
+    rg = {"chapters": {"第一章": {
+        "cast": [{"name": "法师"}, {"name": "艾维斯"}, {"name": "伊尔文"}],
+        "blocks": {"1": {"pred": "艾维斯"}, "2": {"pred": "伊尔文"}}}}}
+    t14 = Table(None)
+    st14 = resolve(rg, dg, t14, save=False)
+    assert st14.get("generic") == 1, st14
+    names14 = [e["name"] for e in rg["chapters"]["第一章"]["cast"]]
+    assert "法师" not in names14 and "艾维斯" in names14, names14
+    # 反例：有独立台词的身份词不删
+    dg2 = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "action_text": "教宗说道：", "speech_text": "神在上。"},
+        {"line": 2, "action_text": "教宗柯尔卡迪二世走近，说道：", "speech_text": "是我。"},
+        {"line": 3, "action_text": "教宗格莉丝塔芙走近，说道：", "speech_text": "你去。"}]}]}
+    rg2 = {"chapters": {"第一章": {
+        "cast": [{"name": "教宗"}, {"name": "柯尔卡迪二世"}, {"name": "格莉丝塔芙"}],
+        "blocks": {"1": {"pred": "教宗"}, "2": {"pred": "柯尔卡迪二世"},
+                   "3": {"pred": "格莉丝塔芙"}}}}}
+    st15 = resolve(rg2, dg2, Table(None), save=False)
+    assert not st15.get("generic"), st15
+    assert any(e["name"] == "教宗" for e in rg2["chapters"]["第一章"]["cast"])
+
+    # ⑭ 身份词带前缀：完整称呼作候选，身份作别名、人名作主名。
+    df = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "action_text": "晨曦教会的教宗柯尔卡迪二世注视着宫殿，感叹道：",
+         "speech_text": "奢华。"},
+        {"line": 2, "action_text": "命途教会的教宗萨尔福摇头道：", "speech_text": "不可。"}]}]}
+    rf = {"chapters": {"第一章": {
+        "cast": [{"name": "教宗"}, {"name": "柯尔卡迪二世"}, {"name": "萨尔福"}],
+        "blocks": {"1": {"pred": "柯尔卡迪二世"}, "2": {"pred": "萨尔福"}}}}}
+    cf = temporal_candidates(df, rf, Table(None))
+    assert set(cf) == {"晨曦教会的教宗", "命途教会的教宗"}, cf
+    assert cf["晨曦教会的教宗"][0]["to"] == "柯尔卡迪二世", cf
+    assert cf["命途教会的教宗"][0]["basis"] == "同位连写", cf
+
+    print("role_alias selftest: 通过（描述指称/自称/对应表/反证/结构归一/"
+          "原文错字/同位声明/待定角色表/候选证据/纯泛称剔除/身份前缀/端到端）")
+
+
+if __name__ == "__main__":
+    selftest()

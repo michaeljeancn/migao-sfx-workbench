@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""应用设置：读写 `%APPDATA%\\米糕声音坊\\音效工作台\\设置.json`。
+"""应用设置：读写 `%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json`。
 
 设置放**用户目录**而不是项目目录，因为模型路径、API 端点、密钥都是「这台机器」的属性：
 同一份书稿换台机器，模型在哪、用什么服务，本来就该重新确认。书味/处置这类
@@ -35,7 +35,13 @@ DEFAULTS = {
 
 def app_dir():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "米糕声音坊", "音效工作台")
+    return os.path.join(base, "米糕声音坊", "文稿工作台")
+
+
+def legacy_path():
+    """改名前的目录（音效工作台）。老用户的模型路径与接口密钥都在这里，不能丢。"""
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "米糕声音坊", "音效工作台", "设置.json")
 
 
 def path():
@@ -80,13 +86,13 @@ def normalize(d):
 
 def load():
     """读设置。文件不在/坏了都返回默认值——设置不该拦住用户干活。"""
-    p = path()
-    try:
-        with open(p, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        raw = {}
-    return normalize(raw)
+    for p in (path(), legacy_path()):   # 首次启动读改名前的目录，改一次设置就迁到新目录
+        try:
+            with open(p, encoding="utf-8") as f:
+                return normalize(json.load(f))
+        except (OSError, ValueError):
+            continue
+    return normalize({})
 
 
 def api_key(cfg=None):
@@ -165,7 +171,7 @@ def public(cfg=None):
 
 def main():
     import argparse
-    ap = argparse.ArgumentParser(description="音效工作台 · 设置（读写 %%APPDATA%% 下的 设置.json）")
+    ap = argparse.ArgumentParser(description="文稿工作台 · 设置（读写 %%APPDATA%% 下的 设置.json）")
     ap.add_argument("--show", action="store_true", help="打印当前设置（不含密钥）")
     ap.add_argument("--path", action="store_true", help="打印设置文件路径")
     ap.add_argument("--set", default="", help="用一段 JSON 覆盖保存，如 '{\"llm\":{\"mode\":\"remote\"}}'")

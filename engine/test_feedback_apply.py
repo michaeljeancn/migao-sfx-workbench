@@ -15,6 +15,7 @@ import datafiles
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +37,52 @@ REVIEW_PAGE = "评审_主书_第一章.html"
 TMP = "_t_verify"
 NEW_TEXT = "更闷的布料摩擦声"
 
+# 用户删光项目文件后也要能测：本地样例不可用时就地造一份最小文稿。
+FIXTURE_LINES = [
+    "第一章 试验场",
+    "　　清晨的阳光照进房间，鸟鸣稀疏。",
+    "　　他停了一下，没有立刻说话。",
+    "　　屋里很静。",
+    "　　他在原地想了一会儿。",
+    "　　走廊尽头没有人。",
+    "　　林澈推开木门，门轴吱呀。",
+    "　　他抬起头。",
+    "　　又低下头。",
+    "　　远处似乎有人走过。",
+    "　　他等了几秒。",
+    "　　林澈走过地板，脚步声清晰。",
+    "　　他没有回头。",
+    "　　墙上的钟停在八点。",
+    "　　窗外的光更暗了。",
+    "　　他继续向前。",
+    "　　林澈倒了一杯水，水声很轻。",
+    "　　他喝了一口。",
+    "　　桌角有一道旧划痕。",
+    "　　他用手摸了摸。",
+    "　　他想起点什么。",
+    "　　远处敲响三下钟声。",
+    "　　没有人回答。",
+    "　　他看向门口。",
+    "　　走廊依然空着。",
+    "　　他深吸一口气。",
+    "　　林澈听见电话响起，铃声急促。",
+    "　　他接起电话。",
+    "　　听筒里只有电流声。",
+    "　　他说了一声喂。",
+    "　　对方没有出声。",
+    "　　林澈摔碎了杯子。",
+    "　　他后退一步。",
+    "　　雷声响起。",
+    "　　他站在门口没有动。",
+    "　　四周又安静下来。",
+    "　　远处传来一阵风声。",
+    "　　他站在门口没有动。",
+    "　　四周又安静下来。",
+    "　　酒杯落地，玻璃碎裂。",
+    "　　他没有说话。",
+    "　　剑光一闪，寒芒刺眼。",
+]
+
 sys.path.insert(0, HERE)
 import render_docx as rd         # noqa: E402
 import apply_feedback as af      # noqa: E402
@@ -43,25 +90,53 @@ import precision                 # noqa: E402
 import tone_layer                # noqa: E402
 
 
-def current_md():
-    """评审页里引用的建议文档就是当前流水线用的那份，跟着它走，不写死版本号。
+def build_fixture():
+    """没有本机项目文件时，造一份通用测试稿 + 建议文档 + 反馈模板。"""
+    td = tempfile.mkdtemp(prefix="migao_fbtest_")
+    script = os.path.join(td, "测试书.txt")
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(FIXTURE_LINES) + "\n")
+    md = os.path.join(td, "建议文档.md")
+    out = subprocess.run(
+        [sys.executable, "sfx_tool.py", script, "--out", md,
+         "--offline", "--mode", "rule"],
+        cwd=HERE, capture_output=True, text=True, encoding="utf-8")
+    if out.returncode or not os.path.exists(md):
+        raise SystemExit("造测试建议文档失败：\n" + out.stdout + out.stderr)
+    review_dir = os.path.join(td, "评审")
+    os.makedirs(review_dir, exist_ok=True)
+    data_out = os.path.join(review_dir, "评审数据.json")
+    html = os.path.join(review_dir, "样章评审.html")
+    out = subprocess.run(
+        [sys.executable, "review_harness.py", "--script", script, "--md", md,
+         "--chapter", "1", "--grade", "精配", "--sfx", "auto",
+         "--tone", "auto", "--out", html, "--data-out", data_out],
+        cwd=HERE, capture_output=True, text=True, encoding="utf-8")
+    tpl = os.path.join(review_dir, "feedback_template.json")
+    if out.returncode or not os.path.exists(tpl):
+        raise SystemExit("造测试反馈模板失败：\n" + out.stdout + out.stderr)
+    return md, script, tpl
 
-    统一走 release_app.review_meta()：评审页已改成「空壳 + __loadReview 注入」，
-    旧的 `var META={...}` 正则只能拿到占位空对象。
-    """
+
+def resolve_samples():
+    """优先用本机现有评审数据；用户删光项目文件后自动退回自造夹具。"""
     import release_app as ra
     md = (ra.review_meta() or {}).get("md") or ""
-    if not md or not os.path.exists(md):
-        raise SystemExit("评审页引用的建议文档不存在：%r（先跑 review_harness.py）" % md)
-    return os.path.basename(md)
+    tpl = os.path.join(HERE, "feedback_template.json")
+    if md and os.path.exists(md) and os.path.exists(tpl):
+        return os.path.basename(md), SCRIPT, tpl
+    return build_fixture()
 
 
-def load_plan(md):
-    data = rd.load_script(SCRIPT, _up("角色分配表.md"))
+def load_plan(md, script_path):
+    roles = _up("角色分配表.md")
+    if not os.path.exists(roles):
+        roles = None
+    data = rd.load_script(script_path, roles)
     mat = datafiles.load(os.path.join(HERE, "sfx_material.json"))
-    cfg = rd.config_for(mat, SCRIPT, md)
-    tone = tone_layer.resolve_tone("auto", SCRIPT)
-    bgms, _ = rd.bgm_for_book(md, SCRIPT, mat)
+    cfg = rd.config_for(mat, script_path, md)
+    tone = tone_layer.resolve_tone("auto", script_path)
+    bgms, _ = rd.bgm_for_book(md, script_path, mat)
     return precision.build_graded_plan(data["chapters"][0], bgms, cfg, "advanced",
                                        tone=tone)
 
@@ -77,17 +152,12 @@ def strip_prefix(t):
 
 
 def main():
-    MD = current_md()
-    tpl_path = os.path.join(HERE, "feedback_template.json")
-    if not os.path.exists(tpl_path):
-        # 这个模板是 review_harness 每跑一次就覆写的产物（带真实书名与本机路径），
-        # 不入库；新克隆的仓库要先在界面里生成一次样章评审才有。
-        print("没有 feedback_template.json：先在界面里生成一次样章评审（或跑 review_harness.py）再测")
-        return 2
+    MD, script_for_test, tpl_path = resolve_samples()
     tpl = json.load(open(tpl_path, encoding="utf-8"))
     SFX_KINDS = ("sfx", "sfx_combo", "sfx_scene")
-    E = [e for e in tpl["entries"] if e.get("text") and e.get("kind") in SFX_KINDS]
-    before, after_plan, _counts = load_plan(MD)
+    ALL = [e for e in tpl["entries"] if e.get("text")]
+    E = [e for e in ALL if e.get("kind") in SFX_KINDS]
+    before, after_plan, _counts = load_plan(MD, script_for_test)
 
     flat = Counter(t for v in before.values() for _, t in v)
 
@@ -97,77 +167,49 @@ def main():
     def anywhere(text):
         return any(t == text for v in before.values() for _, t in v)
 
-    by_line = {}
-    for e in E:
-        by_line.setdefault(e["line"], []).append(e)
-
     used = set()
 
-    def unique_line(pool):
-        # 样本必须「文本 + 行号」都还在当前计划里：模板是某次评审的产物，
-        # 建议文档重新生成后行号会漂移。只验文本会把 keep 挑到空行上，
-        # 而新增又正好插进那一行，于是「保留」的两条断言自相矛盾（11-25 实测）。
+    def pick(pool, ok=lambda e: True):
+        """样本必须「文本 + 行号」都还在当前计划里，且各用例不抢同一行。"""
         for e in pool:
-            if (len(by_line[e["line"]]) == 1 and e["line"] not in used
-                    and present(e["line"], e["text"])):
+            if (e["line"] not in used and present(e["line"], e["text"])
+                    and ok(e)):
                 used.add(e["line"])
                 return e
         return None
 
-    keep = unique_line(E)
+    # 保留用音效/场景类；改描述可用音乐，不占用稀缺的单点音效样本。
+    keep = pick(E, lambda e: flat.get(e["text"]) == 1)
     if not keep:
-        raise SystemExit("样本不足：找不到独占一行的建议")
+        raise SystemExit("样本不足：找不到可用的保留建议")
     keep_line, keep_text = keep["line"], keep["text"]
 
-    move = next((e for e in E if e["line"] >= 4 and flat.get(e["text"]) == 1
-                 and present(e["line"], e["text"])
-                 and not present(e["line"] - 2, e["text"]) and e["line"] not in used), None)
+    move = pick(E, lambda e: e["line"] >= 4 and flat.get(e["text"]) == 1
+                and not present(e["line"] - 2, e["text"]))
     if not move:
         raise SystemExit("样本不足：找不到可移动的唯一建议")
-    used.add(move["line"])
 
-    rew = next((e for e in E if flat.get(e["text"]) == 1
-                and present(e["line"], e["text"]) and e["line"] not in used), None)
+    rew = pick(E, lambda e: flat.get(e["text"]) == 1)
     if not rew:
         raise SystemExit("样本不足：找不到唯一的可改写建议")
-    used.add(rew["line"])
 
-    # 单条删除只测「单独音效」：场景搭建/组合是整块建议，不属于逐条删除的语义
-    dele = next((e for e in E if e["kind"] == "sfx" and flat.get(e["text"]) == 1
-                 and present(e["line"], e["text"]) and e["line"] not in used), None)
+    # 单条删除只测「单独音效」：场景搭建/组合是整块建议，不属于逐条删除的语义；
+    # 含逗号的那条留给「按词删除」，用例之间不抢同一行。
+    dele = pick([e for e in E if e["kind"] == "sfx" and "，" not in e["text"]],
+                lambda e: flat.get(e["text"]) == 1)
     if not dele:
         raise SystemExit("样本不足：找不到唯一的可删除单条音效")
-    used.add(dele["line"])
 
-    # 按词删除：同一行有两条以上，挑一条抽词
-    # 注意：模板是某次评审的产物，规则改过之后里面可能残留「现在已不再生成」的建议。
+    # 按词删除：从含逗号的单条音效里取最后一个声音，另一条无关建议必须留着。
     # 目标词必须真的出现在当前成品里，否则测的不是补丁而是过期样本。
-    word = None
-    for line, items in sorted(by_line.items()):
-        if len(items) >= 2 and line not in used \
-                and all(x.get("kind") in SFX_KINDS for x in items):
-            cand = items[-1]
-            phrase = strip_prefix(cand["text"])
-            if phrase and len(phrase) >= 2 and present(cand["line"], cand["text"]) \
-                    and all(phrase not in x["text"] for x in items[:-1]):
-                word = (cand, phrase, items[:-1])
-                used.add(line)
-                break
-    if not word:
-        # 新版规则会把同一行的多个声音合并成一条，退而验证「只摘点名的那种」：
-        # 从一条含逗号的建议里取最后一个声音做目标词，另一条无关建议必须留着。
-        cand = next((e for e in E if e["kind"] == "sfx" and "，" in e["text"]
-                     and e["line"] not in used and present(e["line"], e["text"])), None)
-        if cand:
-            segs = [x for x in strip_prefix(cand["text"]).split("，") if len(x) >= 2]
-            sib = next((e for e in E if e is not cand and segs
-                        and all(x not in e["text"] for x in segs)), None)
-            if segs and sib:
-                word = (cand, segs[-1], [sib])
-                used.add(cand["line"])
-    if not word:
+    cand = pick([e for e in E if e["kind"] == "sfx" and "，" in e["text"]],
+                lambda e: flat.get(e["text"]) == 1)
+    segs = [x for x in strip_prefix(cand["text"]).split("，") if len(x) >= 2] if cand else []
+    sib = next((e for e in ALL if cand and e is not cand and segs
+                and all(x not in e["text"] for x in segs)), None)
+    if not (cand and segs and sib):
         raise SystemExit("样本不足：找不到可用于按词删除的建议")
-    word_ent, phrase, siblings = word
+    word_ent, phrase, siblings = cand, segs[-1], [sib]
     hits_before = sum(1 for v in before.values() for _, t in v if phrase in t)
 
     # 新增：找一行当前没有任何建议

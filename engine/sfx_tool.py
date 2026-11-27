@@ -920,7 +920,7 @@ def detect_time_jumps(lines):
 def render_markdown(chapters, custom_sites, src_path, mode_label="规则预筛（零算力）",
                     time_jumps=None, reference=None,
                     bgm_gap=60, bgm_min_span=5, bgm_max_span=150, bgm_window=3,
-                    offline=None):
+                    offline=None, limit_lines=None):
     L = []
     point_n = sum(1 for c in chapters for x in c["cues"] if x["action"])
     env_n = sum(len(build_env_segments([c])) for c in chapters)
@@ -931,6 +931,9 @@ def render_markdown(chapters, custom_sites, src_path, mode_label="规则预筛�
     L.append("")
     L.append(f"- 源文件：`{os.path.basename(src_path)}`")
     L.append(f"- 分析模式：{mode_label}")
+    # 写了「前 N 行」的 md 只覆盖样章，引擎据此判断能不能复用：评审要的是
+    # 前几章，出稿要的是全书，两者不能互相顶替。
+    L.append(f"- 覆盖范围：{('前 %d 行' % limit_lines) if limit_lines else '全书'}")
     L.append(f"- 章节数：{len(chapters)}，瞬时音效线索：{point_n}，环境铺底段：{env_n}，配乐段落：{bgm_n}")
     L.append(f"- 搜索站点：默认 A 组（国内可直接访问：Pixabay / OpenGameArt / ZapSplat / Incompetech）")
     if reference:
@@ -1256,7 +1259,7 @@ def main():
                          time_jumps=time_jumps, reference=reference,
                          bgm_gap=args.bgm_gap, bgm_min_span=args.bgm_min_span,
                          bgm_max_span=args.bgm_max_span, bgm_window=args.bgm_window,
-                         offline=args.offline)
+                         offline=args.offline, limit_lines=args.limit_lines)
 
     out = args.out or (os.path.splitext(args.input)[0] + "_音效建议.md")
     with open(out, "w", encoding="utf-8") as f:

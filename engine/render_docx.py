@@ -55,6 +55,7 @@ import scene_bed
 import sfx_events
 import tone_layer
 import tone_schema as TS
+import voice_ann as VA
 from parse_script_docx import load_script
 
 ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -1389,6 +1390,14 @@ def main():
     _pdir = os.path.dirname(os.path.abspath(a.md)) if a.md else ""
     _patch_dir = a.patch_dir or os.path.join(_pdir, "评审", "反馈补丁")
     _patches = judge.patches_from_dir(_patch_dir)
+    # 人工选段标注：即使判断层没跑（模型离线），也要按标注撤掉人声音效。
+    _anns = VA.load(_pdir) if _pdir else {"annotations": []}
+    _levels = {}
+    try:
+        with open(os.path.join(_pdir, "角色判定.json"), encoding="utf-8") as _f:
+            _levels = VA.levels_from_result(json.load(_f))
+    except Exception:
+        pass
     _jhit = 0
     for ch in targets:
         # 章号按全书取（不是循环序号）：--chapter N 时 targets 只有一章，
@@ -1406,8 +1415,19 @@ def main():
             _mood = judge.get_mood(_pdir, _no) if _pdir else ""
         except Exception:
             _mood = ""
+        _va = VA.for_chapter(_anns, ch.get("title"))
         _jv = judge.cached_verdict(_pdir, ch, None, _patches,
-                                   gkey or "", mood=_mood) if _pdir else None
+                                   gkey or "", mood=_mood,
+                                   voice=VA.signature(_va)) if _pdir else None
+        if _va:
+            try:
+                _vsc = sfx_events.detect_scenes(ch["paragraphs"], cfg)
+                _vev = sfx_events.detect_events(
+                    ch["paragraphs"], ch.get("cast"), cfg, scenes=_vsc,
+                    sfx_families=tone_layer.sfx_families(sfx_profile))
+                _jv = VA.apply_to_verdict(_jv, VA.drops(_va, _vev, _levels))
+            except Exception:
+                pass                      # 标注是优化项，绝不中断出稿
         if _jv:
             _jhit += 1
         # 逐章基调 → 场景长音效的氛围句。

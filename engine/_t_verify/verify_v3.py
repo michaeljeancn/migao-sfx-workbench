@@ -98,8 +98,16 @@ def main():
     bgms, _ = R.bgm_for_book(os.path.join(PDIR, "建议文档.md"), src, None)
     card = judge._card_of(judge.load_tone_card(PDIR))
     lib = tone_layer.load_tone()
-    ch = data["chapters"][0]
-    bg = [b for b in bgms if ch["line"] <= b["start"] <= ch["paragraphs"][-1]["line"]]
+    # 不假设第一章就有配乐段：有的书开头几章是纯叙事，规则层在那里不出 bgm
+    # （实测某 255 章原稿全书只有 11 段配乐，第一段在第 3875 行，第一章根本没有）。
+    # 取第一个真的有 bgm 的章来验文案，验证的是「文案」，不是「哪一章」。
+    bg, ch = [], None
+    for c in data["chapters"]:
+        hit = [b for b in bgms if c["line"] <= b["start"] <= c["paragraphs"][-1]["line"]]
+        if hit:
+            bg, ch = hit, c
+            break
+    chk(bool(bg), "全书至少有一章取得到配乐段", (len(data["chapters"]), len(bgms)))
     BAN = ["弦乐", "管弦", "大提琴", "铜管", "木管", "定音鼓", "小号", "钢琴",
            "吉他", "贝斯", "鼓机", "合成器", "马林巴", "木琴", "拨奏",
            "riff", "双踩", "失真", "音色", "和声", "旋律线", "本书风格"]

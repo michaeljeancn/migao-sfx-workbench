@@ -7,7 +7,7 @@
   项目名可编辑、独立于原稿文件名；工程配置里始终记着每份原稿的真实路径与文件名。
 - 风格基调 / 样章 / 评审 / 只适用这份原稿的约束词 / 逐行推荐表等过程材料，
   优先放原稿所在目录下的项目子目录；放不下（只读、权限、网络盘）时
-  回落到 Windows 规范位置 %APPDATA%\\米糕声音坊\\音效工作台\\项目\\<项目名>。
+  回落到 Windows 规范位置 %APPDATA%\\米糕声音坊\\文稿工作台\\项目\\<项目名>。
 - 所有过程文档必须能反查原稿：每个产物都带 project_id / source_sha256 / line_base，
   供后续 Reaper 脚本或 VST3 按行号索引。
 
@@ -25,14 +25,16 @@ import time
 import unicodedata
 
 SCHEMA = "migao.project/1"
-PROJECT_DIR_SUFFIX = ".音效工作台"
-APPDATA_PARTS = ("米糕声音坊", "音效工作台", "项目")
+PROJECT_DIR_SUFFIX = ".文稿工作台"
+APPDATA_PARTS = ("米糕声音坊", "文稿工作台", "项目")
+# 改名前的目录名：只用于读，不用于写（老项目的索引还在那里）
+LEGACY_APPDATA_PARTS = ("米糕声音坊", "音效工作台", "项目")
 INDEX_NAME = "项目索引.json"
 PROJECT_FILE = "项目.json"
 ARTIFACT_INDEX = "产物登记.json"
 
 SOURCE_EXTS = (".txt", ".md", ".markdown", ".docx", ".doc", ".odt")
-OUTPUT_SUFFIX = "_音效音乐建议.docx"
+OUTPUT_SUFFIX = "_画本_音效标注.docx"
 
 # 流程七步的阶段值（用户 2026-11-12 给的目标工作流）
 STAGES = ("opened", "identified", "toned", "sampled", "reviewed", "delivered")
@@ -383,14 +385,19 @@ def register_artifact(project: dict, key: str, path: str, kind: str = "") -> dic
 
 
 def read_index() -> list[dict]:
-    p = os.path.join(appdata_root(), INDEX_NAME)
-    if not os.path.isfile(p):
-        return []
-    try:
-        with io.open(p, encoding="utf-8") as f:
-            return json.load(f).get("projects", [])
-    except (OSError, ValueError):
-        return []
+    """最近项目索引。改名后新目录里没有时，回退读旧目录，别让「最近打开」凭空清空。"""
+    cands = [os.path.join(appdata_root(), INDEX_NAME)]
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    cands.append(_norm(os.path.join(base, *LEGACY_APPDATA_PARTS, INDEX_NAME)))
+    for p in cands:
+        if not os.path.isfile(p):
+            continue
+        try:
+            with io.open(p, encoding="utf-8") as f:
+                return json.load(f).get("projects", [])
+        except (OSError, ValueError):
+            continue
+    return []
 
 
 def touch_index(project: dict) -> str:
@@ -504,7 +511,7 @@ def _selftest() -> None:
         assert got["primary"] == 1
         cs2 = cli_commands(got)
         assert src2 in cs2["identify"], cs2["identify"]
-        assert "续篇 第二章_音效音乐建议.docx" in cs2["deliver"], cs2["deliver"]
+        assert "续篇 第二章_画本_音效标注.docx" in cs2["deliver"], cs2["deliver"]
         remove_source(got, 1)
         assert len(got["sources"]) == 1 and got["primary"] == 0
 

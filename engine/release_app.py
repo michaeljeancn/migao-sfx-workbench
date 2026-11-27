@@ -332,7 +332,37 @@ def bgm_count(md_path):
     return int(m.group(1)) if m else 0
 
 
+def _check_engine_steps():
+    """发布闸门：外壳 step 白名单必须与引擎 STEPS 同步，否则页面按钮会报 BadStep。"""
+    import re
+    eng = io.open(os.path.join(PROTO, "migao_engine.py"), encoding="utf-8").read()
+    m = re.search(r'^STEPS\s*=\s*\(([^)]*)\)', eng, re.M)
+    if not m:
+        die("引擎 migao_engine.py 找不到 STEPS 定义，无法核对 step 白名单")
+    steps = re.findall(r'"([a-z_]+)"', m.group(1))
+    zig = io.open(os.path.join(SHELL, "src", "main.zig"), encoding="utf-8").read()
+    m2 = re.search(r'engine_steps\s*=\s*\[_\]\[\]const u8\{([^}]*)\}', zig)
+    if not m2:
+        die("外壳 main.zig 找不到 engine_steps 白名单")
+    allowed = re.findall(r'"([a-z_]+)"', m2.group(1))
+    miss = [x for x in steps if x not in allowed]
+    if miss:
+        die("外壳 step 白名单缺 %s：页面点对应按钮会报 BadStep。"
+            "补 shell/src/main.zig 的 engine_steps 后重新发布。" % ", ".join(miss))
+    log("\u00b7 \u5f15\u64ce/\u5916\u58f3 step \u767d\u540d\u5355\u4e00\u81f4\uff1a%s" % ", ".join(steps))
+    # 命令数组长度闸门：新增 bridge 命令忘了改 makeHandlers 的固定长度会编译失败。
+    hm = re.search(r"fn makeHandlers\(app: \*App\) \[(\d+)\]native_sdk\.bridge\.Handler \{\r?\n(.*?)\n\}", zig, re.S)
+    if hm:
+        declared = int(hm.group(1))
+        actual = hm.group(2).count(".invoke_fn =")
+        if declared != actual:
+            die("外壳 main.zig 的 makeHandlers 声明 %d 个命令，实际注册了 %d 个："
+                "加命令后要把返回类型长度同步改成 %d。" % (declared, actual, actual))
+        log("\u00b7 外壳 bridge \u547d\u4ee4\u6570\u4e00\u81f4\uff1a%d" % actual)
+
+
 def step_freshness(regen=False):
+    _check_engine_steps()
     """内容新鲜度闸门：防止「页面看着是新的、里面数据是中午算的」。
 
     判据是**语义内容**而不是 mtime：取产物生成时刻的 git 快照，比对当前引擎源码的
@@ -373,53 +403,57 @@ def step_freshness(regen=False):
 
     meta = review_meta()
     md = meta.get("md") or ""
-    if not md or not os.path.exists(md):
-        die("评审页引用的建议文档不存在：%r" % md)
-    n_bgm = bgm_count(md)
-    if n_bgm <= 0:
-        die("建议文档的配乐段落为 0（%s）：音乐层是空的，不能发布。\n"
-            "      这通常是重算时退回了 --mode rule。\n"
-            "      处理：先起 python serve.py 4b，再 python release_app.py --regen"
-            % os.path.basename(md))
-    md_mtime = os.path.getmtime(md)
-    md_stamp = time.strftime("%m-%d %H:%M", time.localtime(md_mtime))
-    snapshot = git_snapshot(md_mtime)
-    md_changed = engine_changes(snapshot, MD_ENGINE_FILES)
+    # 源评审页只是界面真源，里面注入的样例数据指向开发机上的本机项目。
+    # 用户删掉所有项目文件后重装/重发布，不能因为这条本机路径不存在就卡住。
+    have_md = bool(md) and os.path.exists(md)
+    if have_md:
+        n_bgm = bgm_count(md)
+        if n_bgm <= 0:
+            die("建议文档的配乐段落为 0（%s）：音乐层是空的，不能发布。\n"
+                "      这通常是重算时退回了 --mode rule。\n"
+                "      处理：先起 python serve.py 4b，再 python release_app.py --regen"
+                % os.path.basename(md))
+        md_mtime = os.path.getmtime(md)
+        md_stamp = time.strftime("%m-%d %H:%M", time.localtime(md_mtime))
+        snapshot = git_snapshot(md_mtime)
+        md_changed = engine_changes(snapshot, MD_ENGINE_FILES)
 
-    # 引擎文件在 md 之后没再动过 → md 一定是用当前这套代码算的，按当前代码为准。
-    # 否则会出现这种误报：改了引擎 → 立刻 --regen 重算 → 还没 commit，
-    # 闸门拿「md 生成时刻的历史快照」去比工作区，永远说「有变化」，只能靠手工绕过。
-    engine_touched = [f for f in MD_ENGINE_FILES
-                      if os.path.exists(os.path.join(PROTO, f))
-                      and os.path.getmtime(os.path.join(PROTO, f)) > md_mtime]
-    fresh_by_mtime = not engine_touched
-    if fresh_by_mtime:
-        md_changed = []
-        log("· 建议文档 %s（%s）：生成引擎在它之后没再改过，按当前代码为准"
-            % (os.path.basename(md), md_stamp))
+        # 引擎文件在 md 之后没再动过 → md 一定是用当前这套代码算的，按当前代码为准。
+        # 否则会出现这种误报：改了引擎 → 立刻 --regen 重算 → 还没 commit，
+        # 闸门拿「md 生成时刻的历史快照」去比工作区，永远说「有变化」，只能靠手工绕过。
+        engine_touched = [f for f in MD_ENGINE_FILES
+                          if os.path.exists(os.path.join(PROTO, f))
+                          and os.path.getmtime(os.path.join(PROTO, f)) > md_mtime]
+        fresh_by_mtime = not engine_touched
+        if fresh_by_mtime:
+            md_changed = []
+            log("· 建议文档 %s（%s）：生成引擎在它之后没再改过，按当前代码为准"
+                % (os.path.basename(md), md_stamp))
 
-    if md_changed is None:
-        # 没有可用 git 历史（浅克隆 / 脱离仓库运行）：退回 mtime，但只比 MD 组，
-        # 不把不相关模块的文案改动算进来。保守方向：拿不准就拦。
-        newest = max((os.path.getmtime(os.path.join(PROTO, f)), f)
-                     for f in MD_ENGINE_FILES if os.path.exists(os.path.join(PROTO, f)))
-        if md_mtime < newest[0]:
-            die("建议文档比生成引擎旧（本机无 git 历史，按 mtime 兜底）：%s 生成于 %s，"
-                "而 %s 改于 %s。\n      处理：python release_app.py --regen"
-                % (os.path.basename(md), md_stamp, newest[1],
-                   time.strftime("%m-%d %H:%M", time.localtime(newest[0]))))
-        log("· 无 git 历史，按 mtime 兜底：MD 组 %s 未变" % ", ".join(MD_ENGINE_FILES))
-    elif md_changed:
-        die("建议文档生成后，生成引擎有语义变化：%s。\n"
-            "      %s 生成于 %s，对照提交 %s。\n"
-            "      页面会是新的、里面的建议是旧规则算的。\n"
-            "      处理：python release_app.py --regen（重算约 40 分钟起，需先起 serve.py 4b）\n"
-            "      注：注释 / docstring / 提示文案改动不会触发这条闸门。"
-            % (", ".join(md_changed), os.path.basename(md), md_stamp, snapshot[:12]))
-    else:
-        if not fresh_by_mtime:
+        if md_changed is None:
+            # 没有可用 git 历史（浅克隆 / 脱离仓库运行）：退回 mtime，但只比 MD 组，
+            # 不把不相关模块的文案改动算进来。保守方向：拿不准就拦。
+            newest = max((os.path.getmtime(os.path.join(PROTO, f)), f)
+                         for f in MD_ENGINE_FILES if os.path.exists(os.path.join(PROTO, f)))
+            if md_mtime < newest[0]:
+                die("建议文档比生成引擎旧（本机无 git 历史，按 mtime 兜底）：%s 生成于 %s，"
+                    "而 %s 改于 %s。\n      处理：python release_app.py --regen"
+                    % (os.path.basename(md), md_stamp, newest[1],
+                       time.strftime("%m-%d %H:%M", time.localtime(newest[0]))))
+            log("· 无 git 历史，按 mtime 兜底：MD 组 %s 未变" % ", ".join(MD_ENGINE_FILES))
+        elif md_changed:
+            die("建议文档生成后，生成引擎有语义变化：%s。\n"
+                "      %s 生成于 %s，对照提交 %s。\n"
+                "      页面会是新的、里面的建议是旧规则算的。\n"
+                "      处理：python release_app.py --regen（重算约 40 分钟起，需先起 serve.py 4b）\n"
+                "      注：注释 / docstring / 提示文案改动不会触发这条闸门。"
+                % (", ".join(md_changed), os.path.basename(md), md_stamp, snapshot[:12]))
+        elif not fresh_by_mtime:
             log("· 建议文档 %s（%s）：MD 组 %s 与生成时刻 %s 语义哈希一致"
                 % (os.path.basename(md), md_stamp, "+".join(MD_ENGINE_FILES), snapshot[:12]))
+    else:
+        log("· 评审页引用的建议文档不在本机（%s）：跳过样例数据新鲜度检查；"
+            "交付包不携带任何项目的建议文档或正文" % (os.path.basename(md) or "无路径"))
 
     page_snapshot = git_snapshot(os.path.getmtime(REVIEW_PAGE))
     page_changed = engine_changes(page_snapshot, PAGE_ENGINE_FILES)
@@ -427,15 +461,19 @@ def step_freshness(regen=False):
         log("· 提示（不中止）：评审页/出稿引擎在页面生成后有语义变化：%s"
             % ", ".join(page_changed))
         log("      如需重生成评审页：python review_harness.py --md %s --chapter 1 "
-            "--grade 精配 --sfx fantastic --tone auto" % os.path.basename(md))
+            "--grade 精配 --sfx fantastic --tone auto"
+            % (os.path.basename(md) if have_md else "<建议文档.md>"))
 
     page_mtime = os.path.getmtime(REVIEW_PAGE)
-    if page_mtime < md_mtime:
+    if have_md and page_mtime < md_mtime:
         die("评审页比建议文档旧，先重生成评审页：\n"
             "      python review_harness.py --md %s --chapter 1 --grade 精配 --sfx fantastic --tone auto"
             % os.path.basename(md))
-    log("· 评审页 %s ≥ 建议文档，第 0 步通过"
-        % time.strftime("%m-%d %H:%M", time.localtime(page_mtime)))
+    if have_md:
+        log("· 评审页 %s ≥ 建议文档，第 0 步通过"
+            % time.strftime("%m-%d %H:%M", time.localtime(page_mtime)))
+    else:
+        log("· 评审页第 0 步通过（样例数据不随包发布）")
 
 
 def step_sync():
@@ -519,10 +557,22 @@ def step_engine_into_pkg():
             log("  · 已清理包内 build 缓存 _cache")
         # copytree 只合并不删除：旧包里残留的按项目生成的兜底模板必须清掉，
         # 否则换个人用会看到上一位用户的书名/建议。
-        stale = os.path.join(dst, "app", "feedback_template.json")
-        if os.path.exists(stale):
-            os.remove(stale)
-            log("  · 已清理包内残留的 feedback_template.json")
+        app_dir = os.path.join(dst, "app")
+        for name in ("feedback_template.json", "_llm_server.log"):
+            stale = os.path.join(app_dir, name)
+            if os.path.exists(stale):
+                os.remove(stale)
+                log("  · 已清理包内残留的 " + name)
+        pycache = os.path.join(app_dir, "__pycache__")
+        if os.path.isdir(pycache):
+            shutil.rmtree(pycache, ignore_errors=True)
+            log("  · 已清理包内残留的 __pycache__")
+        keep_py = set(expected_scripts())
+        if keep_py:
+            for name in os.listdir(app_dir):
+                if name.endswith(".py") and name not in keep_py:
+                    os.remove(os.path.join(app_dir, name))
+                    log("  · 已清理包内陈旧脚本 " + name)
         log("  · %s 已就位" % dst)
 
 
@@ -594,8 +644,8 @@ class _PaneScan(HTMLParser):
             self.in_main = False
 
 
-WANT_PANES = ["pane-review", "pane-welcome", "pane-cast", "pane-files",
-              "pane-tone", "pane-manual"]
+WANT_PANES = ["pane-review", "pane-welcome", "pane-cast", "pane-castline",
+              "pane-files", "pane-tone", "pane-manual"]
 
 
 def check_pane_structure(path):
@@ -604,7 +654,7 @@ def check_pane_structure(path):
     p.feed(io.open(path, encoding="utf-8", errors="replace").read())
     got = p.panes
     if got == WANT_PANES:
-        return True, "6 个 pane 均为 main.content 直接子节点"
+        return True, "%d 个 pane 均为 main.content 直接子节点" % len(got)
     miss = [x for x in WANT_PANES if x not in got]
     return False, ("pane 结构不对：直接子节点 %r（期望 %r）%s。\n"
                    "      通常是 SHELL / MIDPANES 的闭合标签不配对——多一个或少一个 </div>，\n"
@@ -705,9 +755,9 @@ def write_version(stamp):
         "保存目录": os.path.dirname(RUN_EXE),
         "保存目录说明": "只在「未选原稿」时，两个 json 才落在 exe 同级；已选原稿时全部写进项目目录",
         "项目材料目录": {
-            "优先": "原稿所在文件夹\\<原稿名>.音效工作台\\",
-            "回落": "%APPDATA%\\米糕声音坊\\音效工作台\\项目\\<项目名>\\",
-            "索引": "%APPDATA%\\米糕声音坊\\音效工作台\\项目索引.json",
+            "优先": "原稿所在文件夹\\<原稿名>.文稿工作台\\",
+            "回落": "%APPDATA%\\米糕声音坊\\文稿工作台\\项目\\<项目名>\\",
+            "索引": "%APPDATA%\\米糕声音坊\\文稿工作台\\项目索引.json",
         },
         "成品目录": "原稿所在文件夹",
         "保存文件": [
