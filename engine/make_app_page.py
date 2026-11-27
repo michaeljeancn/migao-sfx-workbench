@@ -430,6 +430,12 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .model-pick input{flex:1;min-width:0}
 .model-pick button{white-space:nowrap;padding:8px 12px;font-size:13px}
 .set-hint{font-size:12px;line-height:1.6;color:var(--ink-50);margin:0}
+.set-errbar{margin-top:14px;padding:10px 12px;border-radius:8px;background:rgba(160,26,26,.09);border:1px solid var(--bad);color:var(--bad);font-size:13px;line-height:1.6;display:flex;align-items:center;gap:12px}
+.set-errbar[hidden]{display:none}
+.set-errbar span{flex:1}
+.set-errbar button{border:1px solid var(--bad);background:none;color:var(--bad);border-radius:6px;padding:4px 12px;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.k .err-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--bad);margin-left:6px;vertical-align:middle}
+input.field-err,select.field-err{border-color:var(--bad)!important}
 .fr-card{width:520px;max-width:calc(100vw - 48px);text-align:left;padding:26px 28px}
 .fr-card h3{font-size:20px;margin:0 0 10px;color:var(--ink)}
 .fr-card p{font-size:14px;line-height:1.8;color:var(--ink-60);margin:0 0 18px}
@@ -1233,7 +1239,7 @@ FOOTER = """<footer class="statusbar">
     <div class="about-name">设置</div>
     <div class="about-sub">推荐先填 API Key 用云端大模型，判断更准。只有你明确不想用时才选本地 4B——准确率会下降。</div>
     <div class="proj-grid">
-      <div class="k">分析引擎</div>
+      <div class="k" id="lbMode">分析引擎</div>
       <select id="stMode">
         <option value="remote">云端大模型（推荐，最准）</option>
         <option value="local">只用本地 4B（准确率会下降）</option>
@@ -1244,21 +1250,21 @@ FOOTER = """<footer class="statusbar">
         <select id="stProvider"></select>
         <div class="k"></div>
         <div class="set-guide" id="stKeyGuide"></div>
-        <div class="k">API Key</div>
+        <div class="k" id="lbKey">API Key</div>
         <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴申请到的 Key；留空＝不改">
         <div class="k"></div>
         <div><button class="set-lnk" id="stClearKey" type="button">删除已保存的 Key</button></div>
-        <div class="k">超时（秒）</div>
+        <div class="k" id="lbTimeout">超时（秒）</div>
         <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
         <div id="stCustomBox" class="set-block" hidden>
-          <div class="k">云端地址</div>
+          <div class="k" id="lbEndpoint">云端地址</div>
           <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://…/v1">
-          <div class="k">模型名</div>
+          <div class="k" id="lbRModel">模型名</div>
           <input id="stRModel" type="text" spellcheck="false" placeholder="模型 id">
         </div>
       </div>
       <div id="localBox" class="set-block" hidden>
-        <div class="k">本地模型</div>
+        <div class="k" id="lbModel">本地模型</div>
         <div class="model-pick">
           <input id="stModel" type="text" spellcheck="false" placeholder="留空＝用随包推荐的 Qwen3.5-4B">
           <button id="stModelPick" type="button">浏览…</button>
@@ -1282,6 +1288,10 @@ FOOTER = """<footer class="statusbar">
       <button id="mdlDownload">下载并安装</button>
       <div class="mdl-bar" id="mdlBarWrap" hidden><i id="mdlBarFill"></i></div>
       <div class="mdl-log" id="mdlLog" hidden></div>
+    </div>
+    <div class="set-errbar" id="stErrBar" hidden>
+      <span id="stErrMsg"></span>
+      <button id="stErrOk" type="button">知道了</button>
     </div>
     <div class="flow-btns">
       <button class="pri" id="stSave">保存</button>
@@ -4854,6 +4864,37 @@ JS = """
   var SETDIR = '', SETCACHE = null, SETCLEAR = false;
   function setId(id){return document.getElementById(id);}
   function setStat(msg,color){var el=setId('stStat');if(el){el.textContent=msg||'';el.style.color=color||'var(--ink-60)';}}
+  // 失败反馈：红条写明错在哪；红点按错误文字落到对应字段，认不出＝标「分析引擎」。
+  var SETERR_FIELDS=[
+    {lb:'lbKey',inp:'stKey',re:/key|密钥|api/i},
+    {lb:'lbTimeout',inp:'stTimeout',re:/超时|timeout|等太久|没收到结果/i},
+    {lb:'lbModel',inp:'stModel',re:/本地模型|gguf|runtime|qwen/i},
+    {lb:'lbEndpoint',inp:'stEndpoint',re:/地址|endpoint|接口/i},
+    {lb:'lbRModel',inp:'stRModel',re:/模型名/i},
+    {lb:'lbMode',inp:'stMode',re:/./}                 // 兜底
+  ];
+  function clearSetErr(){
+    SETERR_FIELDS.forEach(function(f){
+      var el=setId(f.lb);if(el){var d=el.querySelector('.err-dot');if(d)d.remove();}
+      var ip=setId(f.inp);if(ip)ip.classList.remove('field-err');
+    });
+    var bar=setId('stErrBar');if(bar)bar.hidden=true;
+  }
+  function showSetErr(msg){
+    clearSetErr();
+    var m=String(msg||''),bar=setId('stErrBar'),txt=setId('stErrMsg');
+    if(bar)bar.hidden=false;
+    if(txt)txt.textContent=m;
+    setStat('');                                   // 错误只留在红条，别两处重复
+    var vis=function(f){var el=setId(f.lb);return !!(el&&el.getClientRects&&el.getClientRects().length);};
+    var cands=SETERR_FIELDS.filter(function(f){return f.re.test(m);});
+    var hit=cands.filter(vis)[0]||SETERR_FIELDS[SETERR_FIELDS.length-1]; // 命中项不可见则回退「分析引擎」
+    if(hit){
+      var lb=setId(hit.lb),ip=setId(hit.inp);
+      if(lb){var d=document.createElement('span');d.className='err-dot';lb.appendChild(d);}
+      if(ip)ip.classList.add('field-err');
+    }
+  }
   function setDir(){
     if(SETDIR)return Promise.resolve(SETDIR);
     return native('migao.fs.appData',{}).then(function(r){
@@ -4928,6 +4969,7 @@ JS = """
   function openSettings(){
     var m=setId('setModal');if(!m)return;
     m.hidden=false;
+    clearSetErr();
     setStat('正在读取设置…');
     setDir().then(function(dir){
       if(setId('stPath'))setId('stPath').textContent=pjoin(dir,'设置.json');
@@ -4994,10 +5036,10 @@ JS = """
       if(sm&&sm.value==='local')bits.push('你选了本地 4B：准确率会下降，判断不了的可以改设置用云端');
       setStat(bits.join('；'),'var(--ok)');
       return s;
-    }).catch(function(e){setStat('没存上：'+((e&&e.message)||e),'var(--warn)');});
+    }).catch(function(e){showSetErr('没存上：'+((e&&e.message)||e));});
   }
   function saveSettings(){
-    if(!NATIVE){setStat('浏览器模式不能保存设置，请在桌面应用里用','var(--warn)');return;}
+    if(!NATIVE){showSetErr('浏览器模式不能保存设置，请在桌面应用里用');return;}
     setStat('正在保存…');
     var delta=settingsDelta();
     setDir().then(function(dir){
@@ -5007,9 +5049,10 @@ JS = """
       }).then(function(){return runSettingsStep(dir);});
     }).then(function(s){
       if(!s)return;                                  // runSettingsStep 内部已报错提示，留页面让用户改
+      clearSetErr();
       var m=setId('setModal');if(m)m.hidden=true;    // 保存即关闭，符合桌面软件习惯
       stat('设置已保存','var(--ok)');                // 全局状态栏提示，别让用户以为没生效
-    }).catch(function(e){setStat('保存失败：'+((e&&e.message)||e),'var(--warn)');});
+    }).catch(function(e){showSetErr('保存失败：'+((e&&e.message)||e));});
   }
   // ===== 本地模型下载（设置页卡片）=====
   // 不改桌面壳的步骤白名单：页面只写「下载模型_请求.json」{source}，
@@ -5123,6 +5166,7 @@ JS = """
       setStat('点「保存」后才会真正删除','var(--warn)');
     };
     if(setId('stClose'))setId('stClose').onclick=function(){m.hidden=true;};
+    if(setId('stErrOk'))setId('stErrOk').onclick=clearSetErr;
     m.addEventListener('click',function(e){if(e.target===m)m.hidden=true;});
     document.addEventListener('keydown',function(e){
       if((e.ctrlKey||e.metaKey)&&(e.key===','||e.key==='，')){
