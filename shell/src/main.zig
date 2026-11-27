@@ -22,6 +22,8 @@ const tone_path = "我的基调选择.json";
 const create_command = "migao.project.create";
 const describe_command = "migao.project.describeSource";
 const read_command = "migao.fs.readText";
+const chunk_command = "migao.fs.readTextChunk";
+const chunk_bytes = 128 * 1024;
 const write_command = "migao.fs.writeText";
 const mkdir_command = "migao.fs.ensureDir";
 const appdata_command = "migao.fs.appData";
@@ -43,8 +45,8 @@ const material_fs_prefix = "https://freesound.org/search/?q=";
 const material_aigei_prefix = "https://www.aigei.com/s?type=cc_music&q=";
 
 const project_file = "项目.json";
-const project_dir_suffix = ".音效工作台";
-const appdata_rel = "\\米糕声音坊\\音效工作台";
+const project_dir_suffix = ".文稿工作台";
+const appdata_rel = "\\米糕声音坊\\文稿工作台";
 const source_max = 64 * 1024 * 1024;
 
 /// 只允许本地页面调用；外部导航已被 app.json 的 allowed_origins 挡住。
@@ -188,6 +190,42 @@ fn fsReadText(context: *anyopaque, invocation: native_sdk.bridge.Invocation, out
     return w.buffered();
 }
 
+// 大文件分片读：页面读 4MB+ 的角色判定数据时走这里，避开桥接层 1MB 结果上限。
+// 按换行切块，保证 UTF-8 边界安全；页面把 text 逐片拼接后再 JSON.parse。
+fn fsReadTextChunk(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
+    const self: *App = @ptrCast(@alignCast(context));
+    const payload = invocation.request.payload;
+    const path = try strField(self, payload, "path");
+    defer self.gpa.free(path);
+    if (path.len == 0) return error.MissingPath;
+    const off_text = try strField(self, payload, "offset");
+    defer self.gpa.free(off_text);
+    var offset = std.fmt.parseInt(usize, off_text, 10) catch 0;
+    const data = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, std.Io.Limit.limited(8 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => {
+            var w = std.Io.Writer.fixed(output);
+            try w.writeAll("{\"ok\":false,\"missing\":true,\"text\":\"\"}");
+            return w.buffered();
+        },
+        else => return err,
+    };
+    defer self.gpa.free(data);
+    if (offset > data.len) offset = data.len;
+    var end = @min(offset + chunk_bytes, data.len);
+    if (end < data.len) {
+        var cut = end;
+        while (cut > offset and data[cut - 1] != '\n') cut -= 1;
+        if (cut > offset) end = cut;
+    }
+    var w = std.Io.Writer.fixed(output);
+    try w.writeAll("{\"ok\":true,\"text\":");
+    try writeJsonString(&w, data[offset..end]);
+    var tail: [96]u8 = undefined;
+    const tail_s = try std.fmt.bufPrint(&tail, ",\"next\":{d},\"done\":{s}}}", .{ end, if (end >= data.len) "true" else "false" });
+    try w.writeAll(tail_s);
+    return w.buffered();
+}
+
 fn fsWriteText(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
     const self: *App = @ptrCast(@alignCast(context));
     const payload = invocation.request.payload;
@@ -256,12 +294,13 @@ fn appQuit(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output
 
 /// 生成类动作由外壳自己拉起引擎跑完，页面只轮询状态文件。
 /// 用户全程不碰终端：点「保存基调」就出样章、点「确认修改完毕」就出全书成品。
-/// 这里只认三个固定步骤名，argv 由壳拼装——页面永远不能指定可执行文件或任意参数，
+/// 这里只认固定的几个步骤名，argv 由壳拼装——页面永远不能指定可执行文件或任意参数，
 /// 免得页面被注入后变成任意命令执行通道。
+/// 必须与 migao_engine.py 的 STEPS 同步，否则页面点按钮会报 BadStep。
 const engine_command = "migao.engine.run";
 // settings 不是出稿步骤：不需要项目目录，页面传设置目录即可（状态/日志就落在那里，
 // 不建 评审 子目录——设置属于这台机器，不该按项目组织）。
-const engine_steps = [_][]const u8{ "analyze", "review", "deliver", "settings" };
+const engine_steps = [_][]const u8{ "analyze", "cast", "review", "deliver", "settings" };
 const engine_app_rel = "\\engine\\app";
 const engine_python_rel = "\\engine\\python\\python.exe";
 const engine_script_rel = "\\engine\\app\\migao_engine.py";
@@ -806,13 +845,14 @@ const builtin_commands = [_]native_sdk.bridge.CommandPolicy{
     .{ .name = "native-sdk.os.openUrl", .origins = &save_origins },
 };
 
-fn makeHandlers(app: *App) [13]native_sdk.bridge.Handler {
+fn makeHandlers(app: *App) [14]native_sdk.bridge.Handler {
     return .{
         .{ .name = save_command, .context = app, .invoke_fn = saveFeedback },
         .{ .name = tone_command, .context = app, .invoke_fn = saveTone },
         .{ .name = create_command, .context = app, .invoke_fn = projectCreate },
         .{ .name = describe_command, .context = app, .invoke_fn = projectDescribeSource },
         .{ .name = read_command, .context = app, .invoke_fn = fsReadText },
+        .{ .name = chunk_command, .context = app, .invoke_fn = fsReadTextChunk },
         .{ .name = write_command, .context = app, .invoke_fn = fsWriteText },
         .{ .name = mkdir_command, .context = app, .invoke_fn = fsEnsureDir },
         .{ .name = appdata_command, .context = app, .invoke_fn = fsAppData },
@@ -832,6 +872,7 @@ const custom_policies = [_]native_sdk.bridge.CommandPolicy{
     .{ .name = create_command, .origins = &save_origins },
     .{ .name = describe_command, .origins = &save_origins },
     .{ .name = read_command, .origins = &save_origins },
+    .{ .name = chunk_command, .origins = &save_origins },
     .{ .name = write_command, .origins = &save_origins },
     .{ .name = mkdir_command, .origins = &save_origins },
     .{ .name = appdata_command, .origins = &save_origins },
@@ -884,8 +925,8 @@ pub fn main(init: std.process.Init) !void {
     };
 
     try runner.runWithOptions(app.app(), .{
-        .app_name = "米糕声音坊 · 音效工作台",
-        .window_title = "米糕声音坊 · 音效工作台",
+        .app_name = "米糕声音坊 · 文稿工作台",
+        .window_title = "米糕声音坊 · 文稿工作台",
         .bundle_id = "dev.migao.sfx",
         .icon_path = "assets/icon.png",
         .bridge = dispatcher,

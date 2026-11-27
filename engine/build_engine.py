@@ -21,8 +21,6 @@ import sys
 import urllib.request
 import zipfile
 
-import datafiles
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(HERE, "_engine_dist")
 PY_DIR = os.path.join(DIST, "python")
@@ -42,7 +40,6 @@ SCRIPTS = [
     "sound_source.py",
     "tone_layer.py",
     "tone_schema.py",
-    "tone_samples.py",
     "scene_map.py",
     "scene_bed.py",
     "sfx_events.py",
@@ -56,6 +53,10 @@ SCRIPTS = [
     "role_rules.py",
     "role_assign.py",
     "role_render.py",
+    "role_discover.py",
+    "role_alias.py",
+    "docx_comment.py",
+    "voice_ann.py",
     "doc_reader.py",
     "migao_project.py",
     "apply_feedback.py",
@@ -138,11 +139,11 @@ def sync_app():
             raise SystemExit("缺文件：%s" % src)
         dst = os.path.join(APP_DIR, name)
         if name in DATA:
-            # 数据文件要先合并本机 <名>.local.json 的按书条目再写进包。
-            # 仓库里那几份是「通用规则版」（公开仓库不能带具体书的设定），
-            # 直接拷过去，用户装的包就没有这本书的基调卡了 —— 重装即丢书味。
-            merged = datafiles.load(src)
-            text = json.dumps(merged, ensure_ascii=False, indent=2)
+            # 交付数据只取仓库里的通用规则版；本机 <名>.local.json 的按书条目不进包。
+            # 否则把某位用户的书名/设定带给别人；项目自己的基调卡跟随项目走，
+            # 不靠全局模板，删掉全部项目文件后重装也能从零跑。
+            with open(src, encoding="utf-8") as f:
+                text = f.read()
             if os.path.exists(dst):
                 with open(dst, encoding="utf-8") as f:
                     if f.read() == text:
@@ -157,13 +158,18 @@ def sync_app():
             continue
         shutil.copy2(src, dst)
         copied.append(name)
-    # 运行时产物不能进包：旧版把 feedback_template.json 按 cwd 写在 engine/app，
-    # 里面带书名/路径/建议，随包发出去就等于把某位用户的稿子带给别人。
-    for name in ("feedback_template.json",):
-        stale = os.path.join(APP_DIR, name)
-        if os.path.exists(stale):
-            os.remove(stale)
-            _log("  已清理包内运行时产物：" + name)
+    # 运行时产物不能进包：旧版把 feedback_template.json / _llm_server.log 按 cwd 写在
+    # engine/app，里面带书名/路径/建议，随包发出去就等于把某位用户的稿子带给别人。
+    # 同理，已从 SCRIPTS 移除的旧脚本与 __pycache__ 也不该留着。
+    keep = set(SCRIPTS + DATA)
+    for name in os.listdir(APP_DIR):
+        p = os.path.join(APP_DIR, name)
+        if name == "__pycache__" and os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+            _log("  已清理包内缓存目录：" + name)
+        elif os.path.isfile(p) and name not in keep:
+            os.remove(p)
+            _log("  已清理包内陈旧文件：" + name)
     # 引擎版本记录：壳与页面都靠它判断「包里的引擎是不是这次的」
     man = {
         "schema": "migao.engine-dist/1",

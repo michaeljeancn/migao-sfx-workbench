@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>米糕声音坊 · 音效工作台</title>
+<title>米糕声音坊 · 文稿工作台</title>
 <style>
  body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:0;
    background:#eef1f5;color:#1a1a1a;font-size:14px}
@@ -236,6 +236,9 @@ button{font-family:inherit;cursor:pointer}
 .nav:hover{background:var(--hover)}
 .nav.active{background:var(--ink);color:var(--on-ink)}
 .nav .n{margin-left:auto;font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+.nav i{font-style:normal;font-family:var(--mono);font-size:12px;color:var(--ink-50);
+  width:14px;flex:0 0 14px;text-align:center}
+.nav.active i{color:rgba(255,255,255,.55)}
 .nav.active .n{color:rgba(255,255,255,.55)}
 .nav.gen-locked{opacity:.38;pointer-events:none}
 .side-note{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--oat);
@@ -272,14 +275,91 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .pane{display:none}
 .pane.active{display:block}
 /* 三个表单/文档类面板统一左右留白，子块共用 712px 内容宽（760 − 48） */
-#pane-files,#pane-tone,#pane-manual,#pane-cast{padding:0 24px}
+#pane-files,#pane-tone,#pane-manual,#pane-cast,#pane-castline{padding:0 24px}
 /* 角色标注：统计 / 工具条 / 回合卡 */
+/* 角色确认：一个人一行，只回答「谁是谁」 */
+.cast-roles{margin:16px 0 4px;border-top:1px solid var(--oat)}
+.cast-role-row{display:flex;align-items:baseline;gap:12px;padding:8px 2px;
+  border-bottom:1px solid var(--oat);font-size:14px}
+.cast-role-row b{font-weight:600;color:var(--ink)}
+.cast-role-row .lv{font-size:12.5px;color:var(--fin);flex:0 0 auto}
+.cast-role-row .ds{font-size:12.5px;color:var(--ink-50);flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cast-role-row .cn{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);flex:0 0 auto}
 .cast-stats{display:flex;gap:18px;flex-wrap:wrap;padding:14px 0;color:var(--ink);
   border-bottom:1px solid var(--oat);font-size:15px}
 .cast-stats b{color:var(--fin);font-size:17px}
-.cast-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 8px}
+/* 工具条吸顶：改到页面任何位置都能保存，不用滚回顶部找按钮（用户 11-28） */
+.cast-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0;padding:10px 0;
+  position:sticky;top:0;z-index:22;background:var(--cream);border-bottom:1px solid var(--oat)}
+/* 底部操作条：页面最下方常驻。评审页是 flex 满高，改成静态压在最后 */
+.pane-foot{display:flex;align-items:center;gap:12px;justify-content:space-between;
+  position:sticky;bottom:0;z-index:22;background:var(--cream);
+  border-top:1px solid var(--oat);padding:10px 0;margin-top:20px}
+.pane-foot .foot-note{font-size:13px;color:var(--ink-50);line-height:1.5}
+.pane-foot .foot-acts{display:flex;align-items:center;gap:12px;flex:0 0 auto}
+.foot-link{background:none;border:0;padding:0;color:var(--fin);font:inherit;font-size:13px;
+  text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.foot-link:hover{color:var(--ink)}
+#pane-review .pane-foot{position:static;margin:0;padding:10px 16px;flex:0 0 auto;
+  background:var(--paper)}
 .cast-tools label{font-size:14px;color:var(--ink)}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
+.cast-tx{cursor:text;border-radius:3px}
+.cast-tx:hover{background:var(--fin-soft)}
+/* 角色选择弹层：自绘。原生 datalist 只列「跟框里已有的字匹配」的项，预置的龙套/音效会被滤掉 */
+.role-pop{position:fixed;z-index:60;max-height:280px;overflow:auto;background:var(--paper);
+  border:1px solid var(--oat);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.14);padding:4px}
+.role-pop button{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;
+  background:none;border:0;padding:7px 9px;border-radius:6px;font-size:13px;color:var(--ink);
+  cursor:pointer;font-family:inherit}
+.role-pop button:hover{background:var(--fin-soft)}
+.role-pop button em{color:var(--fin);font-style:normal;font-size:12px}
+.rp-empty{padding:8px 9px;color:var(--ink-50);font-size:12px}
+.alias-done{margin-top:10px}
+.alias-done summary{font-size:13px;color:var(--ink-50);cursor:pointer;padding:4px 0}
+.cast-block{margin:16px 0 0;border-top:1px solid var(--oat);padding-top:10px}
+.cast-block>summary{font-size:14px;font-weight:600;color:var(--ink);cursor:pointer;padding:4px 0}
+/* 标一段（半句/笑声）的弹窗：双击才出来，不再常驻占顶部 */
+.cast-sel-pop{position:fixed;inset:0;z-index:70;background:rgba(24,22,18,.3);
+  display:flex;align-items:flex-start;justify-content:center;padding-top:12vh}
+.cast-sel-pop[hidden]{display:none}
+.csp-box{background:#fff;border-radius:10px;box-shadow:0 18px 50px rgba(0,0,0,.22);
+  width:min(560px,92vw);padding:16px 18px}
+.csp-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.csp-tx{font-size:13px;background:var(--fin-soft);border-radius:6px;padding:8px 10px;
+  margin-bottom:10px;line-height:1.5;color:var(--ink)}
+.csp-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.csp-row label{font-size:13px;color:var(--ink)}
+.csp-hint{font-size:12px;color:var(--ink-50);margin-top:8px}
+.cast-alias{max-width:860px;margin:16px 0 6px}
+.cast-alias:empty{display:none}
+.cast-alias h4{font-size:14px;color:var(--ink);margin:0 0 4px;font-weight:600}
+.cast-alias .ca-tip{font-size:13px;color:var(--ink-50);margin:0 0 10px;line-height:1.6}
+.alias-row{display:flex;gap:10px;align-items:center;padding:7px 10px;margin-bottom:6px;
+  border:1px solid var(--oat);border-radius:8px;background:var(--paper);font-size:14px}
+.alias-row .ar-from{color:var(--fin);white-space:nowrap;min-width:130px}
+.alias-row .ar-arrow{color:var(--ink-50)}
+.alias-row .ar-why{font-size:13px;color:var(--ink-50);white-space:nowrap}
+.alias-row select{flex:1;max-width:240px;font-size:14px;padding:3px 6px}
+.alias-ev{margin:2px 0 9px;padding:5px 12px;border-left:2px solid var(--fin);
+  background:var(--cream);font-size:13px;color:var(--ink-60);line-height:1.65}
+.alias-ev summary{cursor:pointer;color:var(--fin);outline:none}
+.alias-ev .ev-cand{padding:6px 0;border-top:1px solid var(--oat)}
+.alias-ev .ev-cand:first-of-type{border-top:0}
+.alias-ev .ev-why{color:var(--ink);margin-bottom:4px}
+.alias-ev .ev-side{margin:4px 0 2px;color:var(--ink-50)}
+.alias-ev .ev-block{margin:3px 0 7px;padding-left:9px;border-left:2px solid var(--sand)}
+.alias-ev .ev-where{font-size:12px;color:var(--ink-50)}
+.alias-ev .ev-line{white-space:pre-wrap;word-break:break-word}
+.alias-ev .ev-hit{color:var(--ink);font-weight:600}
+.alias-ev .ev-say{color:var(--ink-50)}
+.cast-anns{max-width:860px;margin:14px 0 22px}
+.cast-ann{display:flex;gap:10px;align-items:baseline;padding:7px 10px;margin-bottom:6px;
+  border:1px solid var(--oat);border-radius:8px;background:var(--paper);font-size:14px}
+.cast-ann .ca-k{color:var(--fin);white-space:nowrap}
+.cast-ann .ca-t{flex:1;line-height:1.6}
+.cast-ann button{margin-left:auto}
 .cast-turns{max-width:860px}
 .cast-turn{border:1px solid var(--oat);border-radius:8px;background:var(--paper);
   margin:0 0 14px;padding:12px 14px}
@@ -290,7 +370,7 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .cast-line:first-of-type{border-top:0}
 .cast-line .ln{font-family:var(--mono);font-size:12.5px;color:var(--ink-50);min-width:52px}
 .cast-line .tx{flex:1;font-size:15px;line-height:1.6;word-break:break-word}
-.cast-line select{font-size:14px;max-width:170px}
+.cast-line select,.cast-line input{font-size:14px;max-width:200px;padding:2px 5px}
 .cast-line .auto{font-size:12px;color:var(--ok);white-space:nowrap}
 .cast-empty{padding:30px 0;color:var(--ink-50);font-size:15px}
 .content.pr-review{overflow:hidden;padding:0}
@@ -778,11 +858,11 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
 [hidden]{display:none!important}
-</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="54c0b4c422ee · 2026-11-26 01:22">
+</style><script>try{if(localStorage.getItem("migao.theme")==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(e){}</script><meta name="app-build" content="b7505f94d229 · 2026-11-28 00:46">
 </head><body>
 <div id="splash" role="status" aria-live="polite">
   <div class="sp-mark"><img class="lg-l" src="data:image/png;base64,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" alt=""><img class="lg-d" src="data:image/png;base64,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" alt=""></div>
-  <div class="sp-name">音效工作台</div>
+  <div class="sp-name">文稿工作台</div>
   <div class="sp-studio">米糕声音坊</div>
   <div class="sp-bar"><i id="splashBar"></i></div>
   <div class="sp-tip" id="splashTip">正在启动…</div>
@@ -790,7 +870,7 @@ body.help-off .help-hint{display:none!important}
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
 <header class="topbar">
-  <div class="brand"><span class="dot"></span><span><b>音效工作台</b><small>米糕声音坊</small></span></div>
+  <div class="brand"><span class="dot"></span><span><b>文稿工作台</b><small>米糕声音坊</small></span></div>
   <div class="sep"></div>
   <div class="docname" id="docname">&nbsp;</div>
   <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
@@ -803,15 +883,16 @@ body.help-off .help-hint{display:none!important}
 <div class="appbody">
 <aside class="sidebar">
   <div class="nav-label">工作区</div>
-  <button class="nav" data-pane="files">项目文件<span class="n" id="navFiles">0</span></button>
-  <button class="nav" data-pane="tone">风格基调编辑</button>
-  <button class="nav" data-pane="review">样章检查修改<span class="n" id="navCount">0</span></button>
-  <button class="nav" data-pane="cast">角色标注<span class="n" id="navCast">0</span></button>
-  <button class="nav" data-pane="manual">使用手册</button>
+  <button class="nav" data-pane="files"><i>1</i>项目文件<span class="n" id="navFiles">0</span></button>
+  <button class="nav" data-pane="tone"><i>2</i>风格基调</button>
+  <button class="nav" data-pane="cast"><i>3</i>角色确认<span class="n" id="navCast">0</span></button>
+  <button class="nav" data-pane="castline"><i>4</i>样章对白检查<span class="n" id="navLine">0</span></button>
+  <button class="nav" data-pane="review"><i>5</i>样章音效检查<span class="n" id="navCount">0</span></button>
+  <button class="nav" data-pane="manual"><i>6</i>使用手册</button>
   <div class="side-note">
     <div class="help-hint">所有过程材料都挂在原稿子目录里，成品放在原稿同级。</div>
     <div class="side-foot">
-      <button class="studio-btn" id="aboutBtn" title="关于 米糕声音坊 · 音效工作台">
+      <button class="studio-btn" id="aboutBtn" title="关于 米糕声音坊 · 文稿工作台">
         <img class="lg-l" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALIAAABwCAYAAAC6qirXAAASfUlEQVR42u2de3xU1bXHf2vtcyaTJ2J4I08rCFofJfVZRdtiEf3Y1nbSWivU6lWrrXqpeJULhhS1PnqLj4qIVG25YEsE+7A8BBHkY1EBLVpAoMhTEpIQMnlnzjl73T9mJplA8KNeKBOyvp/PfMgnOeyZ89u/7Oyz99prEZSOARnUvzjpPF7/WjbAFnAAvw74wlkI3/TMaiJqEhEiIumM8jjqkPRG5kUMFZYEVbNuH8tb18yq9y2DwIAHghtkfrzNif7mxt+C+EZMmUIA1MhKGrKhnADA27J2RK4LN2bhEwnF/SrkNjcjtmvzORABiouls8qkRj4KFBUVcfHGjdTuz4YPl+LiYvtZ2zQ2aAjIFUKANg0zA9Zv6KQDsRr5aPJJRi3+nG1aEBNAh5lAc2fXXI18ZGe0BJD8bsGrw2aVvPafW3Z8TCHXBQDEPA9DBvaVGyNfmzbu6ss2Ja9VzdTI6UekkFGCYMbchcV7qxojrtMqr+s42LWvGjPmLjwBQGHyWhVNjZy2bNtVZkIZYV98L5BWjf0AMNt2RU16/RERik9YKPV7QAdbxlMjHw1RjREiciTuj7hxBUJEjmOMpNFTKYPo0Pk8kY7ISod6KrVbtmzJ+9qtj+ewV2cBoKEB+PaoC+iFR28rjXl+cqhO+9GZdamsiIGIQVERIxIxiCS+RsSICB2/9wz8cvrcs8f+9zPvBQ016/3AfhAE8k/XDd5f9taaDVfedN9METFFRUWkI3JHWiprZ12MiI7Pe16xggHYuX9ZMfJAQzCYJACEIRAwAY2NTXj3g4+uvm1KyfjpxcV1HWFU5s48EjMR7nn42TFnXvnTRT3P+8Hf+l5w7aKTLvjhwp7nXrPk4msmlMx5Zeng1BHseGNfVW0jwVoQeRARiIiIBA6TeH5QN/3lv4jOkdN/JBbDjMWr3n1gf03srJAbahWFGbvKa/HkC6/sADBhxQowAHu8aeA4hgEwBBaUXLYQkvjjHvfs2RP71MjpT2AtyiqiMSfkBtb3AyCxwgDx/VjM+Wj3AQsAK3E0V7+EaMoUajO1KQJkyhTprJFsauTPgeswSdLAbZbKYDKcoy5PMuxSDt7HpuLixE7hJepSNTI+RQzDYQMYju5coryc4gNyRe6ZV04d8HFZhe86DhH7kpnTxfntxBvLLr2UKteVjiC1qRo5fVl5id248en8r1736KtV0eovhTPYBywDLE31tea/n56764UFC7/616vHbFex1Mjp/Lhpx02O9tq7r+pLNvDBRK19Ya3sKq3q/z/PLhyyAdgGAFagI7MaOT35uLTCJ+IGJspKneXE16+t3V9dG6PPubS4YgV4JVa0+f5IXIKVK4t9NbJyZB80XYc833LCrJQyXReA2DFM/49NnkOm+CuP6vqLGhkd/eSHzJtn02GprDASYX7ppWDyr5+7ZP6yNVeUVx3wQoYZliQAORcXnLrnD49PfJoKCwM1cueFDnfyI7GVfcznsCUlJXbTporcH94zdXZ1bfNJGW4Yyf1bthbrt5bi+3c8WIGSkrlq5M5IXSkBkOlzXhn8xOwl/aI1tdYYS01BIAP79uGpP/3elstHFpSOLB9Ox/iPt4y6/lbXpxAZIl8ggtaHxKC2ts55/e1NOTq1QGc8ugRg3TP+tGdHD3th/tJVtXXRfMPxWWwGM8rKKvDA9Be3vvmPf3zlwrNerjzWn5gdVxwxIhAHItKy9SwgZjIhxwRq5M47q5CnS24aUN/QnC++Z8FEEABEYq1PH+0uH3zr5JndgenlafHrh08IPz1OQ1OPVyMTIhE+ksfx62qbPXYg8QkxtYTYEDOBqblif9TXX3g18pEflEpKgiN5HN8xTBa23bhcEWHXdXTDQo18BEfiuLGyvn3L1IlrNvyrD4CAidjzfduta1dn9EVn/HnapFtevvrq73DJYcyuqJGPKSNHFpmVK4v9q24u+u6HOyonQghsOLH5EMKB2nosfXP95S8uXrK8cNSoGu1+NXJaktySffu9f4VCGaEA1vethUlNyLNvfzT2H+MXMDp7jqnjjOPyCE/IdYSYDAAH1PIyIDiGibp00Y5XIyuKGllR1MiKokZW1MiKokZWFDWyoqiRFTUy/u2ZIQ8TcFOkv2hpw2H7gtIhNx6nQzbMeLIfHBxtBqDYqoGQNukLHHOoXRymzxUWi+Ml1qKoqIiLi4vt9N/PP33O31Y/9dGusmxDBBAoCKw98cQu5pIvD5s+Y+odsyZNnszpIFZnxTDLLZMfv3HFmk23VlVFA2OYIZBABIP796q/9orzb7t17Hf+mezTTmXkZIbL5xe8Pm5fdfPFzNRSZctxCAdqGrH8rQ/GE2GWmvjYYGONLXk2lr/1wfhovTfMcUz8GCABLBa790Xx/ILXx+EYZy11jnWk2o6yyuawmxlAbCA2cECAWFh2iKujDXV+oB4+1vhBgOpoQ51xjLW+b8HgxFEvXwLf7CirbU7t004Zxukah0AwEAgoMSTHp8zMrIUQ02ZVIN4XnMiFxIkc9gyCcc2xPx2jRlF0+U1R1MiKokZWFDWyAj18imNbNlmosLCES1DS5vsRAHq0X43cYUikbj3EsCXaj2rkjpNMkGTe0qX9p81cPHLbjtIgFHYJlkRgnW9+/ZzymfffvlhzVqmRO8K0ImPkNXcv+LgiOiIUDsWTTDJgLWHVus340V2PXj3r4Z+/rF2qRk7rbJinfnNCqLaitA8BAchakfiuH0H8quqa0KI33+un3QldtUh3qqL1wsReIvGKSSRcMQAZZiaxNqbdqUbuWIm3278VzYapRlYUNbKiHL8Pe22q3hcByX+16r3SkYzctup9Mk28Vr1XOoyRRQhEUlVV1eWqmx/4wuad+/wsx5BPgeTmZJmHfj627FuX0V7UadV7JU3nyJKoGPT+zp1dv3P7w6/uKKtc67pY41OwDoK1NbUNax+aOX/N9Nl/Gop16zQ2QklPIxNNIRDJTXc9lr9l+94RgeeBRFyIMCAObCC7yw70efJ/F52KY3RIUVEjf2q276wIINLIzEgYVgAIxat6yYHqWt28UNLfyBkhl0AtbVPKCwDIGKPzY0WL4SjpTVFRERdv3EgHx4wP/5zFOtXIyrGA2jNrSdtaiKJGVtKWEXVDaR1WysPTZw99ZsGqk5rra0RgKAhi0qd3bxp/8+jN140Zs+domFmNrBwx1q2b6T/w1NwzSl59683mpuYcMhkgAtgYVByoxTMvLNu2du3a8woKCvaLCB3JHV41snIkkedKXh3U5EmOBJ6fklpLxPfpoz3l/cZOfO4EAJVEU45o0U4NGlKOKPWNsRgRCRE4nlornmqLmJmIvP3VNYFGvylpT2JplQ4XT54RckmNrChqZEWNrChqZEVRIyvKUTByvAwVtw0Ekvi/RVpKTOkoRi4utkytYZnxFwkTBFqwRkGaR78ly049MmPO+QteWzdlx55ydhwDAPB8Xwb06YFvjxpx/723/PANlVRJWyMnQ/L+sOjv4yuisctSCwe6xmBvZS1eWvR2jIA39Hi0kvbxyLtLq2LhcDiQIPBT/m/A5Js9Zfs9NbHSIYwccgwBMAAknncNybAP4zqaskrpIA978jl/pii6jqwoamRF58iKgqNf3IgKC9sdTGXePPtZTpCokRWkW3GjxM90RFY6AsWyYOFrJz8xZ9ktm7btZtc1IJDEPJ9OG9IvGD/uyqeu/NqFO5OFkNTISpqOxpBpsxc9uKu8rtB1nZYR2HUdbN9bjUdmze8B4EeIFDJKEHxaI5Ouqin/3vkxsHX73rDjuL4EfiBI7EsAvgc4H26rDn+mqcWnOJatGx0KjtL5PktEjgCUusFGRI7jmM90SNUhIhERuujae0/YsLnKdu0KHDgAXPyVYbRo+oTqmOcLysvVzMq/ubjRZxtAefXq93uOGjtx8Y7dpf/Mymx6P9bY+EFmuHH9e/9Yv+HrY+99ubKyMg89eugUQ0lrnLt/8/szd+6puswGPpji+TSYAC/mYcO2Pd/6wYTHBqGkZL1KpaS1kbds3esZxwQEsEggAEEEwgSKxTx/zYc7NLO8kv5GzsgIUWADhoCAllXoeKIjgLNdhw6oTkqa7gIWJVLV6jqygo6xCdj+LmCiYBipkZX05qOuDCD467K/95305B9PKS+tDEyGoSAI5MScPOeu66/afv01l+9QIyvpzbrewaJFK3vf/+xLq/bvjw4yLgMCGDKorm/AjJLFpbNm/+lSNbKS5hTbnz9Z0bM6WjMIQSDELEiUwRMR7N5X1ftXc5YM0HhkJe3Zf6DGB+ARcyKXClF82sxEgK2tqffUyEra47oOxVfV2n8QNIZJjaxAjzopihpZUY6gkYPACnBwPreWl/U8vyVgyIrYRE6LQ64Vaa0t3RzzBNJemyQAbBAEkrJjY1PinlOvE0mpV11RUQFp+ZyU2i4AiLViD/mcbdpMvAQ2Go2infc/pM3Ue/I/QSc6SKeWz5mqU+Lr1HvyPF/oE7RPvGfLLcpB90Qt17beezQaRfvaJxtJ0cl+svYVFRU45J7a0V5S2kz0rT3ouhbtm2NeSt+38zkTOqV+zoS2h9UpCKxwfvfcEIiNiCS3qAlELCLEzKF+3bu6yQbDrpttrRDiQdCJa2GsFQq5Jic5Gx94Um+HmLJFhBLFUChe2kcMiLlrfm4o2WZWOCPbCgiQliyfRDDWWnKMyeFE3perriggZoq/PyXfnwgQFiHKy8nMTLaZl5OZKUIkaHtP1gqxoexzzzmFkufCXMM51goRpdwThK2AwqFQVrLN/BNyQwCziPDBOoEoq2/v7i1LmRlOvM02OiGuU4bDOcnr+vbu7oAoqx2dGGDOPyE3lOx1DoWyXAiJgIlARCALMiSWwE5OMurx3HMKiE1Sp5Q2IXQ4neLaU5v+ZKbsq64oIABgJjjG5Fhr29UpK5yRnWyza35uCMQsIuZgnYgpe+BJvR0kGgi5Jqdtf7bqFHbdljb7de/qMnOoHZ0IxCa/e26IJ/24cMvAPt0+BLEHkSaAYiLSxMZ4J/fr8e6M+27bXZRIGTuy4PTleTmZTdZKDKAYQDFrpTknOxy78Oxhy4mASCRiFs26t3zooL6r2RhPbLxNQJrBHOvXo8v2m787amPiQ+Pyi856I79LVk0gaGkzEDRmhkNewRcHv26YEYnMM39+5O6mM4YOXOmG3DZtBiCvZ35uRWT0l99JPsVGxpy7tle3vH0C8gBpBigm1jaFXMc7/ZT+q5bMmlIficwzzISCLw5ZlhkOeYGgqfX9KZafl1k3+itnJ5My0p03jN7cr1fXbWD2gFSdHG/IgN7vzJ82vjSp00UFw1/Ly8potoLmFp0EzXlZGc0XFQx/DYgnhpw/bXzpkAG932HjeCIt99QEZq9fr67b7rxh9Gab0Ck8/PwVTRm5tS5LDECMgJhD0kShsOf0H7YURJgXiZgls6bUn35K/1Uh1/HE2hadBOT16pa3LzLm3LVJ7SOjv/xOz/zciqCNTtLkhlzvjKEDV/75kbubIpF5xjCj4IuDX0/o1JjST7H8Llk1l190VotON3931MZ+PbpsB3MstU02xhs6qO/qRbPuLY9EIoYIuPDsYctzssMxa6U5xU+xvJzMppEFpy9P6jTjvtt2n9yvx7tsTKtOIk0g9gb26fbhpB8XbiEAeH3t2m63T53Tu7xyv3WtQ57fIIMGDuCFz/zXrhNPPDGaPEXiGMYtkx47dc7f3nGy3figWu/VoXDUhfa5R8dv9PwAyWsrKyvzrrz90QGbt+602U4WeezLCXm5/MSdP9j3jW9cWJ6sfkkAfvH4Cyc/+eKKrBD5AoRQ79Vh1AVn4o+PT9xIRDaZDVREMsZcP3XIWxs22mwni4h9ERPmu274evTOcYW7kFIidubshSc99Ls/dfUam6xYh+r9Bhlx2nBe+vzkrUTUlNImfe+OB09b+vf1yHZzAMQQE4d+Evlq4y/uGvsvkdY233jj3e63/XJ2r/KatjqtfnrCTurWrSZ5767DuPGeJ4f9YfFq06pTDN8ffX4w66GfbfJ826KTVFbmnf+TRwds37HTugmdeuTl81P3Xld28cVfqkitEtq44JGT+e0FWTEmAUJArB6hYQUI3fD0BiKSlHsKj7p+6inrUnRyM8N8z7hvHbjpuraVRx/73bz+v/rtsi4UtOp03mnDeeHzk7cQUXNKm/y9Ox4cfrBOP7vmkob77vjRNknRfsmSN3vc/tjcntU1tdZNtDn0lAH8yhMTdnZro5PBjyf8evi8pW9yvM24TtdecY4/4/47P/SDVp2qqqq6jLn54f5tdOqWz09Mvrb00oKCyv8Du+TUlF9I2XQAAAAASUVORK5CYII=" alt="米糕声音坊">
         <img class="lg-d" src="data:image/png;base64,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" alt="">
       </button>
@@ -840,10 +921,16 @@ body.help-off .help-hint{display:none!important}
 <div id="index"><b>跳到建议行：</b></div>
 <div id="review"></div>
   </div>
+  <div class="pane-foot" id="reviewFoot">
+    <div class="foot-note" id="reviewFootNote">这几章的音效与音乐改完就点右边确认；全书成品在下一步生成。</div>
+    <div class="foot-acts">
+      <button class="btn btn-primary" id="reviewConfirm">确认修改完毕</button>
+    </div>
+  </div>
 </section>
 <section id="pane-welcome" class="pane">
   <div class="welcome">
-    <div class="eyebrow">米糕声音坊 · 音效工作台</div>
+    <div class="eyebrow">米糕声音坊 · 文稿工作台</div>
     <h2>从一份原稿开始</h2>
     <p>选一份原稿（txt / md / docx / doc / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
        建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
@@ -858,16 +945,55 @@ body.help-off .help-hint{display:none!important}
   </div>
 </section>
 <section id="pane-cast" class="pane">
-  <div class="pane-head">角色标注：规则确定的已自动写好，剩下的按「回合」复核——看一段来回对白，确认这两个人是谁，比逐句点快得多。</div>
+  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。每一句对白归谁，到「样章对白检查」里看。</div>
+  <div class="cast-roles" id="castRoles"></div>
+  <details class="cast-block" id="castAliasBox">
+    <summary id="castAliasSum">角色表 · 称呼对应</summary>
+    <div class="cast-alias" id="castAlias"></div>
+  </details>
+  <div class="pane-foot" id="castFoot">
+    <div class="foot-note" id="castFootNote">确认完点右边保存；保存后进入下一步，逐句看对白归谁。</div>
+    <div class="foot-acts">
+      <button class="btn btn-primary" id="castNext">保存，下一步：样章对白检查</button>
+    </div>
+  </div>
+</section>
+<section id="pane-castline" class="pane">
+  <div class="pane-head" id="castLineHead">样章对白检查：看一段来回对白，确认每一句是谁说的。行末的角色框点开就是整张角色表，没有的名字直接打；龙套选「龙套（男）/（女）」，纯音效选「音效」。</div>
   <div class="cast-stats" id="castStats"></div>
   <div class="cast-tools">
     <label>章节 <select id="castChapter"></select></label>
-    <button class="btn btn-outline" id="castGen">生成角色标注</button>
-    <button class="btn btn-primary" id="castSave">保存复核结果</button>
+    <button class="btn btn-primary" id="castSave">保存</button>
   </div>
-  <div class="cast-hint">预选是模型给的建议，不保证对；拿不准就自己选。整段确认后一起写盘。</div>
+  <div class="cast-hint" id="castTopHint">模型给的建议排在最上面；判得不对就直接改，改完点保存。</div>
   <div class="cast-turns" id="castTurns"></div>
+  <details class="cast-block" id="castAnnBox">
+    <summary>已经单独标过的小段（半句、笑声）</summary>
+    <div class="cast-anns" id="castAnns"></div>
+  </details>
+  <div class="pane-foot" id="castLineFoot">
+    <div class="foot-note" id="castFootNote">改完点右边保存；保存后进入下一步看音效与音乐。</div>
+    <div class="foot-acts">
+      <button class="foot-link" id="castGen" hidden>全书还没判 · 现在判完</button>
+      <button class="btn btn-primary" id="castNext2">保存，下一步：样章音效检查</button>
+    </div>
+  </div>
+  <div class="cast-sel-pop" id="castSelPop" hidden>
+    <div class="csp-box">
+      <div class="csp-head"><b>标这一段</b>
+        <button type="button" class="btn btn-ghost" id="castSelClose">关</button></div>
+      <div class="csp-tx" id="castSelWho"></div>
+      <div class="csp-row">
+        <label>算什么 <select id="castAnnKind">
+          <option>对白</option><option>OS</option><option>演员录制</option></select></label>
+        <label>角色 <input id="castAnnRole" list="castRoleList" placeholder="未定（可手输）"></label>
+        <button class="btn btn-primary" id="castAnnAdd">就标这一段</button>
+      </div>
+      <div class="csp-hint" id="castSelHint">双击整句默认标整句；只想标半句，先拖选那几个字再双击。</div>
+    </div>
+  </div>
 </section>
+<datalist id="castRoleList"></datalist>
 <section id="pane-files" class="pane">
   <div class="pane-head">项目文件（只列原稿，顺序即生成顺序；原文被拆成多份时把每一份都加进来，按统一风格处理，不用重复选基调）</div>
   <ul class="file-list" id="fileList"></ul>
@@ -934,7 +1060,7 @@ body.help-off .help-hint{display:none!important}
   <div class="modal-card" role="dialog" aria-modal="true" aria-label="关于本应用">
     <img class="about-logo lg-l" src="branding/mark-dark.png" alt="米糕声音坊">
     <img class="about-logo lg-d" src="branding/mark-light.png" alt="">
-    <div class="about-name">音效工作台</div>
+    <div class="about-name">文稿工作台</div>
     <div class="about-sub">有声书音效 / 音乐建议工具</div>
     <div class="about-meta">
       <div>出品　<b>米糕声音坊</b></div>
@@ -1099,7 +1225,7 @@ body.help-off .help-hint{display:none!important}
     </div>
     <div class="tone-stat" id="stStat"></div>
     <div class="set-note">Key 只有这台电脑能解开（Windows 本机加密），换机器要重新填。<br>
-      设置文件：<span id="stPath">%APPDATA%\米糕声音坊\音效工作台\设置.json</span></div>
+      设置文件：<span id="stPath">%APPDATA%\米糕声音坊\文稿工作台\设置.json</span></div>
   </div>
 </div>
 
@@ -1590,11 +1716,26 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function writeJson(path,obj){
     return native('migao.fs.writeText',{path:path,text:JSON.stringify(obj,null,2)});
   }
+  // 桥接层单次结果上限 1MB；角色判定.json 可达数 MB，读失败时自动改分片。
   function readJson(path){
     return native('migao.fs.readText',{path:path}).then(function(r){
       if(!r||!r.ok)throw new Error('read-failed');
       return JSON.parse(r.text);
-    });
+    }).catch(function(){return readJsonChunked(path);});
+  }
+  function readJsonChunked(path){
+    var buf='',at=0,n=0;
+    function next(){
+      if(++n>256)throw new Error('too-many-chunks');
+      return native('migao.fs.readTextChunk',{path:path,offset:String(at)}).then(function(r){
+        if(!r||!r.ok)throw new Error('read-failed');
+        buf+=r.text||'';
+        if(r.done)return JSON.parse(buf);
+        at=r.next;
+        return next();
+      });
+    }
+    return next();
   }
   function ensureDir(path){return native('migao.fs.ensureDir',{path:path});}
 
@@ -1607,21 +1748,22 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
 
   // 手册里只展示占位示例路径，绝不把当前项目的真实书名/路径画给别人看
   // （软件会大量分发，手册截图里带真实书名=泄露；真实路径仍可从「资源管理器中显示」打开）。
-  function demoDocPath(){return 'D:'+BS+'喜马拉雅'+BS+'我的小说'+BS+'文稿'+BS+'文稿.docx';}
-  function demoFilePath(f){return demoDocPath()+'.音效工作台'+BS+f;}
+  function demoDocPath(){return '［原稿文件夹］'+BS+'［文稿名］.docx';}
+  function demoFilePath(f){return demoDocPath()+'.文稿工作台'+BS+f;}
   // ===== 工作流程（目标七步；状态来自真实落盘文件，不假装已生成）=====
   var FLOW_STEPS=[
     {k:'source',n:'选择原稿',d:'选 txt / md / docx / doc / odt 原稿。项目 ID 由「路径 + 内容哈希」生成，原稿改了就是新项目。',file:null,cmd:null},
     {k:'identify',n:'基础识别、分章节、是否有角色分配表',d:'引擎已支持 txt/md/docx/doc/odt 读取、章节切分与两种角色表布局识别；识别报告存进项目目录。',file:'识别报告.json',cmd:'identify'},
     {k:'toned',n:'选类型 / 整体基调 / 音乐风格 / 制作精度',d:'作品风格由类型自动归属，可手动改；音乐风格留空就按整体基调推。不选就是通用基调；随时可以回来改。制作精度（简配／中配／精配／完整版）与样章数量也在这页定。',file:'风格基调.json',cmd:'tone'},
-    {k:'sample',n:'生成样章（第一章或头三章）',d:'先出样章，让用户看，之后才进入评审。',file:'样章评审.html',cmd:'sample'},
-    {k:'reviewed',n:'先看样章，再逐条评审',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），桌面打开本项目会自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
+    {k:'cast',n:'角色确认（谁是谁）',d:'从正文里认人，同一个人的几种叫法并成一个人。认不准的会摆出来等你看证据。',file:'角色判定.json',cmd:'cast'},
+    {k:'sample',n:'出样章（音效与音乐）',d:'角色与对白定下来之后，再按基调出样章的音效与音乐。',file:'样章评审.html',cmd:'sample'},
+    {k:'reviewed',n:'样章音效检查（逐条改）',d:'生成后评审数据落在 评审 / 评审数据.json（带原稿哈希），打开本项目自动读取；处置写到 评审 / 我的处置.json。',file:'我的处置.json',cmd:'review'},
     {k:'delivered',n:'生成全书音效与音乐推荐（成品）',d:'成品放原稿同级文件夹；逐行推荐表只留项目内部，随时准备给后续 Reaper / VST3 调用。',file:'成品',cmd:'deliver'},
     {k:'rebuild',n:'回退重改与版本关联',d:'不满意就回来改基调、改评审再生成。所有过程文档都带 project_id / source_sha256 / line_base，保证还能读回来继续改。',file:null,cmd:'rebuild'}
   ];
   // 流程卡上的按钮 → 由程序直接执行的作业（不再给命令）
-  var STEPRUN={identify:'analyze',sample:'review',reviewed:'review',delivered:'deliver'};
-  var STEPRUN_LABEL={analyze:'开始基础识别',review:'生成样章评审',deliver:'生成全书成品'};
+  var STEPRUN={identify:'analyze',cast:'cast',sample:'review',reviewed:'review',delivered:'deliver'};
+  var STEPRUN_LABEL={analyze:'开始样章分析',cast:'判全书角色',review:'生成样章评审',deliver:'生成全书成品'};
   function commandFor(key, src){
     if(!PROJ)return '（先用「文件 → 新建项目…」选一份原稿）';
     if(key==='rebuild')return '改完基调与评审后，重跑第 4、6 步命令；项目 ID 不变，产物登记会更新。';
@@ -1688,13 +1830,15 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     review:{t:'正在生成样章评审',
       d:'按你刚保存的风格与基调铺音乐与音效。跑完自动载入评审页，不用回来点按钮。'},
     deliver:{t:'正在生成全书成品',
-      d:'按你确认过的处置重算全书，Word 成品放到原稿同一级文件夹。'},
-    analyze:{t:'正在做基础识别',
-      d:'通读原稿、分章节、标音效点，结果存成项目里的「建议文档.md」。'},
-    cast:{t:'正在标注角色',
-      d:'规则先写确定的，模型给预选；画本与角色表放到原稿同级，未定的在「角色标注」里按回合确认。'}
+      d:'按你确认过的处置重算全书，成品「<书名>_画本_音效标注.docx」放到源文本同一级文件夹。'},
+    analyze:{t:'正在分析样章',
+      d:'只读你选的前几章：分章节、标音效点。全书留到出稿时一次读完，现在不重复烧算力。'},
+    cast:{t:'正在标注角色与对白',
+      d:'规则先写确定的，模型给预选；建工程后就后台开跑，状态栏「查看进度」随时能看。'
+        +'画本与角色表放到原稿同级，剩下的到「角色确认」和「样章对白检查」里改。'}
   };
-  var JOB={step:'',token:'',status:'',log:'',timer:null,busy:false,bg:false};
+  var JOB={step:'',token:'',status:'',log:'',timer:null,busy:false,bg:false,
+           silent:false,last:null};
   // ===== 生成锁：生成窗口弹出/进行期间，锁住确认类控件 + 隐藏评审区 =====
   // 防止用户没反应过来多点几次「确认修改完毕／全部保留」，或在评审区误触。
   // 原生菜单对应项（保留 / 生成*）在 onNativeMenu 里被拦截；评审区强制切到
@@ -1755,6 +1899,10 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function showJobProgress(){
     var m=jobEl('jobModal');if(!m)return;
     if(JOB.step){
+      // 按当前作业重设标题并画出最近状态：用户要看到「现在在做哪一步」，
+      // 不是上一次遗留的标题或空白窗口。
+      openJobModal(JOB.step);
+      if(JOB.last)paintJob(JOB.last);
       m.hidden=false;JOB.bg=false;setJobRestore(null);
       if(!JOB.busy)stat('这是上一次生成的结果','var(--ink-60)');
       return;
@@ -1799,7 +1947,16 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var m=Math.floor(sec/60),r=sec%60;
     return '已用 '+(m?(m+' 分 '):'')+r+' 秒';
   }
-  // 启动一次生成。opts.quiet=true 时不弹窗（重活放后台）
+  // ===== 角色标注「建工程即跑」：走统一进度表，静默后台跑 =====
+  // 它跟基调无关，建完工程就启动。不弹窗、不锁基调页，但写状态文件，
+  // 状态栏「查看进度」随时能看到实时进度与日志；跑完若基调已存，
+  // 同一个进度窗口接着出样章评审，全程知道在哪一步。
+  function startCastEarly(){
+    if(!PROJ||!NATIVE||JOB.busy)return Promise.resolve(false);
+    return runJob('cast',{silent:true});
+  }
+  // 启动一次生成。opts.silent=true：静默后台、不弹窗不锁页，但记进进度表；
+  // opts.quiet=true：不弹窗但仍占用前台进度（保留旧调用语义）。
   function runJob(step,opts){
     opts=opts||{};
     if(!PROJ){stat('先新建项目，选一份原稿','var(--warn)');return Promise.resolve(false);}
@@ -1807,10 +1964,13 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     if(JOB.busy){stat('正在生成中，等这一步跑完','var(--warn)');return Promise.resolve(false);}
     var token=String(Date.now())+'-'+Math.random().toString(36).slice(2,7);
     JOB.step=step;JOB.token=token;JOB.status='';JOB.log='';JOB.busy=true;
+    JOB.silent=!!opts.silent;JOB.last=null;
     setJobRestore(null);   // 清掉上一轮后台作业的残留入口
-    if(!opts.quiet)openJobModal(step);
-    setGenLock(true);
-    stat((JOBDEF[step]||{}).t||'正在生成…','var(--ink-60)');
+    if(!opts.quiet&&!opts.silent)openJobModal(step);
+    if(!opts.silent)setGenLock(true);
+    stat(opts.silent?('后台已开始'+(JOBDEF[step]||{}).t+'（可从状态栏看进度）')
+                    :((JOBDEF[step]||{}).t||'正在生成…'),'var(--ink-60)');
+    if(opts.silent)setJobRestore('running',(JOBDEF[step]||{}).t+' · 查看进度');
     return native('migao.engine.run',{step:step,project:PROJ.project_dir,token:token}).then(function(r){
       if(!r||r.ok!==true)throw new Error('engine-not-started');
       JOB.status=r.status||'';JOB.log=r.log||'';
@@ -1836,7 +1996,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         // 状态文件是「按步骤」命名的，上一轮的 done 会一直留着。
         // 必须严格按作业号比对（空号也算不符）：否则刚点开始就会读到上次的结果，秒「完成」。
         if(String(s.token||'')!==JOB.token)return;
-        if(s.state==='running'){paintJob(s);}
+        if(s.state==='running'){JOB.last=s;paintJob(s);}
         else if(s.state==='done'){stopJobPoll();finishJob(s);}
         else if(s.state==='error'){stopJobPoll();failJob(s.error||'未知错误',s);}
       }).catch(function(){});
@@ -1858,8 +2018,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       jobEl('jobDesc').textContent='共 '+n+' 条建议，正在载入评审页…';
       jobEl('jobWait').textContent=res.data||'';
       loadReviewForProject().then(function(ok){
-        if(JOB.bg)closeJobModal();
         if(!ok){jobEl('jobWait').textContent='评审数据读不出来：'+(res.data||'');return;}
+        if(JOB.bg)closeJobModal();
         if(!JOB.bg)setTimeout(closeJobModal,600);
         paintProject();showPane('review');renderManuscript();
         stat('已生成并载入样章评审：'+REVIEW.count+' 条','var(--ok)');
@@ -1877,31 +2037,46 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
     }else if(step==='cast'){
-      jobEl('jobTitle').textContent='角色标注已生成';
-      jobEl('jobDesc').textContent='画本与全书角色表放在原稿同级；未定的块可在「角色标注」按回合确认。';
-      jobEl('jobWait').textContent=res.painted||'';
+      var wasSilent=!!JOB.silent;
+      jobEl('jobTitle').textContent='角色确认好了';
+      jobEl('jobDesc').textContent='画本和角色表放在源稿同级；演员录制清单留在项目目录；剩下的到「角色确认」「样章对白检查」里改。';
+      jobEl('jobWait').textContent=(res.painted||'')
+        +(res.recording?'\n'+res.recording:'');
       jobEl('jobReveal').hidden=false;
       jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
       loadCastForProject().then(function(){
+        paintProject();
+        var doneMsg='角色已确认：规则 '+(res.rule||0)+' 条、模型建议 '+(res.model||0)+' 条';
+        if(wasSilent){
+          // 建工程后静默跑的那一次：别抢用户正在看的基调页，也别替他跳到样章。
+          // 顺序是「基调 → 角色与对白 → 样章」（用户 11-28），跑完只把入口放到状态栏。
+          setJobRestore('done','角色标注好了 · 去确认');
+          var rb=jobEl('jobRestore');
+          if(rb)rb.onclick=function(){showPane('cast');setJobRestore(null);};
+          stat(doneMsg+' → 到「样章对白检查」逐句确认','var(--ok)');
+          return;
+        }
         if(!JOB.bg)setTimeout(closeJobModal,600);
-        paintProject();showPane('cast');
-        stat('角色标注完成：规则 '+(res.rule||0)+' 条、模型建议 '+(res.model||0)+' 条','var(--ok)');
+        showPane('cast');
+        stat(doneMsg,'var(--ok)');
       });
     }else{
-      jobEl('jobTitle').textContent='基础识别已完成';
-      jobEl('jobDesc').textContent='原稿已经通读、分章，音效点也标好了。';
+      jobEl('jobTitle').textContent='样章分析完了';
+      jobEl('jobDesc').textContent='你选的前几章已经读完、分好章，音效点也标好了。全书等出稿时再读。';
       jobEl('jobWait').textContent=res.md||'';
       renderFlow();
-      stat('基础识别完成 → '+(res.md||''),'var(--ok)');
+      stat('样章分析完成 → '+(res.md||''),'var(--ok)');
     }
   }
   function failJob(msg,s){
     JOB.busy=false;
     setGenLock(false);
     if(JOB.bg)setJobRestore('error','出错 · 查看原因');
-    openJobModal(JOB.step||'review');
-    jobEl('jobTitle').textContent='这一步没跑完';
-    jobEl('jobDesc').textContent='下面是原因。修不了就把现场发给我（会带上出错信息）。';
+    var badStep=JOB.step||'review';
+    var badName=(JOBDEF[badStep]||{}).t||badStep;
+    openJobModal(badStep);
+    jobEl('jobTitle').textContent=badName+' · 这一步没跑完';
+    jobEl('jobDesc').textContent='出错步骤：'+badName+'。下面是原因；修不了就把现场发给我（会带上出错信息）。';
     jobEl('jobStage').textContent='出错';
     jobEl('jobWait').textContent=msg;
     if(s&&s.log)jobEl('jobLog').textContent=s.log;
@@ -1922,7 +2097,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   // 页面重载 / 切回来：上一次还在跑就接着看，别让进度凭空消失
   function resumeJob(onNone){
     if(!PROJ||!NATIVE||JOB.busy){if(onNone)onNone();return;}
-    var steps=['review','deliver','analyze'];
+    var steps=['review','deliver','analyze','cast'];
     (function next(i){
       if(i>=steps.length){if(onNone)onNone();return;}
       var p=pjoin(PROJ.project_dir,'评审/_运行状态_'+steps[i]+'.json');
@@ -1961,8 +2136,13 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
 
   // 旧名字保留：其它地方还在调 openNextStep('sample'|'deliver')
   function openNextStep(k){
-    if(k==='sample')return runJob('review');
+    if(k==='sample')return startSampleChain();
     if(k==='deliver')return runJob('deliver');
+  }
+  // 角色标注已在建工程时后台并行跑，这里只出样章评审（用户 2026-11-27 改）。
+  // 样章跑完直接进评审页；角色可在「角色标注」页随时复核。
+  function startSampleChain(){
+    return runJob('review');
   }
 
   function renderFlow(){
@@ -1973,7 +2153,9 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'项目材料放原稿子目录，成品放原稿同级文件夹；每个产物都带项目 ID 与原稿哈希，随时能读回来接着改。';
     box.innerHTML='';
     FLOW_STEPS.forEach(function(s,i){
-      var has = s.k==='source' ? !!PROJ : (PROJ&&PROJ.files&&PROJ.files[s.file]);
+      var has = s.k==='source' ? !!PROJ
+        : (s.k==='cast' ? !!(PROJ&&PROJ.cast_all!==undefined)
+        : (PROJ&&PROJ.files&&PROJ.files[s.file]));
       var card=document.createElement('div');
       card.className='flow-card'+(has?' done':'')+(FOCUS_STEP===s.k?' here':'');
       card.setAttribute('data-step',s.k);
@@ -2051,8 +2233,186 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     }).catch(function(){return false;});
   }
   // ===== 角色标注：按回合复核（数据只在项目目录，页面不内嵌正文）=====
-  var CAST=null;
+  var CAST=null,CASTTEXT={},CASTANN={version:'1',annotations:[]},castSel=null;
   function castPath(){return PROJ?pjoin(PROJ.project_dir,'角色判定.json'):'';}
+  function castTextPath(){return PROJ?pjoin(PROJ.project_dir,'对白原文.json'):'';}
+  function castAnnPath(){return PROJ?pjoin(PROJ.project_dir,'对白标注.json'):'';}
+  function aliasPath(){return PROJ?pjoin(PROJ.project_dir,'角色别名.json'):'';}
+  // 称呼对应表：同一个人的不同叫法（真名／称谓／「穿红衣的男人」）。
+  // 软件先自己记下并用证据合并，这里只让你纠正——人工改过的条目不回退。
+  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{}};
+  function canonOf(n){
+    var a=ALIAS.aliases||{},seen={},cur=n;
+    while(a[cur]&&!seen[cur]){seen[cur]=1;cur=a[cur].to||cur;}
+    return cur;
+  }
+  function aliasTargets(){
+    var names={},ks=CAST&&CAST.chapters?Object.keys(CAST.chapters):[];
+    ks.forEach(function(t){(CAST.chapters[t].cast||[]).forEach(function(e){
+      if(e&&e.name&&e.name!=='系统')names[e.name]=1;});});
+    Object.keys(ALIAS.aliases||{}).forEach(function(k){names[ALIAS.aliases[k].to]=1;});
+    return Object.keys(names).sort();
+  }
+  function applyAliasToCast(){
+    if(!CAST||!CAST.chapters)return;
+    Object.keys(CAST.chapters).forEach(function(t){
+      var ch=CAST.chapters[t],seen={},out=[];
+      (ch.cast||[]).forEach(function(e){
+        if(!e)return;
+        e.name=canonOf(e.name);
+        if(seen[e.name])return;
+        seen[e.name]=1;out.push(e);
+      });
+      ch.cast=out;
+      Object.keys(ch.blocks||{}).forEach(function(k){
+        var b=ch.blocks[k];if(!b)return;
+        if(b.pred&&b.pred!=='未定'&&b.pred!=='系统')b.pred=canonOf(b.pred);
+        if(b.suggest&&b.suggest!=='未定'&&b.suggest!=='系统')b.suggest=canonOf(b.suggest);
+      });
+    });
+  }
+  // 候选证据：出处 + 前后各两段原文 + 那句的台词。用户看完再决定合不合。
+  function evHitHtml(h,label){
+    if(!h)return '';
+    var a=(h.before||[]).map(function(x){return '<div class="ev-line">'+escCast(x)+'</div>';});
+    a.push('<div class="ev-line ev-hit">'+escCast(h.text||'')+'</div>');
+    a=a.concat((h.after||[]).map(function(x){return '<div class="ev-line">'+escCast(x)+'</div>';}));
+    if(h.speech)a.push('<div class="ev-line ev-say">台词：'+escCast(h.speech)+'</div>');
+    return '<div class="ev-block"><div class="ev-where">'+escCast(label)+
+      ' · '+escCast(h.chapter||'?')+' · 行'+escCast(h.line||'?')+'</div>'+a.join('')+'</div>';
+  }
+  function evSideHtml(hits,label){
+    if(!hits||!hits.length)return '';
+    return '<div class="ev-side"><b>'+escCast(label)+'</b>'+
+      hits.map(function(h){return evHitHtml(h,'出处');}).join('')+'</div>';
+  }
+  function aliasEvidenceHtml(r){
+    if(r.cand&&r.cand.length){
+      return '<details class="alias-ev"><summary>证据（'+r.cand.length+' 个可能）</summary>'+
+        r.cand.map(function(c){
+          var ev=c.ev||{};
+          return '<div class="ev-cand"><div class="ev-why">'+
+            escCast(c.basis||'候选')+'：'+escCast(c.why||'')+'</div>'+
+            evSideHtml(ev.from,'「'+r.from+'」')+
+            evSideHtml(ev.to,'「'+c.to+'」')+'</div>';
+        }).join('')+'</details>';
+    }
+    if(r.pend&&r.pend.samples&&r.pend.samples.length){
+      return '<details class="alias-ev"><summary>证据</summary><div class="ev-cand">'+
+        '<div class="ev-why">'+escCast(r.pend.ev||'待定')+'</div>'+
+        evSideHtml(r.pend.samples,'「'+r.from+'」')+'</div></details>';
+    }
+    return '';
+  }
+  function renderAlias(){
+    var box=document.getElementById('castAlias');if(!box)return;
+    var rows=[],seen={};
+    Object.keys(ALIAS.aliases||{}).forEach(function(k){
+      var v=ALIAS.aliases[k]||{};
+      if(!v.to||seen[k])return;seen[k]=1;
+      rows.push({from:k,to:v.to,why:v.why||'',bad:v.bad||null});
+    });
+    (ALIAS.unresolved||[]).forEach(function(n){
+      if(seen[n])return;seen[n]=1;
+      rows.push({from:n,to:'',why:'待定'});
+    });
+    Object.keys(ALIAS.candidates||{}).forEach(function(n){
+      if(seen[n])return;seen[n]=1;
+      var c=ALIAS.candidates[n]||[];
+      rows.push({from:n,to:'',why:'候选',cand:c});
+    });
+    (ALIAS.rejected||[]).forEach(function(n){
+      if(seen[n])return;seen[n]=1;
+      rows.push({from:n,to:'',why:'已断开'});
+    });
+    // 待定角色表：前文只有代称／身份称呼／简称，真名还没露的人。
+    // 它是产物不是日志——后文出现同位声明或接替时，下一轮会自己从这里消失。
+    Object.keys(ALIAS.pending||{}).forEach(function(n){
+      if(seen[n])return;seen[n]=1;
+      var p=ALIAS.pending[n]||{};
+      rows.push({from:n,to:p.may||'',why:'待定',pend:p});
+    });
+    if(!rows.length){
+      box.innerHTML='';
+      var s0=document.getElementById('castAliasSum');
+      if(s0)s0.textContent='角色表 · 称呼对应（都已对齐）';
+      return;
+    }
+    var opts=aliasTargets();
+    function aliasRowHtml(r){
+      var why='';
+      if(r.bad)why='原文误写 '+(r.bad.n||1)+' 处';
+      else if(r.why==='已断开')why='已断开';
+      else if(r.why==='候选'&&r.cand&&r.cand.length){
+        why='可能是 '+r.cand[0].to+'（隔 '+(r.cand[0].gap||0)+' 章接上）';
+      }
+      else if(r.to&&r.why==='同章自称')why='本章自称';
+      else if(r.why==='待定'&&r.pend){
+        var pd=r.pend;
+        why=(pd.ev||'还没判断出是谁')+
+            (pd.first?(' · 第'+pd.first+(pd.last>pd.first?('–'+pd.last):'')+'章'):'')+
+            (pd.speech?(' · '+pd.speech+' 句'):'');
+      }
+      var order=(r.cand||[]).map(function(c){return c.to;});
+      var row='<div class="alias-row"><span class="ar-from">'+escCast(r.from)+'</span>'+
+        '<span class="ar-arrow">'+(r.to?'→':'？')+'</span>'+
+        '<select data-alias-from="'+escCast(r.from)+'">'+
+        '<option value="">（独立，不合并）</option>'+
+        opts.slice().sort(function(a,b){
+          var ia=order.indexOf(a),ib=order.indexOf(b);
+          if(ia<0&&ib<0)return 0; if(ia<0)return 1; if(ib<0)return -1; return ia-ib;
+        }).map(function(n){return '<option value="'+escCast(n)+'"'+
+          (n===r.to?' selected':'')+'>'+escCast(n)+
+          (order.indexOf(n)===0?'（可能是）':'')+'</option>';}).join('')+
+        '</select>'+(why?'<span class="ar-why">'+escCast(why)+'</span>':'')+'</div>';
+      return '<div class="alias-entry">'+row+aliasEvidenceHtml(r)+'</div>';
+    }
+    // 软件能自己定的不占地方：只把「认不准、等你拍板」的摆出来，已对齐的收进折叠。
+    // 原文误写那类仍留在外面——它带画本批注，用户要能看见改了哪几处。
+    var needRows=rows.filter(function(r){return !!r.bad||r.why==='待定'||r.why==='候选';});
+    var doneRows=rows.filter(function(r){return needRows.indexOf(r)<0;});
+    var h=[];
+    if(needRows.length){
+      h.push('<h4>称呼对应 · 需要你定 '+needRows.length+' 条</h4>',
+        '<p class="ca-tip">同一个人的不同叫法。点开「证据」能看每个说法出自哪一章哪一行、前后原文和那句台词；'+
+        '认不准就选一个，或者选「独立，不合并」。</p>');
+      needRows.forEach(function(r){h.push(aliasRowHtml(r));});
+    }else{
+      h.push('<p class="ca-tip">称呼对应：软件已经自己对齐了 '+doneRows.length+' 条，没有需要你判断的。</p>');
+    }
+    if(doneRows.length){
+      h.push('<details class="alias-done"><summary>已自动对齐 '+doneRows.length+
+        ' 条（点开可查、可改）</summary>'+doneRows.map(function(r){return aliasRowHtml(r);}).join('')+
+        '</details>');
+    }
+    box.innerHTML=h.join('');
+    var sum=document.getElementById('castAliasSum');
+    if(sum)sum.textContent='角色表 · 称呼对应'+
+      (needRows.length?('（'+needRows.length+' 条等你定）'):'（都已对齐）');
+    Array.prototype.forEach.call(box.querySelectorAll('select[data-alias-from]'),function(sel){
+      sel.onchange=function(){
+        var from=sel.getAttribute('data-alias-from'),to=sel.value;
+        if(!ALIAS.aliases)ALIAS.aliases={};
+        if(!ALIAS.unresolved)ALIAS.unresolved=[];
+        if(!ALIAS.rejected)ALIAS.rejected=[];
+        if(ALIAS.candidates)delete ALIAS.candidates[from];   // 点过就不再提示
+        if(ALIAS.pending)delete ALIAS.pending[from];
+        var ri=ALIAS.rejected.indexOf(from),ui=ALIAS.unresolved.indexOf(from);
+        if(to){
+          ALIAS.aliases[from]={to:to,src:'user',why:'你指定'};
+          if(ui>=0)ALIAS.unresolved.splice(ui,1);
+          if(ri>=0)ALIAS.rejected.splice(ri,1);
+        }else{
+          delete ALIAS.aliases[from];
+          if(ui>=0)ALIAS.unresolved.splice(ui,1);
+          if(ri<0)ALIAS.rejected.push(from);   // 断开就记住：规则下次不许再合回来
+        }
+        writeJson(aliasPath(),ALIAS).catch(function(){});
+        applyAliasToCast();
+        fillCastRoles();renderAlias();renderCast();renderCastAnns();
+      };
+    });
+  }
   function castColor(n){
     var h=0,i;for(i=0;i<String(n).length;i++)h=(h*31+String(n).charCodeAt(i))>>>0;
     return 'hsl('+(h%360)+' 45% 34%)';
@@ -2061,35 +2421,210 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function castManualCount(){
     var s=(CAST&&CAST.stats)||{};
+    if(typeof s.unfilled==='number')return s.unfilled;
     return Math.max(0,(s.blocks||0)-(s.rule||0));
   }
+  function castEmpty(msg){
+    var td=document.getElementById('castTurns');
+    if(td)td.innerHTML='<div class="cast-empty">'+msg+'</div>';
+  }
   function loadCastForProject(){
-    CAST=null;
+    CAST=null;CASTTEXT={};CASTANN={version:'1',annotations:[]};castSel=null;
+    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{}};
+    var ab=document.getElementById('castAlias');if(ab)ab.innerHTML='';
     var st=document.getElementById('castStats');if(st)st.textContent='';
     var td=document.getElementById('castTurns');if(td)td.innerHTML='';
+    var ae=document.getElementById('castAnns');if(ae)ae.innerHTML='';
     var nv=document.getElementById('navCast');if(nv)nv.textContent='';
+    var hint=document.getElementById('castSelHint');
+    if(hint)hint.textContent='在下面正文里双击整句，或拖选几个字。';
     if(!PROJ)return Promise.resolve(false);
-    return readJson(castPath()).then(function(d){
-      if(!d||!d.chapters)return false;
-      CAST=d;
+    return Promise.all([
+      readJson(castPath()),
+      readJson(castTextPath()).catch(function(){return {};}),
+      readJson(castAnnPath()).catch(function(){return {annotations:[]};}),
+      readJson(aliasPath()).catch(function(){return null;})
+    ]).then(function(all){
+      var d=all[0];
+      if(!d||!d.chapters){
+        castEmpty('还没有对白数据：角色判定跑完这里就会列出来。没跑完可以到「角色确认」页，点底部的「全书还没判 · 现在判完」。');
+        return false;
+      }
+      CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
+      CASTANN={version:'1',annotations:(all[2]&&all[2].annotations)||[]};
+      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{}};
+      applyAliasToCast();
       var sel=document.getElementById('castChapter');
       if(sel){
         sel.innerHTML='';
         Object.keys(d.chapters).forEach(function(t){
           var o=document.createElement('option');o.value=t;o.textContent=t;sel.appendChild(o);
         });
-        sel.onchange=renderCast;
+        sel.onchange=function(){fillCastRoles();renderCast();renderCastAnns();};
       }
-      renderCast();return true;
-    }).catch(function(){return false;});
+      fillCastRoles();renderAlias();renderCast();renderCastAnns();return true;
+    }).catch(function(){
+      castEmpty('角色判定数据读不出来。到「角色确认」页点底部「现在判完」重跑一次；一直失败就把项目目录发我。');
+      return false;
+    });
+  }
+  function fillCastRoles(){
+    var dl=document.getElementById('castRoleList');
+    if(!dl)return;
+    var names=[],selCh=document.getElementById('castChapter'),title=selCh?selCh.value:'';
+    var ch=CAST&&CAST.chapters?(CAST.chapters[title]||CAST.chapters[Object.keys(CAST.chapters)[0]]):null;
+    if(ch)names=(ch.cast||[]).map(function(e){return e.name;}).filter(Boolean);
+    // 本节已经标过的名字也放进候选：手输一次，后面直接选。
+    (CASTANN.annotations||[]).forEach(function(a){
+      if((!title||a.chapter===title)&&a.role&&names.indexOf(a.role)<0)names.push(a.role);
+    });
+    // 预置选项：龙套按男女分（可出音效），音效表示没有说话人。
+    var fixed=['龙套（男）','龙套（女）','音效'];
+    fixed.forEach(function(n){if(names.indexOf(n)<0)names.unshift(n);});
+    dl.innerHTML=names.map(function(n){return '<option value="'+esc(n)+'"></option>';}).join('');
+  }
+  // ===== 角色选择弹层 =====
+  // 为什么要自绘：原生 datalist 只显示「和框里已有的字匹配」的项，框里写着「德亚」时
+  // 下拉只剩「德亚」，用户以为没有龙套/音效可选。这里一次列全，建议项置顶。
+  var rolePopEl=null;
+  function castNamePool(){
+    var out=[],seen={};
+    function add(n){if(n&&n!=='未定'&&!seen[n]){seen[n]=1;out.push(n);}}
+    var title=(document.getElementById('castChapter')||{}).value||'';
+    var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
+    if(ch)(ch.cast||[]).forEach(function(e){add(e.name);});
+    Object.keys((CAST&&CAST.chapters)||{}).forEach(function(k){
+      ((CAST.chapters[k]||{}).cast||[]).forEach(function(e){add(e.name);});
+    });
+    (CASTANN.annotations||[]).forEach(function(a){add(a.role);});
+    return out;
+  }
+  function closeRolePop(){
+    if(rolePopEl&&rolePopEl.parentNode)rolePopEl.parentNode.removeChild(rolePopEl);
+    rolePopEl=null;
+  }
+  function openRolePop(input){
+    closeRolePop();
+    var ln=input.getAttribute('data-role');
+    var title=(document.getElementById('castChapter')||{}).value||'';
+    var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
+    var b=(ch&&ch.blocks&&ch.blocks[String(ln)])||{};
+    var sug=(b.pred&&b.pred!=='未定')?b.pred:
+            ((b.suggest&&b.suggest!=='未定')?b.suggest:'');
+    var q=(input.value||'').trim();
+    // 顺序就是建议顺序：模型给的那个 → 三档特殊项 → 本章角色 → 全书角色
+    var head=[];
+    if(sug)head.push(sug);
+    ['龙套（男）','龙套（女）','音效'].forEach(function(n){if(head.indexOf(n)<0)head.push(n);});
+    var all=head.concat(castNamePool().filter(function(n){return head.indexOf(n)<0;}));
+    if(q)all=all.filter(function(n){return n.indexOf(q)>=0;});
+    var pop=document.createElement('div');
+    pop.className='role-pop';pop.id='castRolePop';
+    pop.innerHTML=all.length?all.map(function(n){
+      return '<button type="button" data-role-pick="'+escCast(n)+'">'+escCast(n)+
+        (n===sug?'<em>建议</em>':'')+'</button>';
+    }).join(''):'<div class="rp-empty">没有匹配的名字，直接手输就行。</div>';
+    document.body.appendChild(pop);
+    var r=input.getBoundingClientRect();
+    pop.style.left=Math.round(r.left)+'px';
+    pop.style.top=Math.round(r.bottom+4)+'px';
+    pop.style.minWidth=Math.max(190,r.width)+'px';
+    pop.querySelectorAll('[data-role-pick]').forEach(function(btn){
+      btn.onmousedown=function(ev){     // mousedown 早于 blur，不然弹层先被关掉
+        ev.preventDefault();
+        input.value=btn.getAttribute('data-role-pick');
+        closeRolePop();
+        input.dispatchEvent(new Event('change'));
+      };
+    });
+    rolePopEl=pop;
+  }
+  document.addEventListener('mousedown',function(ev){
+    if(!rolePopEl)return;
+    if(rolePopEl.contains(ev.target))return;
+    var t=ev.target;
+    if(t&&t.getAttribute&&t.getAttribute('data-role')!==null)return;   // 点的是另一个角色框
+    closeRolePop();
+  });
+
+  // 行内标注写进对白标注.json（选段标注用的同一份数据，走同一条 voice_ann 链路）。
+  // 一个角色框选择就决定这行的处理，不再拆成「人声 / 龙套」两列：
+  //   真实角色 / 未定 → 普通对白，人声交回规则与模型（删掉行内标注）；
+  //   龙套（男/女）    → level=龙套（可出音效），性别留在 role 里给后期看；
+  //   音效            → 没有说话人，直接删掉这行的角色标注。
+  function castAnnForLine(ln){
+    var title=(document.getElementById('castChapter')||{}).value||'';
+    for(var i=0;i<(CASTANN.annotations||[]).length;i++){
+      var a=CASTANN.annotations[i];
+      if(a.chapter===title && String(a.line)===String(ln) && a.source==='行内')return a;
+    }
+    return null;
+  }
+  function dropLineAnn(ln){
+    var ann=castAnnForLine(ln);
+    if(ann){var i=CASTANN.annotations.indexOf(ann);if(i>=0)CASTANN.annotations.splice(i,1);}
+  }
+  function isLongRole(role){return role==='龙套（男）'||role==='龙套（女）';}
+  function syncLineRole(ln,role){
+    if(role==='音效'||!isLongRole(role)){dropLineAnn(ln);return;}
+    var title=(document.getElementById('castChapter')||{}).value||'';
+    var text=CASTTEXT[String(ln)]||'';
+    var ann=castAnnForLine(ln);
+    if(!ann){ann={id:'row'+Date.now()+'_'+ln,chapter:title,line:parseInt(ln,10),
+      start:0,end:text.length,source:'行内',note:''};CASTANN.annotations.push(ann);}
+    ann.role=role;ann.text=text;ann.kind='对白';ann.level='龙套';
+  }
+  // 角色确认页：把每一章的 cast 汇总成一张人名单，只回答「谁是谁」。
+  function renderCastRoles(){
+    var host=document.getElementById('castRoles');
+    var head=document.getElementById('castHead');
+    if(!host||!CAST)return;
+    var by={},chs=Object.keys(CAST.chapters||{});
+    chs.forEach(function(t){
+      var ch=CAST.chapters[t]||{};
+      (ch.cast||[]).forEach(function(e){
+        var n=e&&e.name;if(!n)return;
+        var r=by[n]||(by[n]={name:n,level:e.level||'',desc:e.desc||'',chs:0});
+        r.chs++;
+        if(!r.level&&e.level)r.level=e.level;
+        if(!r.desc&&e.desc)r.desc=e.desc;
+      });
+    });
+    var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'龙套':3,'系统声部':4};
+    var rows=Object.keys(by).map(function(k){return by[k];}).sort(function(a,b){
+      var oa=order[a.level],ob=order[b.level];
+      oa=(oa===undefined?9:oa);ob=(ob===undefined?9:ob);
+      if(oa!==ob)return oa-ob;
+      if(a.chs!==b.chs)return b.chs-a.chs;
+      return a.name.localeCompare(b.name,'zh');
+    });
+    if(head)head.textContent='角色确认：从正文里认出 '+rows.length+' 个人（含龙套与系统声部）。'
+      +'这一页只定「谁是谁」——同一个人被写成几种叫法，在下面「称呼对应」里并成一个人；'
+      +'每一句对白归谁，到「样章对白检查」里看。';
+    if(!rows.length){host.innerHTML='<div class="cast-empty">还没有角色：先在「样章对白检查」里看一遍对白。</div>';return;}
+    host.innerHTML=rows.map(function(r){
+      return '<div class="cast-role-row"><b>'+escCast(r.name)+'</b>'
+        +'<span class="lv">'+escCast(r.level||'未分级')+'</span>'
+        +'<span class="ds" title="'+escCast(r.desc||'')+'">'+escCast(r.desc||'')+'</span>'
+        +'<span class="cn">'+r.chs+' 章</span></div>';
+    }).join('');
   }
   function renderCast(){
     if(!CAST)return;
     var s=CAST.stats||{},manual=castManualCount();
+    var head=document.getElementById('castLineHead');
+    if(head)head.textContent=(s.discovered
+      ? '样章对白检查：角色是从正文里发现的候选，可能漏人或认错——每一句都看一遍，行末的角色框里选或手输新名字；'
+        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（即删掉这行的角色标注），改完点保存。'
+      : '样章对白检查：规则确定的已自动写好，剩下的看一段来回对白就知道谁在说，不对的直接改；'
+        + '每行角色都能就地改，龙套与纯音效也有对应选项。');
     var box=document.getElementById('castStats');
-    if(box)box.innerHTML='对白块 <b>'+(s.blocks||0)+'</b> ｜ 规则自动 <b>'+(s.rule||0)+
-      '</b> ｜ 交叉建议 <b>'+(s.cross||0)+'</b> ｜ 待确认 <b>'+manual+'</b>';
-    var nv=document.getElementById('navCast');if(nv)nv.textContent=manual||'';
+    var inferred=Math.max(0,(s.filled||0)-(s.rule||0));
+    if(box)box.innerHTML='对白块 <b>'+(s.dialogue||s.blocks||0)+'</b> ｜ 规则自动 <b>'+(s.rule||0)+
+      '</b> ｜ 交替推断 <b>'+inferred+'</b> ｜ 待你改 <b>'+manual+'</b>';
+    var nv=document.getElementById('navLine');if(nv)nv.textContent=manual||'';
+    paintCastFoot();
+    renderCastRoles();
     var sel=document.getElementById('castChapter');
     var keys=Object.keys(CAST.chapters);
     if(!sel||!keys.length)return;
@@ -2100,48 +2635,235 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var names=(ch.cast||[]).map(function(e){return e.name;}).filter(Boolean),h=[];
     turns.forEach(function(t,ti){
       h.push('<div class="cast-turn'+(t.auto?' done':'')+'" data-turn="'+ti+'">');
-      h.push('<div class="cast-turn-head">回合 '+(t.id||ti+1)+' · '+t.lines.length+' 块'+
-             '<button class="btn btn-outline" data-pass="'+ti+'">通过本回合</button></div>');
+      // 只显示这一段有几句来回，不放「确认整段」这种按钮：
+      // 判断错了用户会直接改，判断对了也没什么要确认的。
+      h.push('<div class="cast-turn-head">回合 '+(t.id||ti+1)+' · '+t.lines.length+' 块</div>');
       t.lines.forEach(function(ln){
         var b=blocks[String(ln)]||{},opts=[];
         (b.cand||[]).concat(names,[b.pred,b.suggest]).forEach(function(n){
           if(n&&n!=='未定'&&opts.indexOf(n)<0)opts.push(n);
         });
+        if(!opts.length)opts.push('未定');
         var who=(b.pred&&b.pred!=='未定')?b.pred:
                 ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+        var full=CASTTEXT[String(ln)]||b.text||'';
         h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
-        h.push('<span class="tx" style="color:'+castColor(who)+'">'+escCast(b.text||'')+'</span>');
-        h.push('<select data-line="'+ln+'">');
-        opts.forEach(function(n){h.push('<option value="'+escCast(n)+'"'+
-          (n===who?' selected':'')+'>'+escCast(n)+'</option>');});
-        h.push('</select>'+(b.auto?'<span class="auto">已定</span>':'')+'</div>');
+        h.push('<span class="cast-tx tx" data-line="'+ln+'" style="color:'+castColor(who)+'">'+escCast(full)+'</span>');
+        h.push('<label>角色<input data-role="'+ln+'" value="'+escCast(who)+'" placeholder="未定"></label>');
+        var tag=b.auto?'已定':(b.source==='回合推断'?'推断':(b.source==='交叉建议'?'交叉':(who!=='未定'?'建议':'待定')));
+        h.push('<span class="auto">'+tag+'</span></div>');
       });
       h.push('</div>');
     });
     host.innerHTML=h.join('');
-    host.querySelectorAll('[data-pass]').forEach(function(btn){
-      btn.onclick=function(){
-        var card=btn.closest('.cast-turn');
-        var sels=card?card.querySelectorAll('select[data-line]'):[];
-        for(var i=0;i<sels.length;i++){
-          var b=blocks[String(sels[i].getAttribute('data-line'))];
-          if(b){b.pred=sels[i].value;b.source='人工';b.auto=true;}
-        }
-        if(card)card.classList.add('done');
-        stat('本回合已确认，点「保存复核结果」写盘','var(--ok)');
+    // 角色框一个选择就够：写 pred，并同步行内标注（龙套男女 / 音效清空）。
+    // 点开先弹整张角色表（建议置顶）——不是每个人都记得住名字；原生 datalist 会按
+    // 框里已有的字过滤，正好把「龙套／音效」全滤掉，所以不用它（用户 11-28 实测）。
+    host.querySelectorAll('input[data-role]').forEach(function(el){
+      el.onfocus=function(){openRolePop(el);};
+      el.onclick=function(){openRolePop(el);};
+      el.oninput=function(){openRolePop(el);};
+      el.onblur=function(){setTimeout(closeRolePop,180);};
+      el.onchange=function(){
+        var ln=el.getAttribute('data-role'),who=el.value||'未定';
+        var card=el.closest('.cast-turn');
+        var b=blocks[String(ln)];
+        if(b){b.pred=(who==='音效'?'未定':who);b.source='人工';b.auto=true;}
+        syncLineRole(ln,who);
+        var tx=card?card.querySelector('.cast-tx[data-line="'+ln+'"]'):null;
+        if(tx)tx.style.color=castColor(who);
+        stat('已改 L'+ln+(who==='音效'?'（已清角色标注）':'')+'；点保存写盘','var(--ok)');
       };
     });
   }
-  function saveCast(){
-    if(!CAST||!PROJ){stat('先生成角色标注','var(--warn)');return;}
-    native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
-      .then(function(){stat('复核结果已保存；重新生成画本即写入新标注','var(--ok)');})
-      .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');});
+  // 保存前把页面上的角色框落回数据：用户没改也要固化，否则只显示建议、没定的块
+  // 存盘后还是「未定」。但只有真改过才标 source=人工——示例池靠这个判断
+  // 「哪几处是模型选错的」，把没动的也标人工，示例就全废了。
+  function syncRoleInputs(){
+    var sc=document.getElementById('castChapter'),title=sc?sc.value:'';
+    var ch=(CAST&&CAST.chapters&&CAST.chapters[title])||null;
+    if(!ch||!ch.blocks)return;
+    document.querySelectorAll('#castTurns input[data-role]').forEach(function(el){
+      var ln=el.getAttribute('data-role'),who=el.value||'未定';
+      var b=ch.blocks[String(ln)];if(!b)return;
+      var now=(who==='音效'?'未定':who);
+      var was=(b.pred&&b.pred!=='未定')?b.pred:
+              ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+      b.pred=now;
+      if(now!==was)b.source='人工';
+      syncLineRole(ln,who);
+    });
   }
-  var castGenBtn=document.getElementById('castGen');
-  if(castGenBtn)castGenBtn.onclick=function(){runJob('cast');};
+  // ===== 选段标注：双击整句 / 拖选短语 → 对白 / OS / 演员录制 =====
+  function castOffset(el,node,off){
+    var r=document.createRange();r.setStart(el,0);r.setEnd(node,off);
+    return r.toString().length;
+  }
+  function castSentence(text,pos){
+    var start=0,end=text.length,i,punct='。？！；!?;…';
+    for(i=pos-1;i>=0;i--){if(punct.indexOf(text.charAt(i))>=0){start=i+1;break;}}
+    for(i=pos;i<text.length;i++){if(punct.indexOf(text.charAt(i))>=0){end=i+1;break;}}
+    return {start:start,end:end};
+  }
+  function castPick(whole){
+    var s=window.getSelection();
+    if(!s||s.rangeCount<1||(!whole&&s.isCollapsed))return null;
+    var rg=s.getRangeAt(0),el=s.anchorNode;
+    while(el&&el!==document){
+      if(el.nodeType===1&&el.classList&&el.classList.contains('cast-tx'))break;
+      el=el.parentNode;
+    }
+    if(!el||!el.hasAttribute('data-line'))return null;
+    var endEl=s.focusNode;
+    while(endEl&&endEl!==document){
+      if(endEl.nodeType===1&&endEl.classList&&endEl.classList.contains('cast-tx'))break;
+      endEl=endEl.parentNode;
+    }
+    if(endEl!==el)return null;                 // 不跨行选，范围按单行字符偏移存
+    var text=el.textContent||'',pos=castOffset(el,rg.startContainer,rg.startOffset),a,b;
+    if(whole){var q=castSentence(text,pos);a=q.start;b=q.end;}
+    else{a=pos;b=castOffset(el,rg.endContainer,rg.endOffset);if(b<a){var t=a;a=b;b=t;}}
+    if(b<=a)return null;
+    return {line:parseInt(el.getAttribute('data-line'),10),start:a,end:b,text:text.slice(a,b)};
+  }
+  function castNotePick(whole){
+    var got=castPick(whole);if(!got)return;
+    castSel=got;
+    var who=document.getElementById('castSelWho');
+    if(who)who.textContent='L'+got.line+'：'+got.text.slice(0,60)+(got.text.length>60?'…':'');
+    // 预填这一行现在的判断：多数时候只改类型，不用重打名字。
+    var rl=document.getElementById('castAnnRole');
+    if(rl&&!rl.value){
+      var title=(document.getElementById('castChapter')||{}).value||'';
+      var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
+      var b=(ch&&ch.blocks&&ch.blocks[String(got.line)])||{};
+      var cur=(b.pred&&b.pred!=='未定')?b.pred:
+              ((b.suggest&&b.suggest!=='未定')?b.suggest:'');
+      if(cur)rl.value=cur;
+    }
+    var pop=document.getElementById('castSelPop');
+    if(pop)pop.hidden=false;
+    if(rl)rl.focus();
+  }
+  function closeCastSel(){
+    var pop=document.getElementById('castSelPop');
+    if(pop)pop.hidden=true;
+  }
+  function renderCastAnns(){
+    var box=document.getElementById('castAnns');if(!box)return;
+    var sc=document.getElementById('castChapter'),title=sc?sc.value:'';
+    var list=(CASTANN.annotations||[]).map(function(a,i){return {a:a,i:i};})
+      // 行内标注就在「回合」里显示，别在这里再列一遍。
+      .filter(function(x){return (!title||x.a.chapter===title)&&x.a.source!=='行内';});
+    if(!list.length){box.innerHTML='<div class="cast-hint">本章还没有选段标注。</div>';return;}
+    box.innerHTML=list.map(function(x){
+      var a=x.a;
+      return '<div class="cast-ann"><span class="ca-k">L'+a.line+' · '+escCast(a.kind||'')
+        +' · '+escCast(a.role||'未定')+'</span>'
+        +'<span class="ca-t">'+escCast(a.text||'')+'</span>'
+        +'<button type="button" class="btn btn-ghost" data-ai="'+x.i+'">移除</button></div>';
+    }).join('');
+  }
+  (function bindCastSelection(){
+    var host=document.getElementById('castTurns');
+    if(host){
+      host.addEventListener('dblclick',function(){castNotePick(true);});
+      host.addEventListener('mouseup',function(){castNotePick(false);});
+    }
+    var box=document.getElementById('castAnns');
+    if(box)box.onclick=function(e){
+      var b=e.target&&e.target.closest?e.target.closest('[data-ai]'):null;
+      if(!b)return;
+      var i=parseInt(b.getAttribute('data-ai'),10);
+      if(!isNaN(i)&&CASTANN.annotations[i]){
+        CASTANN.annotations.splice(i,1);renderCastAnns();
+        stat('已移除这条选段标注，记得保存','var(--ok)');
+      }
+    };
+    var add=document.getElementById('castAnnAdd');
+    if(add)add.onclick=function(){
+      if(!castSel){stat('先在正文里双击整句，或拖选一段','var(--warn)');return;}
+      var kd=document.getElementById('castAnnKind'),rl=document.getElementById('castAnnRole'),
+          sc=document.getElementById('castChapter');
+      var kind=kd?kd.value:'对白',role=rl?rl.value:'',title=sc?sc.value:'';
+      var ch=CAST&&CAST.chapters?CAST.chapters[title]:null;
+      if(!role&&ch){
+        var b=ch.blocks&&ch.blocks[String(castSel.line)];
+        if(b&&b.pred&&b.pred!=='未定')role=b.pred;
+      }
+      var level='';
+      (ch&&ch.cast||[]).forEach(function(e){if(e.name===role)level=e.level||'';});
+      CASTANN.annotations.push({id:'u'+Date.now(),chapter:title,line:castSel.line,
+        start:castSel.start,end:castSel.end,kind:kind,role:role,level:level,
+        text:castSel.text,source:'人工',note:''});
+      castSel=null;renderCastAnns();
+      var hint=document.getElementById('castSelHint');
+      if(hint)hint.textContent='已标注；点保存写盘。';
+      stat('已标注这段：'+kind+(role?' · '+role:''),'var(--ok)');
+    };
+  })();
+  function saveCast(){
+    if(!CAST||!PROJ){stat('角色判定还没跑完，先等它结束','var(--warn)');return Promise.resolve(false);}
+    syncRoleInputs();
+    return native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
+      .then(function(){
+        return native('migao.fs.writeText',{path:castAnnPath(),text:JSON.stringify(CASTANN,null,2)});
+      })
+      .then(function(){stat('已保存','var(--ok)');return true;})
+      .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
+  }
+  // 页脚说明：只在「全书还没判」时露出判全书的入口，平时它是一行小字。
+  function paintCastFoot(){
+    var el=document.getElementById('castFootNote'),g=document.getElementById('castGen');
+    if(!el)return;
+    var partial=!!(PROJ&&PROJ.cast_all===false);
+    if(partial){
+      var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
+      el.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
+        +'全书判完才能出成品。';
+      if(g){
+        g.hidden=false;
+        g.textContent='全书还没判 · 现在判完';
+        g.onclick=castRunAll;
+      }
+    }else{
+      el.textContent='改完点右边保存；保存后进入下一步看音效与音乐。';
+      if(g)g.hidden=true;
+    }
+  }
+  function castRunAll(){
+    // 建工程时先在后台判样章：别让用户再点一次撞引擎的文件锁。
+    if(JOB.busy&&JOB.step==='cast'){stat('角色判定正在跑，等它结束再点','var(--warn)');return;}
+    // 判全书：样章只判前几章，这一步才把剩下几百章判完，判完才有画本与角色表。
+    if(PROJ){PROJ.settings=PROJ.settings||{};PROJ.settings.cast_scope='all';}
+    (PROJ?writeProjectFile():Promise.resolve()).then(function(){runJob('cast');})
+      .catch(function(){runJob('cast');});
+  }
+  var _csc=document.getElementById('castSelClose');
+  if(_csc)_csc.onclick=closeCastSel;
+  var _csp=document.getElementById('castSelPop');
+  if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
   if(castSaveBtn)castSaveBtn.onclick=saveCast;
+  // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
+  var castNextBtn=document.getElementById('castNext');
+  if(castNextBtn)castNextBtn.onclick=function(){
+    saveCast().then(function(){
+      showPane('castline');renderCast();
+      stat('已保存角色与称呼 → 接着逐句看对白归谁','var(--ok)');
+    });
+  };
+  var castNext2Btn=document.getElementById('castNext2');
+  if(castNext2Btn)castNext2Btn.onclick=function(){
+    saveCast().then(function(){
+      if(!REVIEW||!REVIEW.ready||!REVIEW.count){runJob('review');return;}
+      showPane('review');renderManuscript();
+      stat('已保存对白 → 接着看样章的音效与音乐','var(--ok)');
+    });
+  };
+
+  var reviewConfBtn=document.getElementById('reviewConfirm');
+  if(reviewConfBtn)reviewConfBtn.onclick=function(){submitFeedback();};
 
   // ===== 项目状态显示 =====
   function normPath(s){
@@ -2299,9 +3021,11 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         if(!r||!r.ok)throw new Error('project-create-failed');
         return openProjectAt(r.path);
       }).then(function(){
+        // 角色标注跟基调无关：建完工程就让它在后台跑，用户同时选风格基调。
+        startCastEarly();
         // 新建完就去定风格与基调（这是流程第 3 步）；项目名可在「项目 → 项目设置」里改
         showPane('tone');
-        stat('项目已建立：先定风格与基调，再生成样章评审','var(--ok)');
+        stat('项目已建立：角色确认正在后台跑，你先定风格与基调','var(--ok)');
       });
     }).catch(function(e){stat('新建项目失败：'+((e&&e.message)||e),'var(--warn)');});
   }
@@ -2775,7 +3499,17 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
         paintProject();
         finish('已保存基调选择 → '+p+'（样章 '+payload.sample_chapters+' 章 · 精度 '+gradeShort(payload.grade)+'）',true);
         renderFlow();
-        openNextStep('sample');   // 流程不能停在「已保存」：接着出样章、读回评审
+        // 角色标注在建工程时就已后台启动，并记进统一进度表。
+        // 这里不新起一个进度窗口：若它还在跑，直接把当前进度调出来给用户看；
+        // 角色标注一跑完会自动在同一窗口接着出样章评审（见 finishJob）。
+        if(JOB.busy&&JOB.step==='cast'){
+          showJobProgress();
+          stat('基调已保存；角色确认正在后台跑，跑完就能逐句看对白','var(--ok)');
+        }else{
+          // 不替用户直接出样章：先让他把角色与对白改对（用户 11-28 定的顺序）。
+          showPane('cast');
+          stat('基调已保存 → 接着确认角色与对白','var(--ok)');
+        }
       }).catch(function(){finish('未保存：项目目录不可写，请重试',false);});
     }
     if(NATIVE){
@@ -3375,7 +4109,8 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     paintReviewGate();
     if(p!=='review')closeCard();
     if(p==='review')renderManuscript();
-    else if(p==='cast'){if(CAST)renderCast();else loadCastForProject();}
+    else if(p==='cast'){if(CAST)renderCastRoles();else loadCastForProject();}
+    else if(p==='castline'){if(CAST)renderCast();else loadCastForProject();}
     else if(p==='files')renderFiles();
     else if(p==='manual')renderManual();
     else if(p==='tone')initTone();
@@ -3412,7 +4147,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function paintReviewMeta(){
     var M=REVIEW.meta||{},n=REVIEW.ready?REVIEW.count:0;
     var chap=M.chapter||'';
-    document.title='米糕声音坊 · 音效工作台'+(chap?(' · '+chap):'');
+    document.title='米糕声音坊 · 文稿工作台'+(chap?(' · '+chap):'');
     var nc=document.getElementById('navCount');if(nc)nc.textContent=n;
     var ci=document.getElementById('chapinfo');
     if(ci)ci.textContent=chap?(chap+' · '+(M.grade||'')+' · '+n+' 条建议'):'';
@@ -3742,6 +4477,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     'migao.edit.undo':'undo','migao.edit.redo':'redo',
     'migao.edit.find':'find','migao.edit.findnext':'findnext',
     'migao.pane.files':'pane:files','migao.pane.tone':'pane:tone',
+    'migao.pane.cast':'pane:cast','migao.pane.castline':'pane:castline',
     'migao.pane.review':'pane:review',
     'migao.pane.manual':'pane:manual','migao.pane.help':'pane:manual',
     'migao.zoom.in':'zoomin','migao.zoom.out':'zoomout','migao.zoom.reset':'zoomreset',
@@ -3912,14 +4648,18 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   function renderManual(){
     var box=document.getElementById('manualBox');if(!box)return;
     box.innerHTML=''
-      +'<h3>一、工作流程（七步）</h3><div id="flowSteps"></div>'
-      +'<h3>二、怎么用（使用方法）</h3>'
+      +'<h3>一、工作流程</h3><div id="flowSteps"></div>'
+      +'<div class="step" style="margin-top:10px">左侧六个工作区就是顺序：'
+      +'<b>1 项目文件</b> → <b>2 风格基调</b> → <b>3 角色确认</b> → <b>4 样章对白检查</b> → '
+      +'<b>5 样章音效检查</b> → <b>生成成品</b>（右上角或页面底部的「确认修改完毕」）。'
+      +'每一页底部都有「保存，下一步」，改到哪都能就地保存，不用滚回页面顶上找按钮。</div>'
+      +'<h3>二、样章音效检查怎么用</h3>'
       +'<div class="step">1. 每段原文下面是系统给的音效 / 音乐建议，颜色只表示「这条是怎么来的」，不是好坏。<br>'
       +'2. 每条默认「保留」；不要就选处置：改位置 / 改描述 / 新增其他类型 / 删除。<br>'
       +'3. 拿不准的留着不动，把「问题类型」改一下留给后面判断。<br>'
       +'4. 想让全书都不出现某种声音，就在备注里写「全文都不需要X」；只删这一条直接选「删除」。<br>'
       +'5. 这只是<b>辅助工具</b>：AI 给的是参考，<b>它不会也不应该代替你思考</b>——哪条不对、该改成什么，都由你定；拿不准就先留着。<br>'
-      +'6. 全部看完，点右上角「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
+      +'6. 全部看完，点页面底部（或右上角）「确认修改完毕」：处置先存进项目目录，软件随即开始按这些处置重算全书，跑完直接告诉你成品放在哪。</div>'
       +'<h3>三、制作精度怎么选（四档）</h3>'
       +'<div class="step">风格基调编辑页的<b>「制作精度」决定给多少</b>：场景搭建几组、音乐几首、音效几条、音效组合几套。'
       +'它和「作品类型 / 基调」是两件事——后者决定<b>什么味</b>，两个一起用、互不覆盖。'
@@ -3936,11 +4676,23 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'<div class="step">原文特别大、被拆成多份（如《某书-画本【第1章-第100章】》等）时：<b>直接打开项目 → 文件 → 打开新文件</b>把每份加进来。'
       +'风格基调 / 样章评审按统一设置沿用，<b>不用重复选</b>；切到「主文稿」后再生成，即按新主文稿重算。删除只从项目里去掉，原文件不动。</div>'
       +'<h3>五、生成样章与成品</h3><div id="genBox"></div>'
-      +'<h3>五·二、角色标注（画本与角色表）</h3>'
-      +'<div class="step">左侧「角色标注」→「生成角色标注」：规则先写有句法证据的块（约三成，几乎不错），'
-      +'模型只给其余块的预选；本地服务没开时只跑规则。画本（带角色色前缀）和全书角色表 CSV 放在原稿同级，'
-      +'原稿只读不改。没定的块按「回合」复核：看一段来回对白，确认谁在说，点「通过本回合」，'
-      +'最后「保存复核结果」，再生成一次画本即写入新标注。</div>'
+      +'<h3>五·二、角色确认（谁是谁）</h3>'
+      +'<div class="step">左侧「角色确认」列出从正文里认出的人，连同档位与出现章数。'
+      +'这一页只回答「谁是谁」：同一个人的几种叫法（真名、称谓、「穿红衣的男人」）在下方「称呼对应」里并成一个人。'
+      +'软件已经确定的收起来，只把拿不准的摆出来，点「证据」能看到出自哪一章、哪一句。<br>'
+      +'认错人会让整本书的对白都错位，所以这一页先过一遍再往下走。改完点底部「保存，下一步：样章对白检查」。</div>'
+      +'<h3>五·三、样章对白检查（每句归谁）</h3>'
+      +'<div class="step">左侧「样章对白检查」按章列出对白，一段来回对白放在一起看：'
+      +'行末的角色框点开就是整张角色表，模型给的建议排在最上面，没有的名字直接打。<br>'
+      +'每一条对白行只需选<b>角色</b>：真实角色名（可手输新名字）走演员录制；'
+      +'<b>龙套（男）/（女）</b>表示龙套人声、可出音效；<b>音效</b>表示这句没有说话人，直接删掉这行的角色标注。'
+      +'主配角的笑、哭、叫喊归声音演员。<br>'
+      +'一句话里只标某几个字（如一声笑）时，<b>双击那一句</b>，想标半句就先拖选那几个字再双击。<br>'
+      +'先只判样章；改对之后点底部「全书还没判 · 现在判完」，判完才有完整画本（<书名>_画本.docx）与角色表（<书名>_角色表.csv），都放在源稿同级，原稿只读不改。'
+      +'演员录制清单留在项目目录。</div>'
+      +'<h3>五·四、样章音效检查（音效与音乐）</h3>'
+      +'<div class="step">左侧「样章音效检查」逐行给出音效与音乐建议，改完点底部「确认修改完毕」，软件按你的处置重算全书；'
+      +'全书成品（<书名>_画本_音效标注.docx）也在源稿同级。</div>'
       +'<h3>六、遇到问题 / 错误反馈</h3>'
       +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
@@ -3956,7 +4708,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       +'点「自动检测模型」能看你电脑上找到的是哪一个，再决定要不要改。<br>'
       +'③ <b>云端接口</b>：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
       +'Key 只有这台电脑能解开（Windows 本机加密），换电脑要重新填。<br>'
-      +'④ 设置存在 <code>%APPDATA%\米糕声音坊\音效工作台\设置.json</code>，<b>不随项目走</b>；'
+      +'④ 设置存在 <code>%APPDATA%\米糕声音坊\文稿工作台\设置.json</code>，<b>不随项目走</b>；'
       +'你选的基调卡则相反，存在项目文件夹里，整个项目搬走书味也还在。</div></div>';
     renderFlow();renderGen();
     var mfb=document.getElementById('manualFeedback');
@@ -4075,9 +4827,10 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     var wv=ua.match(/Edg\/([\d.]+)/);
     if(wv)os+=' · WebView2 '+wv[1];
     var nav=document.querySelector('.nav.active');
-    var pane=nav?String(nav.textContent||'').trim():'—';
+    var pane=nav?String(nav.textContent||'').replace(/^[0-9]+/, '').trim():'—';
     // 启动页没有高亮导航，按当前显示的 pane 反查名字，别写成「—」
-    var paneNames={review:'样章检查修改',welcome:'启动页',files:'项目文件',tone:'风格基调编辑',manual:'使用手册'};
+    var paneNames={review:'样章音效检查',welcome:'启动页',files:'项目文件',tone:'风格基调',
+      cast:'角色确认',castline:'样章对白检查',manual:'使用手册'};
     var actEl=document.querySelector('.pane.active');
     if(actEl){
       var pid=String(actEl.id||'').replace('pane-','');
@@ -4095,7 +4848,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
       proj='已打开（id '+String(PROJ.id||'').slice(0,8)+'，'+n+' 份原稿）';
     }
     return [
-      ['应用','音效工作台 '+ver],
+      ['应用','文稿工作台 '+ver],
       ['页面版本',build],
       ['系统',os],
       ['界面',theme+' · 缩放 '+zoom+'% · 当前面板：'+pane],
@@ -4247,7 +5000,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     native('migao.fs.appData',{}).then(function(r){
       var base=(r&&r.appdata)||'';
       if(!base)throw new Error('取不到用户目录');
-      var dir=pjoin(pjoin(pjoin(base,'米糕声音坊'),'音效工作台'),'反馈');
+      var dir=pjoin(pjoin(pjoin(base,'米糕声音坊'),'文稿工作台'),'反馈');
       return native('migao.fs.ensureDir',{path:dir}).then(function(){
         var f=pjoin(dir,'反馈_'+stampName()+'.txt');
         return native('migao.fs.writeText',{path:f,text:text}).then(function(){
@@ -4274,7 +5027,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
   window.__migaoDiag=function(){return diagText(true);};
 
   // ===== 设置：模型 / 云端接口 / API Key =====
-  // 设置属于「这台机器」，放 %APPDATA%\米糕声音坊\音效工作台\设置.json，不随项目走。
+  // 设置属于「这台机器」，放 %APPDATA%\米糕声音坊\文稿工作台\设置.json，不随项目走。
   // 密钥绝不从页面直接落盘：页面把明文写进 设置_待保存.json，再让引擎那一步过 DPAPI
   // 加密、合并进正式设置、删掉暂存——磁盘上只留密文（keyvault.py）。
   var SETDIR = '', SETCACHE = null, SETCLEAR = false;
@@ -4285,7 +5038,7 @@ window.__removeSuggestion=function(uid){removeAdd(uid);return {ok:true};};
     return native('migao.fs.appData',{}).then(function(r){
       var base=(r&&r.appdata)||'';
       if(!base)throw new Error('取不到用户目录');
-      SETDIR=pjoin(pjoin(base,'米糕声音坊'),'音效工作台');
+      SETDIR=pjoin(pjoin(base,'米糕声音坊'),'文稿工作台');
       return SETDIR;
     });
   }

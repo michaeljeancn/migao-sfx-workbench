@@ -218,6 +218,16 @@ def install(item, force=False):
     return True
 
 
+def extra_models(items):
+    """体检用：列出 models/ 下不在资产清单里的 .gguf（历史对照遗留）。"""
+    want = {os.path.basename(it["dest"]) for it in items if it["dest"].endswith(".gguf")}
+    d = os.path.join(ROOT, "models")
+    if not os.path.isdir(d):
+        return []
+    return sorted(f for f in os.listdir(d)
+                  if f.lower().endswith(".gguf") and f not in want)
+
+
 def main():
     ap = argparse.ArgumentParser(description="拉取 llama.cpp 运行时与本地模型权重")
     ap.add_argument("--check", action="store_true", help="只体检，不下载")
@@ -248,6 +258,10 @@ def main():
         if bad:
             print("缺 %d 项。补齐全：python tools/bootstrap.py" % bad)
             return 1
+        extra = extra_models(items)
+        if extra:
+            print("提示：清单外模型 %d 个（%s）；不参与产品，可在确认后清理：%s"
+                  % (len(extra), ", ".join(extra), os.path.join(ROOT, "models")))
         print("全部就绪，桌面版可以走「本地模型通读全文」。")
         return 0
 

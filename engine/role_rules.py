@@ -28,6 +28,16 @@ OBJ_MARK = ("对着", "对", "向", "朝", "冲", "给", "与", "和", "跟",
 ADV_HEAD = ("在", "从", "于", "被", "将", "把", "不待", "待到", "待", "等",
             "随着", "听", "见", "看到", "看见", "望着", "看着", "见着",
             "跟在", "坐在", "站在", "靠在", "来自", "处于", "位于")
+# 「没想到 / 不料 / 谁知」起头的分句是宾语从句：里面出现的名字是从句主语
+# （「没想到魔女大人竟然会询问他的名字」），不是这句的说话人。汉语通用结构。
+CLAUSE_OBJ_HEAD = ("没想到", "没料到", "不料", "不想", "谁知", "岂料", "怎知",
+                   "哪知", "哪料到", "忽然想到", "忽然想起", "突然想到")
+# 身份/种族/职务词：可以写在人名的前面当定语（「半精灵卡米尔」「管家凯尔特」）。
+# 汉语定语在前、中心语在后，所以「身份词 + 人名」连写时名字在后一个。
+# 这份表只用于**连写**场合，不用于独立判定——「管家道：…」里的管家仍是角色名。
+_IDENT = set("""
+精灵 半精灵 木精灵 高等精灵 暗精灵 血精灵 兽人 半兽人 矮人 巨人 龙人 龙族 魔族 人族 人类 亡灵 巫妖 吸血鬼 天使 恶魔 神族 海族 羽人 猫人 狼人 管家 侍者 女仆 侍女 仆人 老板 掌柜 队长 团长 将军 元帅 统领 军团长 伯爵 公爵 男爵 子爵 侯爵 国王 皇帝 女王 王子 公主 亲王 大公 教宗 教皇 主教 大主教 祭司 大祭司 长老 族长 酋长 首领 大人 阁下 殿下 陛下 骑士 圣骑士 法师 巫师 女巫 魔女 大魔女 修士 修女 术士 学者 商人 奴隶 学徒 护卫 侍卫 卫兵 士兵 老兵 新兵 死灵法师 德鲁伊 萨满 大萨满 牧首 典狱长 首相
+""".split())
 CAUSATIVE = ("让", "使", "令")
 PRONOUN = ("他们", "她们", "它", "他", "她", "对方", "两人", "众人")
 
@@ -79,8 +89,12 @@ def subject_of(clause, names):
     """分句主语（只认开头 ≤4 字修饰后的人名，排除宾语/领属）。"""
     if starts_with_adv(clause):
         return None
+    s0 = clause.strip()
+    # 「没想到 X 竟然会询问他」：X 在宾语从句里当主语，不是这句的说话人
+    if any(s0.startswith(x) for x in CLAUSE_OBJ_HEAD):
+        return None
     # 分句以代词开头 → 主语是代词，后文出现的人名一律不是主语
-    if any(clause.strip().startswith(x) for x in PRONOUN):
+    if any(s0.startswith(x) for x in PRONOUN):
         return None
     for pos, name in names_in(clause, names):
         if pos > 4:
@@ -92,6 +106,14 @@ def subject_of(clause, names):
         # 人名前紧邻动词助词（拦住了国王 / 看了拉弥娅一眼）→ 是宾语
         if any(clause[max(0, pos - 3):pos].endswith(t) for t in OBJ_TAIL):
             return None
+        # 「半精灵卡米尔」「管家凯尔特」：身份词在前、真名在后，紧挨着写。
+        # 定语在中心语之前，所以取后面那个。**只有连写才取后者**——单独出现的
+        # 「管家道：…」仍然返回「管家」，这类词在很多书里本身就是角色名。
+        tail = clause[pos + len(name):]
+        for p2, n2 in names_in(tail, names):
+            if p2 == 0:
+                return n2
+            break
         return name
     return None
 
@@ -323,6 +345,10 @@ def subject_strict(clause, names):
     head = clause.strip()
     if any(head.startswith(x) for x in ADV_HEAD + ADV_EXTRA):
         return None
+    # 「没想到魔女大人竟然会询问他的名字」——这是宾语从句，魔女在从句里当主语，
+    # 说话的是主句那个人。从这种分句里认名字必错，直接弃权。
+    if any(head.startswith(x) for x in CLAUSE_OBJ_HEAD):
+        return None
     for pos, nm in names_in(clause, names):
         if pos > 4:
             continue
@@ -332,6 +358,16 @@ def subject_strict(clause, names):
             continue
         if clause[pos + len(nm):pos + len(nm) + 3].startswith(OBJ_AFTER):
             continue
+        # 「半精灵卡米尔」「管家凯尔特」：身份词与真名连写，定语在前、名字在后。
+        # 三个条件缺一不可：① 前者是身份/种族/职务词（否则「德亚闻言」会取成
+        # 「闻言」——闻言是德亚的动作，不是他的名字）② 后者紧挨着 ③ 后者在名册里。
+        # 单独出现的「管家道：…」不走这条，仍旧返回它自己。
+        if nm in _IDENT:
+            tail = clause[pos + len(nm):]
+            for p2, n2 in names_in(tail, names):
+                if p2 == 0:
+                    return n2
+                break
         return nm
     return None
 
@@ -431,6 +467,10 @@ def same_clause_v7(before, names):
     # 主语继承：从最近一个「带名字主语」的子句往回找
     for k in range(idx - 1, -1, -1):
         c = cls[k]
+        # 宾语从句（「没想到 X 竟然会询问他」）：这里的主语属于从句，不是说话人；
+        # 也不能越过它继续往前找，因为视角已经切到被别人观察的那件事上了。
+        if any(c.startswith(x) for x in CLAUSE_OBJ_HEAD):
+            return None
         # G4：中间出现代词/指代词 → 指代已换人
         if any(c.startswith(p) or ("，" + p) in c for p in PRON):
             return None

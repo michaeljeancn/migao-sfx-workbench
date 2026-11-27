@@ -151,9 +151,13 @@ pub fn build(b: *std.Build) void {
     const frontend_install_step = b.step("frontend-install", "Install frontend dependencies");
     frontend_install_step.dependOn(&frontend_install.step);
 
+    // ⚠ 前端页面只有一个真源：engine/make_app_page.py 生成的 frontend/dist/index.html。
+    // 下面这个 Vite 构建会清空 dist/，写入 SDK 默认模板（818B 空壳），只供改模板时用。
+    // 正常发布走 engine/release_app.py（native build --yes），不经过这里。
+    // run / package 步骤仍自动依赖它：直接 zig build run|package 会覆盖真实页面，别这么做。
     const frontend_build = b.addSystemCommand(&.{ "npm", "--prefix", "frontend", "run", "build" });
     frontend_build.step.dependOn(&frontend_install.step);
-    const frontend_step = b.step("frontend-build", "Build the frontend");
+    const frontend_step = b.step("frontend-build", "WARNING: overwrites dist/; do not use for release");
     frontend_step.dependOn(&frontend_build.step);
 
     const run = b.addRunArtifact(exe);
