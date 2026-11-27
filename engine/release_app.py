@@ -691,22 +691,31 @@ def check_step_buttons(path):
 
 
 def check_cloud_first(path):
-    """云端优先的约定要有四处证据：默认模式、欢迎页引导、本地警示、无 Key 提示。
+    """云端优先 + 首次引导 + 极简设置的约定要有证据。
 
     没 Key 时静默起本地 4B 是用户 11-28 明确否掉的：身份词这类要看上下文的
-    活，4B 实测约八成；静默降级等于替用户决定降质量。
+    活，4B 实测约八成；静默降级等于替用户决定降质量。同日二轮用户又说：
+    「旧设置」看不懂、地址不该露出来、引导不该内嵌在欢迎页里。
     """
     h = io.open(path, encoding="utf-8", errors="replace").read()
     need = {
         "默认云端模式": 'value="remote"' in h and '云端大模型（推荐，最准）' in h,
-        "欢迎页引导": all(x in h for x in ('id="aiTip"', 'id="aiKeyBtn"', '填 API Key')),
+        "首次弹窗": all(x in h for x in ('id="firstRunModal"', 'id="frKeyBtn"',
+                                     '首次引导_已显示', '填 API Key')),
         "本地警示": '准确率会下降' in h,
         "无 Key 提示": '先填 API Key' in h or '还没配云端大模型' in h,
+        "无旧设置项": '旧设置' not in h and 'stRuntime' not in h,
+        "模型预设": all(x in h for x in ('id="stProvider"', 'platform.deepseek.com/api_keys',
+                                     'dashscope.aliyuncs.com', '自定义')),
+        "Key 指引": '怎么拿 Key' in h and 'id="stKeyLink"' in h,
+        "本地可浏览": all(x in h for x in ('id="stModelPick"', 'native-sdk.dialog.openFile')),
+        "无内嵌卡片": 'id="aiTip"' not in h,
     }
     bad = [k for k, v in need.items() if not v]
     if bad:
-        return False, "云端优先约定缺失：%s（页面 %s）" % ("、".join(bad), path)
-    return True, "云端优先：默认云端 + 欢迎页引导 + 本地准确率警示"
+        return False, "云端优先/极简设置约定缺失：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "云端优先：默认云端 + 首次弹窗 + 模型预设/Key 指引 + 本地可浏览"
+
 
 
 def check_generic_ledger(path):
