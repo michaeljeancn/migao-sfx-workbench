@@ -24,7 +24,10 @@ MODES = ("auto", "local", "remote", "off")
 DEFAULTS = {
     "_schema": SCHEMA,
     "llm": {
-        "mode": "auto",                     # auto=自动找本地；local=只用本地；remote=用云端；off=纯规则
+        # 云端优先（11-28 定）：默认请用户填 API Key 走大模型；只有明确选 local
+        # 才启动本地 4B，并要让它带「准确率下降」的提示。auto 仅为旧设置兼容，
+        # 语义同 remote，不再自动起本地——自动起本地会把身份词判成同一个人。
+        "mode": "remote",                   # remote=云端（默认）；local=明确用本地 4B；off=纯规则；auto=旧兼容
         "local": {"runtime": "", "model": ""},   # 空 = 自动扫描（runtime 指 llama-server.exe）
         "remote": {"endpoint": "", "model": "", "key_enc": "", "timeout": 60},
         "narrow": True,
@@ -64,7 +67,7 @@ def normalize(d):
     d["_schema"] = SCHEMA
     llm = d.setdefault("llm", {})
     if llm.get("mode") not in MODES:
-        llm["mode"] = "auto"
+        llm["mode"] = "remote"
     for k in ("local", "remote"):
         if not isinstance(llm.get(k), dict):
             llm[k] = copy.deepcopy(DEFAULTS["llm"][k])

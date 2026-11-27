@@ -371,6 +371,13 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .alias-ev .ev-line{white-space:pre-wrap;word-break:break-word}
 .alias-ev .ev-hit{color:var(--ink);font-weight:600}
 .alias-ev .ev-say{color:var(--ink-50)}
+.gen-h{margin:16px 0 4px;font-size:14px;color:var(--ink)}
+.gen-group{margin-top:8px}
+.gen-row{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--oat);flex-wrap:wrap}
+.gen-row:first-of-type{border-top:0}
+.gen-where{font-size:12px;color:var(--ink-50);min-width:78px}
+.gen-ctx{font-size:13px;color:var(--ink);flex:1 1 220px;word-break:break-word}
+.gen-row select{font-size:13px;padding:4px 6px;max-width:170px}
 .cast-anns{max-width:860px;margin:14px 0 22px}
 .cast-ann{display:flex;gap:10px;align-items:baseline;padding:7px 10px;margin-bottom:6px;
   border:1px solid var(--oat);border-radius:8px;background:var(--paper);font-size:14px}
@@ -413,6 +420,11 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   max-width:34em}
 .welcome .wbtns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:44px}
 .welcome .wbtns .btn{padding:11px 22px;font-size:15px}
+.ai-tip{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:var(--r-card);padding:14px 18px;margin:0 0 24px;max-width:34em}
+.ai-tip b{font-size:15px;color:var(--warn-ink)}
+.ai-tip p{font-size:14px;line-height:1.75;color:var(--warn-ink-2);margin:6px 0 0}
+.ai-tip .ai-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.ai-tip .btn{padding:8px 16px;font-size:14px}
 .recent-box{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
   overflow:hidden}
 .recent-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
@@ -955,6 +967,15 @@ MIDPANES = """  </div>
     <h2>从一份原稿开始</h2>
     <p>选一份原稿（txt / md / docx / doc / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
        建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
+    <div class="ai-tip" id="aiTip">
+      <b>大模型帮你判断，准确率更高</b>
+      <p>第一次用请先填 API Key：云端大模型能读懂上下文，角色、对白、音效判得更准。
+         只有你明确不想用大模型时，才选本地 4B——准确率会下降。</p>
+      <div class="ai-btns">
+        <button class="btn btn-primary" id="aiKeyBtn">去设置 · 填 API Key</button>
+        <button class="btn btn-outline" id="aiLocalBtn">不用大模型，改本地 4B（准确率会下降）</button>
+      </div>
+    </div>
     <div class="wbtns">
       <button class="btn btn-primary" id="wlNew">新建项目</button>
       <button class="btn btn-outline" id="wlOpen">打开项目</button>
@@ -1208,27 +1229,27 @@ FOOTER = """<footer class="statusbar">
 <div class="modal" id="setModal" hidden>
   <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="about-name">设置</div>
-    <div class="about-sub">这些只影响「怎么分析正文」，不改动稿件。本地模型固定用 Qwen3.5-4B：软件自己找，找不到就走规则。</div>
+    <div class="about-sub">推荐先填 API Key 用云端大模型，判断更准。只有你明确不想用时才选本地 4B——准确率会下降。</div>
     <div class="proj-grid">
       <div class="k">分析引擎</div>
       <select id="stMode">
-        <option value="auto">自动（优先本地模型，没有就规则）</option>
-        <option value="local">只用本地模型</option>
-        <option value="remote">用云端接口（OpenAI 兼容）</option>
-        <option value="off">关掉模型，纯规则（最快）</option>
+        <option value="remote">云端大模型（推荐，最准）</option>
+        <option value="local">只用本地 4B（准确率会下降）</option>
+        <option value="auto">旧设置的「自动」：同云端，需填 Key</option>
+        <option value="off">关掉模型，纯规则（最快、最粗）</option>
       </select>
-      <div class="k">本地运行时</div>
-      <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
-      <div class="k">本地模型</div>
-      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3.5-4B">
       <div class="k">云端地址</div>
       <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
       <div class="k">模型名</div>
       <input id="stRModel" type="text" spellcheck="false" placeholder="gpt-4o-mini / qwen-plus / deepseek-chat">
       <div class="k">API Key</div>
-      <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="留空＝不改已保存的 Key">
+      <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="填一次就本机加密保存；留空＝不改">
       <div class="k">超时（秒）</div>
       <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
+      <div class="k">本地运行时（不用大模型时才填）</div>
+      <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
+      <div class="k">本地模型</div>
+      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3.5-4B">
       <div class="k">分析方式</div>
       <select id="stNarrow">
         <option value="1">逐行选词（快，推荐）</option>
@@ -1236,7 +1257,7 @@ FOOTER = """<footer class="statusbar">
       </select>
     </div>
     <div class="mdl-box" id="mdlBox">
-      <div class="mdl-title">本地模型（Qwen3.5-4B · 约 2.7 GB）</div>
+      <div class="mdl-title">本地模型（Qwen3.5-4B · 约 2.7 GB）· 准确率低于云端，仅供明确不想用大模型时</div>
       <div class="mdl-status" id="mdlStatus">正在检测是否已安装…</div>
       <div class="mdl-src">
         <label><input type="radio" name="mdlSrc" value="mirror" checked> 国内代理（推荐，快）</label>
@@ -1879,7 +1900,7 @@ JS = """
   function aliasPath(){return PROJ?pjoin(PROJ.project_dir,'角色别名.json'):'';}
   // 称呼对应表：同一个人的不同叫法（真名／称谓／「穿红衣的男人」）。
   // 软件先自己记下并用证据合并，这里只让你纠正——人工改过的条目不回退。
-  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{}};
+  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
   function canonOf(n){
     var a=ALIAS.aliases||{},seen={},cur=n;
     while(a[cur]&&!seen[cur]){seen[cur]=1;cur=a[cur].to||cur;}
@@ -1942,6 +1963,40 @@ JS = """
         evSideHtml(r.pend.samples,'「'+r.from+'」')+'</div></details>';
     }
     return '';
+  }
+  // 身份称呼按位置列出：同一个词在不同章可能是不同的人。
+  // 默认折叠，只报「全书 N 处、已定 X、待定 Y」；点开才看上下文。
+  function renderGenericAlias(){
+    var g=ALIAS.generic||{},words=Object.keys(g);
+    if(!words.length)return '';
+    words.sort(function(a,b){
+      return Object.keys(g[b]||{}).length-Object.keys(g[a]||{}).length;});
+    var opts=aliasTargets(),h=['<h4 class="gen-h">身份称呼 · 逐处归属</h4>',
+      '<p class="ca-tip">同一个称呼在书里可能指不同的人；只改你看错的那一处，别的地方不动。</p>'];
+    words.forEach(function(w){
+      var items=g[w]||{},ks=Object.keys(items);
+      ks.sort(function(a,b){
+        var x=Number(String(a).split('|')[0]),y=Number(String(b).split('|')[0]);
+        return x-y||(a<b?-1:(a>b?1:0));});
+      var done=0;
+      ks.forEach(function(k){var v=(items[k]||{}).who;if(v&&v!=='未定')done++;});
+      var rows=ks.map(function(k){
+        var r=items[k]||{},who=r.who||'未定',ctx=r.text||'';
+        if(r.speech)ctx+=' ／ '+r.speech;
+        var mark=(r.src==='user'?'<span class="ar-why">你改过</span>'
+                 :(r.src==='rule'?'<span class="ar-why">原文带专名</span>':''));
+        return '<div class="gen-row"><span class="gen-where">第'+escCast(String(k).split('|')[0])+
+          '章 · 行'+escCast(r.line||String(k).split('|')[1])+'</span>'+
+          '<span class="gen-ctx">'+escCast(ctx)+'</span>'+
+          '<select data-gen-word="'+escCast(w)+'" data-gen-key="'+escCast(k)+'">'+
+          '<option value="未定"'+(who==='未定'?' selected':'')+'>（未定）</option>'+
+          opts.map(function(n){return '<option value="'+escCast(n)+'"'+(n===who?' selected':'')+
+            '>'+escCast(n)+'</option>';}).join('')+'</select>'+mark+'</div>';
+      });
+      h.push('<details class="alias-done gen-group"><summary>'+escCast(w)+' · 全书 '+ks.length+
+        ' 处，已定 '+done+'，待定 '+(ks.length-done)+'</summary>'+rows.join('')+'</details>');
+    });
+    return h.join('');
   }
   function renderAlias(){
     var box=document.getElementById('castAlias');if(!box)return;
@@ -2016,13 +2071,14 @@ JS = """
         '<p class="ca-tip">同一个人的不同叫法。点开「证据」能看每个说法出自哪一章哪一行、前后原文和那句台词；'+
         '认不准就选一个，或者选「独立，不合并」。</p>');
       needRows.forEach(function(r){h.push(aliasRowHtml(r));});
-    }else{
+    }else if(doneRows.length){
       h.push('<p class="ca-tip">称呼对应：软件已经自己对齐了 '+doneRows.length+' 条，没有需要你判断的。</p>');
     }
     if(doneRows.length){
       h.push('<details class="alias-done"><summary>已自动对齐 '+doneRows.length+
         ' 条（点开可查、可改）</summary>'+doneRows.map(function(r){return aliasRowHtml(r);}).join('')+
         '</details>');
+    h.push(renderGenericAlias());
     }
     box.innerHTML=h.join('');
     var sum=document.getElementById('castAliasSum');
@@ -2051,6 +2107,23 @@ JS = """
         fillCastRoles();renderAlias();renderCast();renderCastAnns();
       };
     });
+    // 身份称呼：只改这一处的归属，写回台账并同步这一行对白，别处不动。
+    Array.prototype.forEach.call(box.querySelectorAll('select[data-gen-key]'),function(sel){
+      sel.onchange=function(){
+        var w=sel.getAttribute('data-gen-word'),k=sel.getAttribute('data-gen-key'),v=sel.value;
+        if(!ALIAS.generic)ALIAS.generic={};
+        if(!ALIAS.generic[w])ALIAS.generic[w]={};
+        var r=ALIAS.generic[w][k]||{};
+        r.who=v;r.src='user';ALIAS.generic[w][k]=r;
+        var ln=String(r.line||String(k).split('|')[1]),title=r.chapter||'';
+        var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
+        var b=ch&&ch.blocks?ch.blocks[ln]:null;
+        if(b){b.pred=(v==='未定'?'未定':v);b.source='人工';b.auto=(v!=='未定');b.why='你改的身份称呼';}
+        writeJson(aliasPath(),ALIAS).catch(function(){});
+        renderAlias();renderCast();renderCastAnns();
+        stat('这一处已改成 '+(v||'未定')+'；点保存写盘','var(--ok)');
+      };
+    });
   }
   function castColor(n){
     var h=0,i;for(i=0;i<String(n).length;i++)h=(h*31+String(n).charCodeAt(i))>>>0;
@@ -2069,7 +2142,7 @@ JS = """
   }
   function loadCastForProject(){
     CAST=null;CASTTEXT={};CASTANN={version:'1',annotations:[]};castSel=null;
-    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{}};
+    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},generic:{}};
     var ab=document.getElementById('castAlias');if(ab)ab.innerHTML='';
     var st=document.getElementById('castStats');if(st)st.textContent='';
     var td=document.getElementById('castTurns');if(td)td.innerHTML='';
@@ -2091,7 +2164,7 @@ JS = """
       }
       CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
       CASTANN={version:'1',annotations:(all[2]&&all[2].annotations)||[]};
-      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{}};
+      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
       if(sel){
@@ -2239,6 +2312,7 @@ JS = """
     });
     if(head)head.textContent='角色确认：从正文里认出 '+rows.length+' 个人（含龙套与系统声部）。'
       +'这一页只定「谁是谁」——同一个人被写成几种叫法，在下面「称呼对应」里并成一个人；'
+      +'魔女、伯爵这类身份称呼按位置逐处列在下面，只改你看错的那一处；'
       +'每一句对白归谁，到「样章对白检查」里看。';
     if(!rows.length){host.innerHTML='<div class="cast-empty">还没有角色：先在「样章对白检查」里看一遍对白。</div>';return;}
     host.innerHTML=rows.map(function(r){
@@ -2447,6 +2521,9 @@ JS = """
     return native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
       .then(function(){
         return native('migao.fs.writeText',{path:castAnnPath(),text:JSON.stringify(CASTANN,null,2)});
+      })
+      .then(function(){
+        return native('migao.fs.writeText',{path:aliasPath(),text:JSON.stringify(ALIAS,null,2)});
       })
       .then(function(){stat('已保存','var(--ok)');return true;})
       .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
@@ -4346,6 +4423,8 @@ JS = """
       +'<div class="step">左侧「角色确认」列出从正文里认出的人，连同档位与出现章数。'
       +'这一页只回答「谁是谁」：同一个人的几种叫法（真名、称谓、「穿红衣的男人」）在下方「称呼对应」里并成一个人。'
       +'软件已经确定的收起来，只把拿不准的摆出来，点「证据」能看到出自哪一章、哪一句。<br>'
+      +'<b>魔女、伯爵这类身份称呼不是某个人的别名</b>：全书判完后按上下文逐处判（先填 API Key 更准），'
+      +'在「身份称呼 · 逐处归属」里按章列出，每处只改这一行，不牵连别处；样章阶段只登记不裁决。<br>'
       +'认错人会让整本书的对白都错位，所以这一页先过一遍再往下走。改完点底部「保存，下一步：样章对白检查」。</div>'
       +'<h3>五·三、样章对白检查（每句归谁）</h3>'
       +'<div class="step">左侧「样章对白检查」按章列出对白，一段来回对白放在一起看：'
@@ -4364,16 +4443,16 @@ JS = """
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
       +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
       +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
-      +'<h3>七、设置：接云端大模型（本地固定 4B）</h3>'
-      +'<div class="step">平时不用管：本地模型固定用 <b>Qwen3.5-4B</b>，软件自己找；找不到就用规则方式出稿（快，但判断粗一些）。'
-      +'想接云端服务或手工指定权重，点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
+      +'<h3>七、设置：优先用云端大模型（本地 4B 准确率会下降）</h3>'
+      +'<div class="step">推荐先填 <b>API Key</b> 用云端大模型：它能读上下文，角色、对白、音效判得更准。'
+      +'只有你明确不想用大模型时，才在设置里选「只用本地 4B」——准确率会下降。点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
-      +'① <b>分析引擎</b>四选一：自动（默认）／只用本地／用云端／关掉模型只走规则。<br>'
-      +'② <b>本地模型</b>：填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找 4B；' 
-      +'点「自动检测模型」能看你电脑上找到的是哪一个，再决定要不要改。<br>'
-      +'③ <b>云端接口</b>：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
+      +'① <b>云端接口</b>（默认）：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
       +'Key 只有这台电脑能解开（Windows 本机加密），换电脑要重新填。<br>'
+      +'② <b>分析引擎</b>四选一：云端大模型（推荐）／只用本地 4B（准确率会下降）／旧「自动」（同云端，需 Key）／关掉模型只走规则。<br>'
+      +'③ <b>本地模型</b>：只有选「只用本地 4B」时才需要；填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找 4B；' 
+      +'点「自动检测模型」能看你电脑上找到的是哪一个，再决定要不要改。<br>'
       +'④ 设置存在 <code>%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json</code>，<b>不随项目走</b>；'
       +'你选的基调卡则相反，存在项目文件夹里，整个项目搬走书味也还在。</div></div>';
     renderFlow();renderGen();
@@ -4404,6 +4483,33 @@ JS = """
   var pmReveal=document.getElementById('pmReveal');if(pmReveal)pmReveal.onclick=function(){if(PROJ)reveal(PROJ.project_dir);};
   // 引导页两个按钮在同一作用域里直接绑，不再走 onclick + typeof 探测
   // （之前那写法在 IIFE 里拿不到函数，点了没反应——用户 2026-11-13 报的就是这个）
+  // 欢迎页引导：有 Key 就不挡路；点第一个去填 Key，点第二个明确选本地并写进设置
+  function refreshAiTip(){
+    var tip=document.getElementById('aiTip');if(!tip)return;
+    if(!NATIVE){tip.hidden=false;return;}
+    setDir().then(function(dir){
+      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')});
+    }).then(function(r){
+      var cfg={};try{cfg=JSON.parse((r&&r.text)||'{}');}catch(e){}
+      var llm=cfg.llm||{},rm=llm.remote||{},m=llm.mode||'remote';
+      tip.hidden=!!(rm.key_enc&&m!=='off'&&m!=='local');
+    }).catch(function(){tip.hidden=false;});
+  }
+  var aiKey=document.getElementById('aiKeyBtn');if(aiKey)aiKey.onclick=function(){openSettings();};
+  var aiLocal=document.getElementById('aiLocalBtn');if(aiLocal)aiLocal.onclick=function(){
+    var delta={llm:{mode:'local',local:{},remote:{},narrow:true}};
+    setStat('正在切到本地 4B…');
+    setDir().then(function(dir){
+      return native('migao.fs.ensureDir',{path:dir}).then(function(){
+        return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),
+                                           text:JSON.stringify(delta)});
+      }).then(function(){return runSettingsStep(dir);});
+    }).then(function(){
+      setStat('已切到本地 4B：准确率会下降；想更准随时回设置填 API Key','var(--warn)');
+      refreshAiTip();
+    }).catch(function(e){setStat('没切换成功：'+((e&&e.message)||e),'var(--warn)');});
+  };
+  refreshAiTip();
   var wlNew=document.getElementById('wlNew');if(wlNew)wlNew.onclick=function(){newProject();};
   var wlOpen=document.getElementById('wlOpen');if(wlOpen)wlOpen.onclick=function(){openProjectDialog();};
   var addFileBtn=document.getElementById('addFileBtn');if(addFileBtn)addFileBtn.onclick=addSource;
@@ -4708,10 +4814,10 @@ JS = """
       return SETDIR;
     });
   }
-  function setDefaults(){return {llm:{mode:'auto',local:{},remote:{},narrow:true}};}
+  function setDefaults(){return {llm:{mode:'remote',local:{},remote:{},narrow:true}};}
   function fillSettings(cfg){
     var llm=(cfg&&cfg.llm)||{}, l=llm.local||{}, r=llm.remote||{};
-    if(setId('stMode'))setId('stMode').value=llm.mode||'auto';
+    if(setId('stMode'))setId('stMode').value=llm.mode||'remote';
     if(setId('stRuntime'))setId('stRuntime').value=l.runtime||'';
     if(setId('stModel'))setId('stModel').value=l.model||'';
     if(setId('stEndpoint'))setId('stEndpoint').value=r.endpoint||'';
@@ -4748,7 +4854,7 @@ JS = """
   }
   function settingsDelta(){
     var d={llm:{
-      mode:setId('stMode')?setId('stMode').value:'auto',
+      mode:setId('stMode')?setId('stMode').value:'remote',
       local:{runtime:(setId('stRuntime').value||'').trim(),
              model:(setId('stModel').value||'').trim()},
       remote:{endpoint:(setId('stEndpoint').value||'').trim(),
@@ -4788,6 +4894,8 @@ JS = """
       var bits=[];
       if(res.note)bits.push(res.note);
       bits.push(res.model?('本地模型：'+res.model):'没找到本地模型（可手填路径，或改用云端接口）');
+      var sm=setId('stMode');
+      if(sm&&sm.value==='local')bits.push('你选了本地 4B：准确率会下降，判断不了的可以改设置用云端');
       setStat(bits.join('；'),'var(--ok)');
       return s;
     }).catch(function(e){setStat('没存上：'+((e&&e.message)||e),'var(--warn)');});
