@@ -662,6 +662,34 @@ def check_pane_structure(path):
                    % (got, WANT_PANES, ("；缺 " + "、".join(miss)) if miss else ""))
 
 
+STEP_PANES = [("pane-cast", "castSave", "castNext"),
+              ("pane-castline", "castLineSave", "castNext2"),
+              ("pane-review", "tbConfirm", "reviewConfirm")]
+
+
+def check_step_buttons(path):
+    """三个流程页的按钮位置必须一致：页内顶部一条（保存）+ 页面最下方一条（主按钮）。
+
+    用户 11-28 定的：三页不能三种样子。这里只查结构，查不出文案漂移，
+    但能拦住「某页少了一条、或主按钮挪去了别处」这种返工。
+    """
+    h = io.open(path, encoding="utf-8", errors="replace").read()
+    bad = []
+    for pane, top, foot in STEP_PANES:
+        i = h.find('id="%s"' % pane)
+        j = h.find("</section>", i) if i >= 0 else -1
+        seg = h[i:j] if i >= 0 and j > i else ""
+        if (seg.count('class="cast-tools"') != 1
+                or seg.count('class="pane-foot"') != 1
+                or ('id="%s"' % top) not in seg
+                or ('id="%s"' % foot) not in seg):
+            bad.append(pane)
+    if bad:
+        return False, ("按钮位置不一致：%s。三页都要有且只各有一个顶部条与底部条，"
+                       "顶部放保存、底部放主按钮。" % "、".join(bad))
+    return True, "三页按钮位置一致（顶部保存 + 底部主按钮）"
+
+
 def step_verify(stamp):
     log("\n[6/6] 校验五处页面指纹 + 可运行性闸门")
     # 引擎清单放在最前面查：旧 engine.json 会让下面的逐脚本校验静默跳过新模块，
@@ -718,6 +746,10 @@ def step_verify(stamp):
         if not ok:
             die("结构体检失败（%s %s）：%s" % (name, path, msg))
         log("  %-12s %s" % (name + "结构", msg))
+        ok2, msg2 = check_step_buttons(path)
+        if not ok2:
+            die("按钮体检失败（%s %s）：%s" % (name, path, msg2))
+        log("  %-12s %s" % (name + "按钮", msg2))
 
     # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
     # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。

@@ -314,9 +314,13 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .foot-link{background:none;border:0;padding:0;color:var(--fin);font:inherit;font-size:13px;
   text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .foot-link:hover{color:var(--ink)}
+#reviewTop{position:static;margin:0;padding:10px 16px;flex:0 0 auto;
+  background:var(--paper);border-bottom:1px solid var(--oat)}
 #pane-review .pane-foot{position:static;margin:0;padding:10px 16px;flex:0 0 auto;
   background:var(--paper)}
 .cast-tools label{font-size:14px;color:var(--ink)}
+.cast-tools .ct-hint{margin-left:auto;font-size:12.5px;color:var(--ink-50)}
+.cast-tools .btn{flex:0 0 auto}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
 .cast-tx{cursor:text;border-radius:3px}
 .cast-tx:hover{background:var(--fin-soft)}
@@ -889,8 +893,6 @@ SHELL = """
   <div class="docname" id="docname">&nbsp;</div>
   <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
   <div class="tb-actions" id="tbActions">
-    <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
-    <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
     <button class="tb-gear" id="tbGear" title="设置：模型 / 云端接口 / API Key（Ctrl+,）" aria-label="设置"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </div>
 </header>
@@ -920,6 +922,11 @@ SHELL = """
 </aside>
 <main class="content">
 <section id="pane-review" class="pane">
+  <div class="cast-tools" id="reviewTop" hidden>
+    <span class="ct-hint">这几章的音效与音乐改完就点右边确认；全书成品在下一步生成。</span>
+    <button class="btn btn-ghost" id="tbKeep" onclick="if(typeof markAllKeep==='function')markAllKeep()" title="把还没动过的建议全部按「保留」处理">全部保留</button>
+    <button class="btn btn-cta" id="tbConfirm" onclick="submitFeedback()" title="点一下就算确认，工具会拿去更新全书（Ctrl+S）">确认修改完毕</button>
+  </div>
   <div class="statsbar" id="statsbar"></div>
   <div class="review-empty" id="reviewEmpty" hidden>
     <b>还没有打开项目</b>
@@ -960,6 +967,10 @@ MIDPANES = """  </div>
 </section>
 <section id="pane-cast" class="pane">
   <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。每一句对白归谁，到「样章对白检查」里看。</div>
+  <div class="cast-tools">
+    <span class="ct-hint">改完先存，再去看每一句归谁</span>
+    <button class="btn btn-primary" id="castSave">保存</button>
+  </div>
   <div class="cast-roles" id="castRoles"></div>
   <details class="cast-block" id="castAliasBox">
     <summary id="castAliasSum">角色表 · 称呼对应</summary>
@@ -977,7 +988,8 @@ MIDPANES = """  </div>
   <div class="cast-stats" id="castStats"></div>
   <div class="cast-tools">
     <label>章节 <select id="castChapter"></select></label>
-    <button class="btn btn-primary" id="castSave">保存</button>
+    <span class="ct-hint">改完先存，再去看样章音效</span>
+    <button class="btn btn-primary" id="castLineSave">保存</button>
   </div>
   <div class="cast-hint" id="castTopHint">模型给的建议排在最上面；判得不对就直接改，改完点保存。</div>
   <div class="cast-turns" id="castTurns"></div>
@@ -986,7 +998,7 @@ MIDPANES = """  </div>
     <div class="cast-anns" id="castAnns"></div>
   </details>
   <div class="pane-foot" id="castLineFoot">
-    <div class="foot-note" id="castFootNote">改完点右边保存；保存后进入下一步看音效与音乐。</div>
+    <div class="foot-note" id="castLineFootNote">改完点右边保存；保存后进下一步看音效与音乐。</div>
     <div class="foot-acts">
       <button class="foot-link" id="castGen" hidden>全书还没判 · 现在判完</button>
       <button class="btn btn-primary" id="castNext2">保存，下一步：样章音效检查</button>
@@ -1676,7 +1688,7 @@ JS = """
         if(wasSilent){
           // 建工程后静默跑的那一次：别抢用户正在看的基调页，也别替他跳到样章。
           // 顺序是「基调 → 角色与对白 → 样章」（用户 11-28），跑完只把入口放到状态栏。
-          setJobRestore('done','角色标注好了 · 去确认');
+          setJobRestore('done','角色确认好了 · 去确认');
           var rb=jobEl('jobRestore');
           if(rb)rb.onclick=function(){showPane('cast');setJobRestore(null);};
           stat(doneMsg+' → 到「样章对白检查」逐句确认','var(--ok)');
@@ -1762,13 +1774,14 @@ JS = """
 
   // 旧名字保留：其它地方还在调 openNextStep('sample'|'deliver')
   function openNextStep(k){
-    if(k==='sample')return startSampleChain();
+    if(k==='sample'){
+      // 样章是按「每句归谁」铺音乐音效的，角色没定就生成等于让模型替用户拍板。
+      // 这里只把人送到该去的页；生成动作留在对白页底部的「保存，下一步」。
+      goPane(CAST?'castline':'cast');
+      stat('先确认角色与对白，再生成样章——对白页底部「保存，下一步」就会出样章','var(--ink-60)');
+      return Promise.resolve(false);
+    }
     if(k==='deliver')return runJob('deliver');
-  }
-  // 角色标注已在建工程时后台并行跑，这里只出样章评审（用户 2026-11-27 改）。
-  // 样章跑完直接进评审页；角色可在「角色标注」页随时复核。
-  function startSampleChain(){
-    return runJob('review');
   }
 
   function renderFlow(){
@@ -2241,7 +2254,7 @@ JS = """
     var head=document.getElementById('castLineHead');
     if(head)head.textContent=(s.discovered
       ? '样章对白检查：角色是从正文里发现的候选，可能漏人或认错——每一句都看一遍，行末的角色框里选或手输新名字；'
-        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（即删掉这行的角色标注），改完点保存。'
+        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（这行就不算人说话了），改完点保存。'
       : '样章对白检查：规则确定的已自动写好，剩下的看一段来回对白就知道谁在说，不对的直接改；'
         + '每行角色都能就地改，龙套与纯音效也有对应选项。');
     var box=document.getElementById('castStats');
@@ -2298,7 +2311,7 @@ JS = """
         syncLineRole(ln,who);
         var tx=card?card.querySelector('.cast-tx[data-line="'+ln+'"]'):null;
         if(tx)tx.style.color=castColor(who);
-        stat('已改 L'+ln+(who==='音效'?'（已清角色标注）':'')+'；点保存写盘','var(--ok)');
+        stat('已改 L'+ln+(who==='音效'?'（已清说话人）':'')+'；点保存写盘','var(--ok)');
       };
     });
   }
@@ -2440,12 +2453,16 @@ JS = """
   }
   // 页脚说明：只在「全书还没判」时露出判全书的入口，平时它是一行小字。
   function paintCastFoot(){
-    var el=document.getElementById('castFootNote'),g=document.getElementById('castGen');
+    // 两页各有一条页脚说明：角色页讲「谁是谁」，对白页讲「每句归谁」。
+    // 以前两条都用 id=castFootNote，getElementById 只命中第一个，对白页那条永远不变。
+    var el=document.getElementById('castFootNote'),el2=document.getElementById('castLineFootNote');
+    var g=document.getElementById('castGen');
     if(!el)return;
     var partial=!!(PROJ&&PROJ.cast_all===false);
+    var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
+    if(el)el.textContent='确认完点右边保存；保存后进下一步，逐句看对白归谁。';
     if(partial){
-      var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
-      el.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
+      if(el2)el2.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
         +'全书判完才能出成品。';
       if(g){
         g.hidden=false;
@@ -2453,7 +2470,7 @@ JS = """
         g.onclick=castRunAll;
       }
     }else{
-      el.textContent='改完点右边保存；保存后进入下一步看音效与音乐。';
+      if(el2)el2.textContent='改完点右边保存；保存后进下一步看音效与音乐。';
       if(g)g.hidden=true;
     }
   }
@@ -2471,6 +2488,8 @@ JS = """
   if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
   if(castSaveBtn)castSaveBtn.onclick=saveCast;
+  var castLineSaveBtn=document.getElementById('castLineSave');
+  if(castLineSaveBtn)castLineSaveBtn.onclick=saveCast;
   // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
   var castNextBtn=document.getElementById('castNext');
   if(castNextBtn)castNextBtn.onclick=function(){
@@ -2530,7 +2549,7 @@ JS = """
       +'《'+esc(bk)+'》这个项目里还没有本项目的评审数据'+why+'。'
       +(toned?'风格与基调已经存好了，下一步是按它出样章。':'还没定风格与基调——先选，再出样章。')
       +'<div class="re-actions">'
-      +(toned?'<button class="btn btn-primary" id="reGen">下一步：生成样章评审</button>'
+      +(toned?'<button class="btn btn-primary" id="reGen">下一步：确认角色与对白</button>'
              :'<button class="btn btn-primary" id="reTone">先定风格与基调</button>')
       +'<button class="btn btn-outline" id="reReload">已生成，重新载入</button>'
       +'<button class="btn btn-outline" id="reManual">怎么生成样章</button></div>'
@@ -2552,6 +2571,11 @@ JS = """
     var b3=document.getElementById('reManual');
     if(b3)b3.onclick=function(){showPane('manual');};
   }
+  // 三页的顶部主按钮统一：各自页内一条（.cast-tools），位置相同。
+  function paintTbActions(){
+    var rt=document.getElementById('reviewTop');
+    if(rt)rt.hidden=!(PROJ&&REVIEW.ready&&currentPane()==='review');
+  }
   function paintProject(){
     var chip=document.getElementById('projChip'),pp=document.getElementById('projPath');
     var dn=document.getElementById('docname'),tb=document.getElementById('tbActions');
@@ -2571,7 +2595,7 @@ JS = """
       var ap2=document.getElementById('aboutProject');if(ap2)ap2.textContent='未选原稿';
     }
     // 处置按钮属于「本项目的评审」：没有本项目评审数据时不该出现
-    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&activePane()==='review');
+    paintTbActions();
     paintReviewGate();
     applyHelp();
     renderFlow();
@@ -3099,7 +3123,10 @@ JS = """
     paintStyleAuto();
     loadTone();
   }
-  function openTone(){goPane('tone');}
+  var TONE_FROM=null;
+  function navNow(){var n=document.querySelector('.nav.active');return n?(n.dataset.pane||''):'';}
+  // 打开基调窗口前记下来路：关掉只是取消编辑，不该把人送去别的步骤。
+  function openTone(){TONE_FROM=navNow();goPane('tone');}
   function saveTone(payload){
     setToneStat('正在保存…');
     payload.sample_chapters=parseInt(val('tnSample')||'1',10)||1;
@@ -3174,7 +3201,9 @@ JS = """
   var tnSkip=document.getElementById('tnSkip');
   if(tnSkip)tnSkip.addEventListener('click',skipTone);
   var tnClose=document.getElementById('tnClose');
-  if(tnClose)tnClose.addEventListener('click',function(){goPane('review');});
+  if(tnClose)tnClose.addEventListener('click',function(){
+    var back=TONE_FROM||(PROJ?'cast':'welcome');TONE_FROM=null;showPane(back);
+  });
   paintReviewMeta();
 
   var navs=[].slice.call(document.querySelectorAll('.nav[data-pane]'));
@@ -3727,9 +3756,7 @@ JS = """
     var ct=document.querySelector('main.content');
     if(ct)ct.classList.toggle('pr-review', p==='review');
     navs.forEach(function(n){n.classList.toggle('active', n.dataset.pane===p);});
-    // 处置按钮属于评审界面：只有「有项目 + 正在看评审」时才出现
-    var tb=document.getElementById('tbActions');
-    if(tb)tb.hidden=!(PROJ&&REVIEW.ready&&p==='review');
+    paintTbActions();
     var sb=document.getElementById('statsbar');
     if(sb)sb.classList.remove('hide');
     paintReviewGate();
@@ -3901,7 +3928,20 @@ JS = """
       return saveLegacy(payload,n,'项目目录写入失败，已回落旧通道');
     });
   }
-  window.submitFeedback=function(){saveProject();};
+  // 出成品要用全书的对白归属；只判了样章就出稿，成品会缺两百多章的角色。
+  // 引擎会拒，但那要等全书分析跑完才报，不如在点下去的时候就说清楚。
+  function guardDeliver(){
+    if(PROJ&&PROJ.cast_all===false){
+      goPane('castline');
+      stat('全书角色还没判完：点页面底部的「全书还没判 · 现在判完」，判完再出成品','var(--warn)');
+      return false;
+    }
+    return true;
+  }
+  window.submitFeedback=function(){
+    if(!guardDeliver())return;
+    saveProject();
+  };
 
   var zoomLevel=1;
   function applyZoom(silent){
@@ -4261,15 +4301,15 @@ JS = """
     if(!PROJ){box.innerHTML='<div class="pane-head" style="color:#9c9fa5">还没有项目：先「文件 → 新建项目…」选原稿。</div>';return;}
     var ps=primarySource();
     box.innerHTML='<div class="step">生成由软件自己完成，你不用输命令：<br>'
-      +'· <b>生成样章评审</b>：按当前风格与基调出样章（第一章或头三章），跑完自动载入评审页；<br>'
+      +'· <b>样章评审</b>：在「样章对白检查」页底部点「保存，下一步」，按当前基调出前几章的样章；<br>'
       +'· <b>生成全书成品</b>：按你确认过的处置重算全书，Word 放在原稿同一级文件夹。</div>'
       +'<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">'
-      +'<button class="btn btn-primary" id="genReview">生成样章评审</button>'
+      +'<button class="btn btn-primary" id="genReview">下一步：确认角色与对白</button>'
       +'<button class="btn btn-outline" id="genDeliver">生成全书成品</button></div>'
       +(ps?'<div class="flow-p" style="margin-top:10px">主文稿示例：'+esc(demoDocPath())+'</div>':'');
     var a=document.getElementById('genReview'),b=document.getElementById('genDeliver');
-    if(a)a.onclick=function(){runJob('review');};
-    if(b)b.onclick=function(){runJob('deliver');};
+    if(a)a.onclick=function(){openNextStep('sample');};
+    if(b)b.onclick=function(){if(guardDeliver())runJob('deliver');};
   }
   function renderManual(){
     var box=document.getElementById('manualBox');if(!box)return;
@@ -4345,17 +4385,17 @@ JS = """
   function generateOne(){
     if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
     var ps=primarySource();if(!ps){stat('还没选主文稿','var(--warn)');return;}
-    runJob('deliver');
+    if(guardDeliver())runJob('deliver');
   }
   function generateNew(){
     addSource().then(function(){
       if(!PROJ||!PROJ.sources.length)return;
-      runJob('deliver');
+      if(guardDeliver())runJob('deliver');
     }).catch(function(){});
   }
   function generateAll(){
     if(!PROJ){stat('还没有项目：先「文件 → 新建项目…」','var(--warn)');return;}
-    runJob('deliver');
+    if(guardDeliver())runJob('deliver');
   }
 
   // ===== 弹窗 / 引导页按钮绑定 =====

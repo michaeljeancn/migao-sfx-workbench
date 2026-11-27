@@ -1067,7 +1067,7 @@ def step_cast(ctx, st):
     import voice_ann as VA
 
     proj, src, src_path, pdir = ctx
-    st.push("角色标注：读取原稿与角色表")
+    st.push("角色确认：读取原稿与角色表")
     data = PD.load_script(src_path)
     fp = RA.fingerprint(data)
     cached = RA.load(pdir)
@@ -1093,7 +1093,7 @@ def step_cast(ctx, st):
 
         def progress(title, stats):
             done[0] += 1
-            st.stage = "角色标注：规则锚点 + 整段填空"
+            st.stage = "角色确认：规则锚点 + 整段填空"
             st.flush(force=True, pct=SPAN["cast"][0]
                      + (SPAN["cast"][1] - SPAN["cast"][0]) * done[0] / total)
             st.push("第 %d/%d 章 %s：规则 %d、模型建议 %d"
@@ -1274,7 +1274,7 @@ def step_deliver(ctx, st):
     # 直接拦住并说清怎么办，比让用户拿到一份没有前缀的成品强。
     if proj.get("cast_all") is False:
         raise EngineError(
-            "角色判定还只做了样章：请先到「角色标注」点「完成角色标注」跑完全书，再出稿")
+            "角色判定还只做了样章：到「样章对白检查」页底点「全书还没判 · 现在判完」，判完再出稿")
 
     # 最终成品名由书名唯一派生，不接受项目里的旧 output_name 覆盖；
     # 位置始终是源文本所在目录，保证换机器/换项目名也不会散落到别处。
