@@ -690,6 +690,45 @@ def check_step_buttons(path):
     return True, "三页按钮位置一致（顶部保存 + 底部主按钮）"
 
 
+def check_cloud_first(path):
+    """云端优先的约定要有四处证据：默认模式、欢迎页引导、本地警示、无 Key 提示。
+
+    没 Key 时静默起本地 4B 是用户 11-28 明确否掉的：身份词这类要看上下文的
+    活，4B 实测约八成；静默降级等于替用户决定降质量。
+    """
+    h = io.open(path, encoding="utf-8", errors="replace").read()
+    need = {
+        "默认云端模式": 'value="remote"' in h and '云端大模型（推荐，最准）' in h,
+        "欢迎页引导": all(x in h for x in ('id="aiTip"', 'id="aiKeyBtn"', '填 API Key')),
+        "本地警示": '准确率会下降' in h,
+        "无 Key 提示": '先填 API Key' in h or '还没配云端大模型' in h,
+    }
+    bad = [k for k, v in need.items() if not v]
+    if bad:
+        return False, "云端优先约定缺失：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "云端优先：默认云端 + 欢迎页引导 + 本地准确率警示"
+
+
+def check_generic_ledger(path):
+    """身份称呼只能按位置判：词级表收了身份词，整本书的人就会成片判错。
+
+    页面要有逐处列表、人工可改入口，引擎要有台账模块；样章只登记不裁决。
+    """
+    h = io.open(path, encoding="utf-8", errors="replace").read()
+    need = {
+        "逐处列表": all(x in h for x in ('renderGenericAlias', 'data-gen-key',
+                                     '身份称呼 · 逐处归属')),
+        "人工可改": "r.src='user'" in h and 'ALIAS.generic' in h,
+        "保存写回": 'path:aliasPath(),text:JSON.stringify(ALIAS' in h,
+        "台账模块": os.path.exists(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "generic_spot.py")),
+    }
+    bad = [k for k, v in need.items() if not v]
+    if bad:
+        return False, "身份称呼台账缺失：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "身份称呼按位置登记 + 逐处可改"
+
+
 def step_verify(stamp):
     log("\n[6/6] 校验五处页面指纹 + 可运行性闸门")
     # 引擎清单放在最前面查：旧 engine.json 会让下面的逐脚本校验静默跳过新模块，
@@ -750,6 +789,14 @@ def step_verify(stamp):
         if not ok2:
             die("按钮体检失败（%s %s）：%s" % (name, path, msg2))
         log("  %-12s %s" % (name + "按钮", msg2))
+        ok3, msg3 = check_cloud_first(path)
+        if not ok3:
+            die("云端优先体检失败（%s %s）：%s" % (name, path, msg3))
+        log("  %-12s %s" % (name + "云端优先", msg3))
+        ok4, msg4 = check_generic_ledger(path)
+        if not ok4:
+            die("身份称呼台账体检失败（%s %s）：%s" % (name, path, msg4))
+        log("  %-12s %s" % (name + "台账", msg4))
 
     # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
     # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。

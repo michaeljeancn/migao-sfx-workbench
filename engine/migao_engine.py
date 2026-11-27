@@ -647,54 +647,67 @@ def _norm_endpoint(ep):
 
 
 def _llm_cfg():
-    """读设置里的 llm 段；读不到就返回默认（auto），绝不让设置问题拦住出稿。"""
+    """读设置里的 llm 段；读不到就返回默认（remote，云端优先），绝不让设置问题拦住出稿。"""
     try:
         import settings as S
         return S.load()["llm"], S
     except Exception:
-        return {"mode": "auto", "local": {}, "remote": {}}, None
+        return {"mode": "remote", "local": {}, "remote": {}}, None
 
 
-def _ensure_llm(st):
-    """把「用哪个模型」定下来：设置优先，其次自动找本地，最后按规则模式。
+def _ensure_llm(st, quiet=False):
+    """云端优先（11-28 定）：默认请用户填 API Key 用大模型；只有设置里明确选了
+    local 才启动本地 4B，并且必须把「准确率会下降」讲清楚。
 
-    用户不必开终端（「用户只做三件事」）。找不到/连不上时返回 None，
-    由调用方降级规则模式并在日志里说明。设置里四项：
-      auto   自动找本地（默认，跟以前一样）
-      local  只用本地，且路径以设置里的为准
-      remote 用云端 OpenAI 兼容接口（Key 从 DPAPI 解出来）
-      off    不跑模型，纯规则（最快，几秒出稿）
+    用户不必开终端。找不到/连不上时返回 None，调用方降级规则模式并写日志。
+      remote 用云端 OpenAI 兼容接口（Key 从 DPAPI 解出来）——默认
+      auto   老设置的兼容值：等同 remote，不再自动起本地
+      local  用户明确不要云端、只要本地 4B（准确率低于云端，须提示）
+      off    不跑模型，纯规则（最快，最粗）
     """
     global _LLM_PROC
+
+    def say(msg):
+        if not quiet:
+            st.push(msg)
     llm, _S = _llm_cfg()
-    mode = llm.get("mode") or "auto"
+    mode = llm.get("mode") or "remote"
 
     if mode == "off":
-        st.push("设置里关掉了模型分析，本次按规则模式出稿")
+        say("设置里关掉了模型分析，本次按规则模式出稿")
         return None
 
-    if mode == "remote":
+    # 云端优先：没填接口/Key 时不再偷偷起本地 4B，而是明确叫用户去填。
+    # 身份词这类要靠上下文的活，4B 实测只有约八成准；静默降级等于替用户决定降质量。
+    if mode in ("remote", "auto"):
         remote = llm.get("remote") or {}
         ep = _norm_endpoint(remote.get("endpoint"))
         if not ep:
-            st.push("设置选了云端模型但没填接口地址，本次按规则模式出稿")
+            say("【要更准，先填 API Key】还没配云端大模型：到「设置」填 API 地址、模型名和 Key，"
+                    "由大模型判断对白与角色，准确率更高。"
+                    "若明确不想用大模型，可在设置里选「只用本地 4B」——"
+                    "本地只有 4B，准确率会下降。本次先按规则模式出稿。")
             return None
-        st.push("使用云端模型：%s%s" % (ep, "（已带 Key）" if remote.get("key_enc") else "（未填 Key）"))
+        has_key = bool(remote.get("key_enc")) or bool(os.environ.get("MIGAO_API_KEY"))
+        say("使用云端大模型：%s%s" % (ep, "（已带 Key）" if has_key else "（未填 Key，可能连不上）"))
         return ep
 
+    # 到这里 mode 只能是 local：用户明确选的本地 4B，必须讲清代价。
+    say("按你的设置使用本地 4B：准确率低于云端大模型（身份词这类要看上下文的，"
+            "实测约八成；云端更高）。想更准可到「设置」填 API Key 改用云端。")
     endpoint = os.environ.get("MIGAO_LLM_ENDPOINT") or "http://127.0.0.1:8080/v1"
     if _llm_alive(endpoint):
-        st.push("本地模型服务已在运行：%s" % endpoint)
+        say("本地模型服务已在运行：%s" % endpoint)
         return endpoint
 
     local = llm.get("local") or {}
     exe, gguf = _find_llm_assets(local)
     if local.get("model") and not os.path.exists(local["model"]):
-        st.push("设置里的模型文件不在了：%s（改按自动查找）" % local["model"])
+        say("设置里的模型文件不在了：%s（改按自动查找）" % local["model"])
     if not exe:
         # 只支持 4B：找不到就明确告警 + 转规则模式，绝不静默回退到 0.6B 等弃用档位。
         # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
-        st.push("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
+        say("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
                 "本次按规则模式出稿（判断层不运行、质量会下降）；"
                 "请在「设置 → 本地模型」选下载源安装（默认国内代理），或在设置里指定模型路径")
         return None
@@ -705,7 +718,7 @@ def _ensure_llm(st):
     except Exception:
         port = 8080
 
-    st.push("正在启动本地模型（%s）…" % os.path.basename(gguf))
+    say("正在启动本地模型（%s）…" % os.path.basename(gguf))
     log_path = os.path.join(HERE, "_llm_server.log")
     try:
         logf = open(log_path, "ab")
@@ -716,17 +729,17 @@ def _ensure_llm(st):
              "-ngl", "99", "-c", "8192", "-np", "1"],
             cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT)
     except Exception as e:
-        st.push("启动模型服务失败（%s），改用规则模式" % e)
+        say("启动模型服务失败（%s），改用规则模式" % e)
         return None
     for _ in range(180):
         time.sleep(1)
         if _llm_alive(endpoint, timeout=1.0):
-            st.push("模型服务已就绪")
+            say("模型服务已就绪")
             return endpoint
         if _LLM_PROC.poll() is not None:
-            st.push("模型服务启动后退出，改用规则模式（详见 _llm_server.log）")
+            say("模型服务启动后退出，改用规则模式（详见 _llm_server.log）")
             return None
-    st.push("等待模型服务超时，改用规则模式")
+    say("等待模型服务超时，改用规则模式")
     return None
 
 
@@ -858,7 +871,7 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
     if endpoint:
         server_argv = base + ["--mode", "server", "--endpoint", endpoint]
         server_argv += ["--narrow"] if llm.get("narrow", True) else []
-        if (llm.get("mode") or "auto") == "remote":
+        if (llm.get("mode") or "remote") in ("remote", "auto"):
             if remote.get("model"):
                 server_argv += ["--model-name", remote["model"]]
             if remote.get("timeout"):
@@ -868,7 +881,7 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
 
     # 密钥只进环境变量（命令行参数在任务管理器里可见）
     child_env = {}
-    if endpoint and (llm.get("mode") or "auto") == "remote" and _S is not None:
+    if endpoint and (llm.get("mode") or "remote") in ("remote", "auto") and _S is not None:
         try:
             child_env["MIGAO_API_KEY"] = _S.api_key()
         except Exception:
@@ -931,13 +944,13 @@ def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
         return False
 
 
-def _llm_backend(st):
+def _llm_backend(st, max_tokens=1200, quiet=False):
     """按当前设置构造判断层 backend（与 judge.run_project 同一套口径）。
 
     只给「评审前判样章基调」用：评审页要显示这一章什么味，成品首条音乐段也
     要拿它定调。拿不到模型就返回 None，调用方跳过，不阻断评审。
     """
-    endpoint = _ensure_llm(st)
+    endpoint = _ensure_llm(st, quiet=quiet)
     if not endpoint:
         return None
     try:
@@ -947,7 +960,7 @@ def _llm_backend(st):
     llm, vault = _llm_cfg()
     remote = llm.get("remote") or {}
     model, timeout, api_key = "local", 400, ""
-    if (llm.get("mode") or "auto") == "remote":
+    if (llm.get("mode") or "remote") in ("remote", "auto"):
         model = remote.get("model") or "local"
         try:
             timeout = int(remote.get("timeout") or 400)
@@ -959,7 +972,7 @@ def _llm_backend(st):
             except Exception:
                 api_key = ""
     return L.LocalServerBackend(base_url=endpoint, model=model, api_key=api_key,
-                                timeout=timeout, max_tokens=1200)
+                                timeout=timeout, max_tokens=max_tokens)
 
 
 def _judge_sample_moods(pdir, nch, st):
@@ -1129,6 +1142,41 @@ def step_cast(ctx, st):
                     % (len(tab.unresolved), "、".join(tab.unresolved[:3])))
     except Exception:
         tab = None
+
+    # 身份称呼按**位置**判：魔女/伯爵/教宗是类名，一本书里往往好几个人共用。
+    # 词级对应表只收专名变体，这里只记「哪章哪行的这一处指谁」。样章阶段只
+    # 登记不裁决——样章里通常只有一个魔女，规则会算出「全书唯一」，反而错得更彻底。
+    if tab is not None:
+        try:
+            import generic_spot as GS
+            spots = GS.collect(data, scope)
+            tab.generic = GS.merge(getattr(tab, "generic", {}) or {}, spots)
+            n_spot = sum(v["total"] for v in GS.stats(tab.generic).values())
+            if n_spot and scope is None:
+                backend = _llm_backend(st, max_tokens=48, quiet=True)
+                if backend is None:
+                    GS.judge(result, data, tab.generic, None)
+                    st.push("身份称呼：%d 处没连上模型，只填了原文带专名的；其余可在角色确认页逐处指定" % n_spot)
+                else:
+                    def _spot_progress(done, failed, who, _rec):
+                        if done % 10 == 0:
+                            st.stage = "角色确认：身份称呼逐处判定 %d 处" % done
+                            st.flush(force=True, pct=SPAN["cast"][1])
+                            st.push("身份称呼：已逐处判 %d 处（当前 %s）" % (done, who))
+                    jr = GS.judge(result, data, tab.generic, backend,
+                                  progress=_spot_progress)
+                    st.push("身份称呼：逐处判了 %d 处%s"
+                            % (jr["called"], ("，%d 处连不上模型" % jr["failed"])
+                               if jr["failed"] else ""))
+            elif n_spot:
+                st.push("身份称呼：样章里先登记 %d 处，不裁决；全书判完再按上下文逐处判" % n_spot)
+            ap = GS.apply(result, data, tab.generic)
+            if ap["filled"]:
+                st.push("身份称呼：写回 %d 行对白归属（只补原本没定的行）" % ap["filled"])
+            tab.save()
+            RA.save(pdir, result)
+        except Exception as e:
+            st.push("身份称呼台账跳过：%s" % e)
 
     stats = result.get("stats") or {}
     if stats.get("discovered"):
@@ -1549,7 +1597,7 @@ def step_settings(_pdir, st):
     exe, gguf = _find_llm_assets(llm.get("local") or {})
     if exe and gguf:
         st.push("找到本地模型：%s" % os.path.basename(gguf))
-    elif (llm.get("mode") or "auto") != "remote":
+    elif (llm.get("mode") or "remote") not in ("remote", "auto"):
         st.push("没找到唯一支持的本地模型 Qwen3.5-4B；可在下方「本地模型」选源下载，"
                 "或在设置里指定路径、改用云端接口")
     st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path(),

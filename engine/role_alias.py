@@ -290,6 +290,7 @@ class Table(object):
         self.rejected = []
         self.candidates = {}     # {代称: [{to, why, score}]}：只提示，不自动合
         self.pending = {}        # 待定角色表：前文出现、真名还没露的角色
+        self.generic = {}        # 身份称呼的位置台账（词级表里永远不放身份词）
         self.load()
 
     def load(self):
@@ -308,6 +309,7 @@ class Table(object):
         self.rejected = list(d.get("rejected") or [])
         self.candidates = dict(d.get("candidates") or {})
         self.pending = dict(d.get("pending") or {})
+        self.generic = dict(d.get("generic") or {})
 
     def save(self):
         if not self.path:
@@ -317,7 +319,8 @@ class Table(object):
              "unresolved": self.unresolved,
              "rejected": self.rejected,
              "candidates": self.candidates,
-             "pending": self.pending}
+             "pending": self.pending,
+             "generic": self.generic}
         tmp = self.path + ".tmp"
         try:
             with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -361,6 +364,12 @@ class Table(object):
         bad 非空表示「alias 是原文写错的那一种写法」，记下来供角色表与页面标记。
         """
         if not alias or not target or alias == target:
+            return False
+        # 身份/职务词是**类名**，不是某个人的别名：本书「伯爵」同时是卡文迪许、
+        # 奥斯丁、洛朗三家的称呼，「魔女」还分时间/愿望/双生/吞食四个。自动层
+        # 一旦把它整词绑给某个人，其余人的台词会成片判错。只有人工可以绑；
+        # 位置级归属写进 generic 台账（哪一章哪一行），不进这张词级表。
+        if src != "user" and alias in _ident_set():
             return False
         if alias in self.rejected:
             if src != "user":
@@ -1538,6 +1547,14 @@ def selftest():
 
     # ③ 对应表：绑定、链式查、用户条目不被自动改
     t = Table(None)
+    # 身份词是类名：自动层不许整词绑给某个人（本书三个伯爵、四个魔女），
+    # 只有人工可以；带具体定语的完整称呼（魔女梅薇丝）不受影响。    assert hasattr(Table(None), "generic")
+    _t = Table(None)
+    _t.generic = {"魔女": {"1|7": {"who": "拉弥娅"}}}
+    assert "魔女" not in _t.aliases   # 身份词只能按位置记，不能整词绑
+    assert not Table(None).bind("魔女", "拉弥娅")
+    assert Table(None).bind("魔女", "拉弥娅", src="user")
+    assert Table(None).bind("魔女梅薇丝", "梅薇丝")
     assert t.bind("穿红衣的男人", "张三", why="同章自称")
     assert t.canon("穿红衣的男人") == "张三"
     t.bind("张三", "张三.李四", why="x")
