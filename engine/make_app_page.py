@@ -420,11 +420,22 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   max-width:34em}
 .welcome .wbtns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:44px}
 .welcome .wbtns .btn{padding:11px 22px;font-size:15px}
-.ai-tip{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:var(--r-card);padding:14px 18px;margin:0 0 24px;max-width:34em}
-.ai-tip b{font-size:15px;color:var(--warn-ink)}
-.ai-tip p{font-size:14px;line-height:1.75;color:var(--warn-ink-2);margin:6px 0 0}
-.ai-tip .ai-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
-.ai-tip .btn{padding:8px 16px;font-size:14px}
+.set-block{display:grid;grid-template-columns:100px 1fr;gap:13px 15px;grid-column:1/-1}
+.set-block[hidden]{display:none}
+.set-guide{font-size:12.5px;line-height:1.65;color:var(--ink-60);background:var(--oat);border-radius:8px;padding:8px 10px}
+.set-guide b{color:var(--ink);font-weight:600}
+.set-guide .lnk{border:0;background:none;color:var(--focus);font-size:12.5px;cursor:pointer;padding:0 0 0 6px;text-decoration:underline}
+.set-lnk{border:0;background:none;color:var(--ink-60);font-size:12px;cursor:pointer;padding:0;text-decoration:underline}
+.model-pick{display:flex;gap:8px;align-items:center}
+.model-pick input{flex:1;min-width:0}
+.model-pick button{white-space:nowrap;padding:8px 12px;font-size:13px}
+.set-hint{font-size:12px;line-height:1.6;color:var(--ink-50);margin:0}
+.fr-card{width:520px;max-width:calc(100vw - 48px);text-align:left;padding:26px 28px}
+.fr-card h3{font-size:20px;margin:0 0 10px;color:var(--ink)}
+.fr-card p{font-size:14px;line-height:1.8;color:var(--ink-60);margin:0 0 18px}
+.fr-btns{display:flex;flex-direction:column;gap:10px}
+.fr-btns .btn{width:100%;padding:11px 16px;font-size:14px}
+.fr-skip{border:0;background:none;color:var(--ink-50);font-size:13px;cursor:pointer;padding:6px}
 .recent-box{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
   overflow:hidden}
 .recent-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
@@ -967,15 +978,6 @@ MIDPANES = """  </div>
     <h2>从一份原稿开始</h2>
     <p>选一份原稿（txt / md / docx / doc / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
        建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
-    <div class="ai-tip" id="aiTip">
-      <b>大模型帮你判断，准确率更高</b>
-      <p>第一次用请先填 API Key：云端大模型能读懂上下文，角色、对白、音效判得更准。
-         只有你明确不想用大模型时，才选本地 4B——准确率会下降。</p>
-      <div class="ai-btns">
-        <button class="btn btn-primary" id="aiKeyBtn">去设置 · 填 API Key</button>
-        <button class="btn btn-outline" id="aiLocalBtn">不用大模型，改本地 4B（准确率会下降）</button>
-      </div>
-    </div>
     <div class="wbtns">
       <button class="btn btn-primary" id="wlNew">新建项目</button>
       <button class="btn btn-outline" id="wlOpen">打开项目</button>
@@ -1235,21 +1237,35 @@ FOOTER = """<footer class="statusbar">
       <select id="stMode">
         <option value="remote">云端大模型（推荐，最准）</option>
         <option value="local">只用本地 4B（准确率会下降）</option>
-        <option value="auto">旧设置的「自动」：同云端，需填 Key</option>
         <option value="off">关掉模型，纯规则（最快、最粗）</option>
       </select>
-      <div class="k">云端地址</div>
-      <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">
-      <div class="k">模型名</div>
-      <input id="stRModel" type="text" spellcheck="false" placeholder="gpt-4o-mini / qwen-plus / deepseek-chat">
-      <div class="k">API Key</div>
-      <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="填一次就本机加密保存；留空＝不改">
-      <div class="k">超时（秒）</div>
-      <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
-      <div class="k">本地运行时（不用大模型时才填）</div>
-      <input id="stRuntime" type="text" spellcheck="false" placeholder="llama-server.exe 的完整路径；留空＝自动查找">
-      <div class="k">本地模型</div>
-      <input id="stModel" type="text" spellcheck="false" placeholder=".gguf 完整路径；留空＝自动找 Qwen3.5-4B">
+      <div id="cloudBox" class="set-block">
+        <div class="k">大模型</div>
+        <select id="stProvider"></select>
+        <div class="k"></div>
+        <div class="set-guide" id="stKeyGuide"></div>
+        <div class="k">API Key</div>
+        <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴申请到的 Key；留空＝不改">
+        <div class="k"></div>
+        <div><button class="set-lnk" id="stClearKey" type="button">删除已保存的 Key</button></div>
+        <div class="k">超时（秒）</div>
+        <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
+        <div id="stCustomBox" class="set-block" hidden>
+          <div class="k">云端地址</div>
+          <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://…/v1">
+          <div class="k">模型名</div>
+          <input id="stRModel" type="text" spellcheck="false" placeholder="模型 id">
+        </div>
+      </div>
+      <div id="localBox" class="set-block" hidden>
+        <div class="k">本地模型</div>
+        <div class="model-pick">
+          <input id="stModel" type="text" spellcheck="false" placeholder="留空＝用随包推荐的 Qwen3.5-4B">
+          <button id="stModelPick" type="button">浏览…</button>
+        </div>
+        <div class="k"></div>
+        <p class="set-hint">默认会连同推荐的 Qwen3.5-4B 一起装好，不用你操心。不想用它时，点「浏览」指定其他 .gguf 模型。</p>
+      </div>
       <div class="k">分析方式</div>
       <select id="stNarrow">
         <option value="1">逐行选词（快，推荐）</option>
@@ -1269,14 +1285,25 @@ FOOTER = """<footer class="statusbar">
     </div>
     <div class="flow-btns">
       <button class="pri" id="stSave">保存</button>
-      <button id="stDetect">自动检测模型</button>
-      <button id="stClearKey">删除已保存的 Key</button>
       <button id="stClose">关闭</button>
     </div>
     <div class="tone-stat" id="stStat"></div>
     <div class="set-note">Key 只有这台电脑能解开（Windows 本机加密），换机器要重新填。<br>
       设置文件：<span id="stPath">%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json</span></div>
   </div>
+<div class="modal" id="firstRunModal" hidden>
+  <div class="modal-card fr-card" role="dialog" aria-modal="true" aria-label="首次设置">
+    <h3>先选一种判断方式</h3>
+    <p>填 API Key 用云端大模型，能读懂上下文，角色、对白、音效判得更准。
+       只有你明确不想用大模型时，才选本地 4B——准确率会下降。以后随时能在「设置」里改。</p>
+    <div class="fr-btns">
+      <button class="btn btn-primary" id="frKeyBtn">去设置 · 填 API Key（推荐）</button>
+      <button class="btn btn-outline" id="frLocalBtn">不用大模型，改本地 4B（准确率会下降）</button>
+      <button class="fr-skip" id="frSkipBtn" type="button">以后再说</button>
+    </div>
+  </div>
+</div>
+
 </div>
 """
 
@@ -4446,14 +4473,16 @@ JS = """
       +'<h3>七、设置：优先用云端大模型（本地 4B 准确率会下降）</h3>'
       +'<div class="step">推荐先填 <b>API Key</b> 用云端大模型：它能读上下文，角色、对白、音效判得更准。'
       +'只有你明确不想用大模型时，才在设置里选「只用本地 4B」——准确率会下降。点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
+      +'第一次启动会弹窗问你选哪种；以后点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」随时改。'
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
-      +'① <b>云端接口</b>（默认）：填 OpenAI 兼容地址（如 <code>https://api.openai.com/v1</code>）、模型名和 API Key。'
-      +'Key 只有这台电脑能解开（Windows 本机加密），换电脑要重新填。<br>'
-      +'② <b>分析引擎</b>四选一：云端大模型（推荐）／只用本地 4B（准确率会下降）／旧「自动」（同云端，需 Key）／关掉模型只走规则。<br>'
-      +'③ <b>本地模型</b>：只有选「只用本地 4B」时才需要；填 <code>llama-server.exe</code> 和 <code>.gguf</code> 的路径，留空就自动查找 4B；' 
-      +'点「自动检测模型」能看你电脑上找到的是哪一个，再决定要不要改。<br>'
-      +'④ 设置存在 <code>%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json</code>，<b>不随项目走</b>；'
+      +'① <b>分析引擎</b>三选一：云端大模型（推荐，最准）／只用本地 4B（准确率会下降）／关掉模型只走规则。<br>'
+      +'② <b>大模型</b>：选 DeepSeek、通义千问、智谱、Kimi 或 GPT，地址和模型名会自动填好，你不用管；'
+      +'选「自定义」才需要自己填。每项下面有「怎么拿 Key」和「去申请」链接。<br>'
+      +'③ <b>API Key</b> 粘贴一次就本机加密保存，换电脑要重新填。<br>'
+      +'④ <b>本地模型</b>：只有选「只用本地 4B」时才出现。默认会连同推荐的 Qwen3.5-4B 一起装好；'
+      +'不想用它时点「浏览」指定别的 .gguf 文件。<br>'
+      +'⑤ 设置存在 <code>%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json</code>，<b>不随项目走</b>；'
       +'你选的基调卡则相反，存在项目文件夹里，整个项目搬走书味也还在。</div></div>';
     renderFlow();renderGen();
     var mfb=document.getElementById('manualFeedback');
@@ -4481,35 +4510,55 @@ JS = """
   var pmSave=document.getElementById('pmSave');if(pmSave)pmSave.onclick=saveProjectSettings;
   var pmClose=document.getElementById('pmClose');if(pmClose)pmClose.onclick=function(){document.getElementById('projModal').hidden=true;};
   var pmReveal=document.getElementById('pmReveal');if(pmReveal)pmReveal.onclick=function(){if(PROJ)reveal(PROJ.project_dir);};
-  // 引导页两个按钮在同一作用域里直接绑，不再走 onclick + typeof 探测
-  // （之前那写法在 IIFE 里拿不到函数，点了没反应——用户 2026-11-13 报的就是这个）
-  // 欢迎页引导：有 Key 就不挡路；点第一个去填 Key，点第二个明确选本地并写进设置
-  function refreshAiTip(){
-    var tip=document.getElementById('aiTip');if(!tip)return;
-    if(!NATIVE){tip.hidden=false;return;}
-    setDir().then(function(dir){
-      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')});
-    }).then(function(r){
-      var cfg={};try{cfg=JSON.parse((r&&r.text)||'{}');}catch(e){}
-      var llm=cfg.llm||{},rm=llm.remote||{},m=llm.mode||'remote';
-      tip.hidden=!!(rm.key_enc&&m!=='off'&&m!=='local');
-    }).catch(function(){tip.hidden=false;});
-  }
-  var aiKey=document.getElementById('aiKeyBtn');if(aiKey)aiKey.onclick=function(){openSettings();};
-  var aiLocal=document.getElementById('aiLocalBtn');if(aiLocal)aiLocal.onclick=function(){
+  // 首次启动弹窗：没配过模型才弹一次，关掉后写标记，不再打扰。
+  // 用户说「不该内嵌在欢迎页里」——这是引导，不是欢迎页的一部分。
+  var FIRSTRUN_FLAG='首次引导_已显示.json', FIRSTRUN_DONE=false;
+  function chooseLocal(){
     var delta={llm:{mode:'local',local:{},remote:{},narrow:true}};
     setStat('正在切到本地 4B…');
-    setDir().then(function(dir){
+    return setDir().then(function(dir){
       return native('migao.fs.ensureDir',{path:dir}).then(function(){
-        return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),
-                                           text:JSON.stringify(delta)});
+        return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),text:JSON.stringify(delta)});
       }).then(function(){return runSettingsStep(dir);});
     }).then(function(){
       setStat('已切到本地 4B：准确率会下降；想更准随时回设置填 API Key','var(--warn)');
-      refreshAiTip();
-    }).catch(function(e){setStat('没切换成功：'+((e&&e.message)||e),'var(--warn)');});
+    });
+  }
+  function markFirstRun(){
+    FIRSTRUN_DONE=true;
+    var m=document.getElementById('firstRunModal');if(m)m.hidden=true;
+    if(!NATIVE)return Promise.resolve();
+    return setDir().then(function(dir){
+      return native('migao.fs.ensureDir',{path:dir}).then(function(){
+        return native('migao.fs.writeText',{path:pjoin(dir,FIRSTRUN_FLAG),text:'{}'});
+      });
+    }).catch(function(){});
+  }
+  function maybeFirstRun(){
+    if(FIRSTRUN_DONE||!NATIVE)return;
+    setDir().then(function(dir){
+      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')}).catch(function(){return null;})
+        .then(function(r){
+          return native('migao.fs.readText',{path:pjoin(dir,FIRSTRUN_FLAG)})
+            .then(function(x){return {cfg:r,seen:!!(x&&x.ok===true)};})
+            .catch(function(){return {cfg:r,seen:false};});
+        });
+    }).then(function(o){
+      var cfg={};try{cfg=JSON.parse((o.cfg&&o.cfg.text)||'{}');}catch(e){}
+      var llm=cfg.llm||{},rm=llm.remote||{},m=llm.mode||'remote';
+      var configured=!!(rm.key_enc&&m!=='off')||m==='local'||m==='off';
+      if(!configured&&!o.seen){var box=document.getElementById('firstRunModal');if(box)box.hidden=false;}
+    }).catch(function(){});
+  }
+  var frKey=document.getElementById('frKeyBtn');if(frKey)frKey.onclick=function(){markFirstRun();openSettings();};
+  var frLocal=document.getElementById('frLocalBtn');if(frLocal)frLocal.onclick=function(){
+    markFirstRun();
+    chooseLocal().catch(function(e){setStat('没切换成功：'+((e&&e.message)||e),'var(--warn)');});
   };
-  refreshAiTip();
+  var frSkip=document.getElementById('frSkipBtn');if(frSkip)frSkip.onclick=function(){markFirstRun();};
+  var frModal=document.getElementById('firstRunModal');
+  if(frModal)frModal.addEventListener('click',function(e){if(e.target===frModal)markFirstRun();});
+  maybeFirstRun();
   var wlNew=document.getElementById('wlNew');if(wlNew)wlNew.onclick=function(){newProject();};
   var wlOpen=document.getElementById('wlOpen');if(wlOpen)wlOpen.onclick=function(){openProjectDialog();};
   var addFileBtn=document.getElementById('addFileBtn');if(addFileBtn)addFileBtn.onclick=addSource;
@@ -4814,14 +4863,61 @@ JS = """
       return SETDIR;
     });
   }
+  // 云端模型预设：国产在前、国外在后。地址随选择自动填，用户不用碰。
+  // 2026-11 核对：deepseek-chat 已弃用，改用 deepseek-flash。
+  var PROVIDERS=[
+    {id:'deepseek',name:'DeepSeek（国产，推荐）',ep:'https://api.deepseek.com/v1',model:'deepseek-flash',
+     tip:'注册后到左侧「API Keys」创建并复制',key:'https://platform.deepseek.com/api_keys'},
+    {id:'qwen',name:'通义千问 Qwen（国产）',ep:'https://dashscope.aliyuncs.com/compatible-mode/v1',model:'qwen-plus',
+     tip:'到阿里云百炼控制台 → 「API-Key 管理」创建并复制',key:'https://dashscope.console.aliyun.com/apiKey'},
+    {id:'glm',name:'智谱 GLM（国产，有免费款）',ep:'https://open.bigmodel.cn/api/paas/v4',model:'glm-4-flash',
+     tip:'注册后到「API Key」页创建并复制',key:'https://open.bigmodel.cn/usercenter/apikeys'},
+    {id:'kimi',name:'Kimi / Moonshot（国产）',ep:'https://api.moonshot.cn/v1',model:'moonshot-v1-8k',
+     tip:'注册后到「API Key 管理」创建并复制',key:'https://platform.moonshot.cn/console/api-keys'},
+    {id:'gpt',name:'OpenAI GPT（国外）',ep:'https://api.openai.com/v1',model:'gpt-4o-mini',
+     tip:'注册后到「API keys」→ Create new secret key',key:'https://platform.openai.com/api-keys'},
+    {id:'custom',name:'自定义（自己填地址和模型名）',ep:'',model:'',
+     tip:'填服务商给的 OpenAI 兼容地址与模型 id。',key:''}
+  ];
+  function providerOf(ep){
+    for(var i=0;i<PROVIDERS.length-1;i++){
+      var p=PROVIDERS[i];
+      if(ep&&p.ep.toLowerCase()===String(ep).toLowerCase().replace(/\/$/,''))return p;
+    }
+    return PROVIDERS[PROVIDERS.length-1];
+  }
+  function syncProvider(){
+    var sel=setId('stProvider');if(!sel)return;
+    if(!sel.options.length){
+      sel.innerHTML=PROVIDERS.map(function(p){
+        return '<option value="'+p.id+'">'+escCast(p.name)+'</option>';}).join('');
+    }
+    var p=PROVIDERS.filter(function(x){return x.id===sel.value;})[0]||PROVIDERS[PROVIDERS.length-1];
+    if(setId('stEndpoint'))setId('stEndpoint').value=p.ep||'';
+    if(setId('stRModel'))setId('stRModel').value=p.model||'';
+    var box=setId('stCustomBox');if(box)box.hidden=(p.id!=='custom');
+    var g=setId('stKeyGuide');
+    if(g){
+      g.innerHTML='<b>怎么拿 Key：</b>'+escCast(p.tip)+
+        (p.key?' <button class="lnk" id="stKeyLink" type="button">去申请 ↗</button>':'');
+      var l=setId('stKeyLink');
+      if(l)l.onclick=function(){openUrl(p.key).catch(function(){try{window.open(p.key,'_blank');}catch(e){}});};
+    }
+  }
+  function syncMode(){
+    var m=setId('stMode');if(!m)return;
+    var cb=setId('cloudBox');if(cb)cb.hidden=(m.value!=='remote');
+    var lb=setId('localBox');if(lb)lb.hidden=(m.value!=='local');
+  }
   function setDefaults(){return {llm:{mode:'remote',local:{},remote:{},narrow:true}};}
   function fillSettings(cfg){
     var llm=(cfg&&cfg.llm)||{}, l=llm.local||{}, r=llm.remote||{};
     if(setId('stMode'))setId('stMode').value=llm.mode||'remote';
-    if(setId('stRuntime'))setId('stRuntime').value=l.runtime||'';
     if(setId('stModel'))setId('stModel').value=l.model||'';
     if(setId('stEndpoint'))setId('stEndpoint').value=r.endpoint||'';
     if(setId('stRModel'))setId('stRModel').value=r.model||'';
+    if(setId('stProvider'))setId('stProvider').value=providerOf(r.endpoint).id;
+    syncMode();syncProvider();
     if(setId('stTimeout'))setId('stTimeout').value=r.timeout||60;
     if(setId('stNarrow'))setId('stNarrow').value=(llm.narrow===false)?'0':'1';
     if(setId('stKey')){
@@ -4855,7 +4951,7 @@ JS = """
   function settingsDelta(){
     var d={llm:{
       mode:setId('stMode')?setId('stMode').value:'remote',
-      local:{runtime:(setId('stRuntime').value||'').trim(),
+      local:{runtime:((((SETCACHE||{}).llm||{}).local||{}).runtime)||'',
              model:(setId('stModel').value||'').trim()},
       remote:{endpoint:(setId('stEndpoint').value||'').trim(),
               model:(setId('stRModel').value||'').trim(),
@@ -4893,7 +4989,7 @@ JS = """
       SETCACHE=cfg;fillSettings(cfg);
       var bits=[];
       if(res.note)bits.push(res.note);
-      bits.push(res.model?('本地模型：'+res.model):'没找到本地模型（可手填路径，或改用云端接口）');
+      bits.push(res.model?('本地模型：'+res.model):'没找到本地模型（点「浏览」指定 .gguf，或改用云端）');
       var sm=setId('stMode');
       if(sm&&sm.value==='local')bits.push('你选了本地 4B：准确率会下降，判断不了的可以改设置用云端');
       setStat(bits.join('；'),'var(--ok)');
@@ -4910,11 +5006,6 @@ JS = """
                                            text:JSON.stringify(delta)});
       }).then(function(){return runSettingsStep(dir);});
     }).catch(function(e){setStat('保存失败：'+((e&&e.message)||e),'var(--warn)');});
-  }
-  function detectModel(){
-    setStat('正在检测…');
-    setDir().then(function(dir){return runSettingsStep(dir);})
-      .catch(function(e){setStat('检测失败：'+((e&&e.message)||e),'var(--warn)');});
   }
   // ===== 本地模型下载（设置页卡片）=====
   // 不改桌面壳的步骤白名单：页面只写「下载模型_请求.json」{source}，
@@ -5012,7 +5103,15 @@ JS = """
     if(setId('tbGear'))setId('tbGear').onclick=openSettings;
     if(!m)return;
     if(setId('stSave'))setId('stSave').onclick=saveSettings;
-    if(setId('stDetect'))setId('stDetect').onclick=detectModel;
+    if(setId('stProvider'))setId('stProvider').onchange=syncProvider;
+    if(setId('stMode'))setId('stMode').onchange=syncMode;
+    if(setId('stModelPick'))setId('stModelPick').onclick=function(){
+      native('native-sdk.dialog.openFile',{title:'选本地模型（.gguf）',allowMultiple:false}).then(function(files){
+        var p=files&&files[0];if(!p)return;
+        if(setId('stModel'))setId('stModel').value=p;
+        setStat('已选：'+p,'var(--ok)');
+      }).catch(function(e){setStat('没打开选择器：'+((e&&e.message)||e),'var(--warn)');});
+    };
     if(setId('mdlDownload'))setId('mdlDownload').onclick=downloadModel;
     if(setId('stClearKey'))setId('stClearKey').onclick=function(){
       SETCLEAR=true;setId('stKey').value='';

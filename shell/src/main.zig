@@ -43,6 +43,12 @@ const feedback_issue_prefix = "https://github.com/michaeljeancn/migao-sfx-feedba
 /// 只认这两个站点/路径前缀，避免被注入任意网址拉起系统程序。
 const material_fs_prefix = "https://freesound.org/search/?q=";
 const material_aigei_prefix = "https://www.aigei.com/s?type=cc_music&q=";
+/// 设置页「去申请 API Key」的五个固定地址。只认精确前缀，用户输入不到这里。
+const key_deepseek_prefix = "https://platform.deepseek.com/api_keys";
+const key_qwen_prefix = "https://dashscope.console.aliyun.com/apiKey";
+const key_glm_prefix = "https://open.bigmodel.cn/usercenter/apikeys";
+const key_kimi_prefix = "https://platform.moonshot.cn/console/api-keys";
+const key_openai_prefix = "https://platform.openai.com/api-keys";
 
 const project_file = "项目.json";
 const project_dir_suffix = ".文稿工作台";
@@ -529,7 +535,12 @@ fn feedbackUrlAllowed(url: []const u8) bool {
     return std.mem.startsWith(u8, url, feedback_mail_to) or
         std.mem.startsWith(u8, url, feedback_issue_prefix) or
         std.mem.startsWith(u8, url, material_fs_prefix) or
-        std.mem.startsWith(u8, url, material_aigei_prefix);
+        std.mem.startsWith(u8, url, material_aigei_prefix) or
+        std.mem.startsWith(u8, url, key_deepseek_prefix) or
+        std.mem.startsWith(u8, url, key_qwen_prefix) or
+        std.mem.startsWith(u8, url, key_glm_prefix) or
+        std.mem.startsWith(u8, url, key_kimi_prefix) or
+        std.mem.startsWith(u8, url, key_openai_prefix);
 }
 
 fn feedbackOpen(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output: []u8) anyerror![]const u8 {
@@ -963,6 +974,9 @@ test "material search urls are allowed while arbitrary urls are rejected" {
         "https://www.aigei.com/s?type=cc_music&q=classical+tension&dim=commercial_2-commercial_cc0_47_un"));
     try std.testing.expect(feedbackUrlAllowed(feedback_issue_prefix));
     try std.testing.expect(!feedbackUrlAllowed("https://freesound.org.evil.example/search/?q=x"));
+    try std.testing.expect(feedbackUrlAllowed(key_deepseek_prefix));
+    try std.testing.expect(feedbackUrlAllowed(key_openai_prefix));
+    try std.testing.expect(!feedbackUrlAllowed("https://platform.deepseek.com.evil.example/api_keys"));
     try std.testing.expect(!feedbackUrlAllowed("https://example.com/search?q=x"));
     try std.testing.expect(!feedbackUrlAllowed(""));
 }
