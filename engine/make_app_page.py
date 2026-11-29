@@ -1062,7 +1062,7 @@ MIDPANES = """  </div>
   <div class="tone-note">
     选择写进<b>当前项目的 风格基调.json</b>（带原稿内容哈希与行号基准），样章数量一并保存；
     没选原稿时退回程序所在目录的 <code>我的基调选择.json</code>。<br>
-    桌面版<b>不含计算引擎</b>：生成类步骤在「使用手册」面板给出本机可跑的命令，不在这里假装当场重算全书。
+    桌面版<b>已带生成引擎</b>，生成类步骤在后台跑、进度见状态栏；这里保存的只是选择，不会当场重算全书。
   </div>
   <div class="tone-grid">
     <label class="full">书名<input id="tnBook" type="text" placeholder="《书名》"></label>
