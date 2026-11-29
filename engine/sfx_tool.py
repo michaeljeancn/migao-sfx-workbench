@@ -239,30 +239,6 @@ def analyze_rule(chapters):
     return chapters
 
 
-def call_llm(endpoint, api_key, prompt, timeout=60):
-    """调用本地/自带Key的LLM（OpenAI 兼容 / Ollama 风格）。失败返回 None（降级到规则）。"""
-    try:
-        body = json.dumps({
-            "model": os.environ.get("SFX_MODEL", "local-model"),
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"} if "openai" in endpoint else None,
-        }).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=body, headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}" if api_key else "",
-        })
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        return data
-    except Exception as e:
-        sys.stderr.write(f"[warn] LLM 调用失败，降级到规则预筛：{e}\n")
-        return None
-
-
-# ----------------------------------------------------------------------------
-# 5. match：标签 -> 搜索链接（含自定义站点解析）
-# ----------------------------------------------------------------------------
 def make_search_url(template, query):
     q = urllib.parse.quote(query)
     return template.replace("{q}", q)

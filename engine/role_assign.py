@@ -37,7 +37,11 @@ import role_rules
 #    70.7%、5 块 64.7%，20 块不再涨。调用次数同时减半。
 # 11：泛称不单独当角色。身份/职务词与 ≥2 个更具体的称呼共存时（卡文迪许/
 #    奥斯丁/洛朗伯爵），「伯爵」「魔女」不是人——名册与判定两处一起挡。
-VERSION = "11"
+# 12：① 模型调用可接统一后端（云端带 Key/模型名，失败上报而不是静默跳过）；
+#    ② 同段有更完整写法时取全形（亚伯 → 亚伯.杜瓦尔）；
+#    ③ 群体声部：叙述写「士兵们/众士兵/一群士兵」时，裸称呼改写成「众士兵」
+#       ——4B 判这类齐声台词只能给到裸身份词（实测 59 处改写，对 34 误伤 5）。
+VERSION = "12"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -56,8 +60,17 @@ def txt(p):
     return re.sub(r"\s+", " ", p.get("clean") or p.get("text") or "").strip()
 
 
-def _chat(server, messages, max_tokens=600, temp=0.0):
-    """OpenAI 兼容 chat；server 形如 http://127.0.0.1:8080/v1。"""
+def _chat(server, messages, max_tokens=600, temp=0.0, backend=None):
+    """OpenAI 兼容 chat。
+
+    backend 给了就走统一后端（local_analyze.LocalServerBackend）：云端模式会带
+    Authorization 与设置里的模型名，失败会抛错而不是返回空串。没给 backend 时
+    保留原来的本机直连路径——离线实验脚本（.build/_e2e_measure.py）用的就是它。
+    """
+    if backend is not None:
+        sys_txt = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
+        usr_txt = messages[-1]["content"] if messages else ""
+        return backend.complete(sys_txt, usr_txt)
     url = server.rstrip("/") + "/chat/completions"
     body = json.dumps({"model": "local", "messages": messages,
                        "max_tokens": max_tokens, "temperature": temp,
@@ -149,11 +162,63 @@ def _plausible_name(s):
     if re.match(r"^(两|二|三|四|五|六|七|八|九|十|几|多|数|一群|一批|一群群)"
                 r"?(位|名|个|群|批|伙|众)", s):
         return False
+    # 「众士兵」是群体声部（一群人齐声说），不是人数短语：它的「众」是字面的
+    # 群体称呼，而且必须真在原文出现过才会走到这里（who in blob_ch 这一关）。
+    if s.startswith("众") and 3 <= len(s) <= 5:
+        return True
     if len(s) > 6 and not re.search(r"[.·]", s):
         return False
     if "的" in s or "们" in s:
         return False
     return True
+
+
+# 群体声部：一群没有名字的人齐声说话。真值与画本都写成「众士兵」，而 4B 只能
+# 给到裸身份词「士兵」——它不是「某一个人」，所以这条不是判定，是**归一**：
+# 叙述里出现「士兵们/众士兵/一群士兵」这类复数旁证时，把裸称呼补成众X。
+# 表只收「可能成群出现」的常见群体；并把「魔女/伯爵」这类身份词排除在外，
+# 它们成群的情况存在（众女巫/众贵族）但更多时候指某一个人，实测并进来会
+# 误伤 125 处（34 对 / 125 错），只保留窄表（34 对 / 5 错）。
+GROUP_CORE = set("""
+士兵 民众 信徒 顾客 贵族 狱卒 犯人 孩子 佣兵 法师 水手 护卫 修女 女巫 超凡者
+教会人员 圣骑士 狗头人 兽人 黑龙 高等精灵 木精灵 骑士 守卫 卫兵 学生 弟子
+仆人 侍从 市民 村民 观众 宾客 商人 工人 船员 手下 部下
+""".split())
+# 复数旁证：只看本段与前后一段。窗口取宽（含台词）比只取叙述多赚 9 处，
+# 因为「我们」「你们」本身就是在说一群人。
+_PLURAL_EVID = re.compile(r"们|众|齐声|异口同声|纷纷|交头接耳|议论")
+# 本段已经写明是谁在说（「黑龙狞笑道：」「士兵们齐声道：」）→ 说话人是明确的
+# 一个主体，不该再按「一群人在喊」处理。实测加这道门：34 对 5 错 → 32 对 2 错。
+_ATTRIB_HERE = re.compile(r"道\s*[：:]")
+
+
+def _attributed_here(text):
+    """本段引号之前有没有「…道：」这样的说话引导。"""
+    q = (text or "").find("“")
+    return bool(_ATTRIB_HERE.search(text[:q] if q >= 0 else (text or "")))
+
+
+def _plural_near(paras, i, span=1):
+    """本段 ±span 段里有没有「一群人」的旁证。"""
+    lo, hi = max(0, i - span), min(len(paras), i + span + 1)
+    t = " ".join(txt(paras[j]) for j in range(lo, hi))
+    return bool(_PLURAL_EVID.search(t))
+
+
+def _full_form(name, text, names):
+    """同一段里出现过更完整的写法时取全形：「亚伯」→「亚伯.杜瓦尔」。
+
+    只在 name 本身是本章角色表里的人时生效——模型凭空报的名字不该被套上
+    别人的全名。同段取最长的一个（亚伯 ⊂ 亚伯.杜瓦尔，不会取到第三个人）。
+    """
+    if not name or name not in names or not text:
+        return name
+    best = name
+    for n in names:
+        if len(n) > len(best) and best in n and n in text:
+            best = n
+    return best
+
 
 
 # 称谓前缀：「魔女梅薇丝」是「称谓 + 名字」，合并到「梅薇丝」。
@@ -418,30 +483,34 @@ def relevel(result, chapters_total=None):
                             for name, s in ranked], total_ch)
     for ch in (result.get("chapters") or {}).values():
         for e in ch.get("cast") or []:
-            if e.get("name") == "系统":
-                continue
+            if e.get("name") == "系统" or (e.get("name") or "").startswith("众"):
+                continue      # 系统声部与群体声部不参与四档：它们不是「一个人」
             lv = levels.get(e.get("name"))
             if lv:
                 e["level"] = lv
     return levels
 
 
-def assign(data, server=None, chapters=None, progress=None, alias_path=None):
+def assign(data, server=None, chapters=None, progress=None, alias_path=None,
+           backend=None):
     """data = parse_script_docx.load_script() 的结果。
 
     返回 {version, source, chapters: {标题: {cast, blocks, turns}}, stats}。
     blocks 的键是行号；每条含 pred / source / cand / suggest / auto。
     alias_path 是项目目录下的「角色别名.json」，传了才读写对应表。
+    backend 是统一模型后端（local_analyze.LocalServerBackend）：云端模式下
+    由它带 Authorization 与模型名；不给就按 server 直连（离线实验用）。
     """
     chs = data["chapters"]
     if chapters:
         chs = [chs[i] for i in chapters if 0 <= i < len(chs)]
+    use_llm = bool(server or backend)
     result, stats = {}, {"blocks": 0, "rule": 0, "model": 0, "cross": 0,
-                         "manual": 0, "batches": 0}
+                         "manual": 0, "batches": 0, "model_fail": 0}
     catalog = None      # 全书角色发现：只在遇到「无角色表」的原稿时算一次
     used_discover = False   # 走过发现路径才重定档，别覆盖外部层级表的精校结果
     # 全书名册只算一次，之后每批都带上——这是给 4B 模型的「全书视野」。
-    roster = _roster(data) if (server and len(chs) > 1) else []
+    roster = _roster(data) if (use_llm and len(chs) > 1) else []
     if roster:
         stats["roster"] = len(roster)
     # 代称候选要靠「谁在哪章说过话」才推得出来，而判定还没跑。做法：先用规则层
@@ -510,6 +579,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
                 pred, why = None, "泛称不判"
             if pred and role_rules.is_vocative(p.get("speech_text") or "", pred):
                 pred, why = None, "呼语否决"
+            if pred:
+                pred = _full_form(pred, txt(p), names)
             rec = {"line": p["line"], "kind": p["kind"], "text": txt(p)[:160],
                    "pred": pred or UNK, "source": "规则" if pred else UNK,
                    "why": why, "cand": [], "suggest": UNK, "auto": bool(pred),
@@ -521,8 +592,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
 
         unknown = [i for i, b in blocks.items()
                    if b["pred"] == UNK and b["kind"] != "system"]
+        text_by_line = {p["line"]: txt(p) for p in paras}
+        line2i = {p["line"]: i for i, p in enumerate(paras)}
         k = 0
-        while k < len(unknown) and server:
+        while k < len(unknown) and use_llm:
             grp = [unknown[k]]
             k += 1
             while k < len(unknown) and len(grp) < BATCH_UNK \
@@ -533,9 +606,17 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
                                            roster, desc_hint)
             try:
                 raw = _chat(server, [{"role": "system", "content": SYS},
-                                     {"role": "user", "content": prompt}])
-            except Exception:
-                continue                         # 服务不可用：保留空建议，交给人工
+                                     {"role": "user", "content": prompt}],
+                            backend=backend)
+            except Exception as e:
+                # 服务不可用/鉴权失败：保留空建议交给人工，但**必须上报**。
+                # 以前这里是静默 continue——云端没带 Key 时用户只会看到「跑完了，
+                # 全是规则结果」，等于花钱买了个空跑（2026-11-30 评估的 P0）。
+                stats["model_fail"] = stats.get("model_fail", 0) + 1
+                if not stats.get("llm_error"):
+                    msg = str(e).strip().splitlines()
+                    stats["llm_error"] = (msg[0][:160] if msg else type(e).__name__)
+                continue
             stats["batches"] += 1
             got = parse_obj(raw)
             by_line = {b["line"]: b for b in blocks.values()}
@@ -548,11 +629,18 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
                     who = re.sub(r"[^\u4e00-\u9fa5A-Za-z.·]", "", str(who)).strip() or UNK
                     if who in generic:
                         who = UNK
+                    if who != UNK:
+                        who = _full_form(who, text_by_line.get(ln, ""), names)
                     b["cand"] = cand
                     # 名单外的名字：模型能从叙述里认出规则抓不到的角色（「阿奇尔」
                     # 「门罗」这类裸对白的人），这是提高召回的主要路子——但必须真在
                     # 原文出现过、且像个称呼，否则就是编人名或描述句，比留空更难查。
-                    ok = who != UNK and (who in cand
+                    # 群体声部（众士兵）例外：正文通常写成「士兵们」，字面「众士兵」
+                    # 很少出现，所以按「核心词在正文 + 本段有复数旁证」放行。
+                    grp = (who.startswith("众") and len(who) >= 3
+                           and who[1:] in blob_ch
+                           and _plural_near(paras, line2i.get(ln, 0)))
+                    ok = who != UNK and (who in cand or grp
                                          or (who in blob_ch and _plausible_name(who)))
                     b["suggest"] = who if ok else UNK
                     if ok and who not in names:
@@ -573,9 +661,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
                 if any(n != o and len(o) > len(n) and (o.startswith(n) or o.endswith(n))
                        for o in have):
                     continue
+                _grp = n.startswith("众")
                 ch.setdefault("cast", []).append(
-                    {"name": n, "cv": "", "gender": "", "desc": "",
-                     "lines": str(cnt), "level": "次要配角", "is_extra": False})
+                    {"name": n, "cv": "", "gender": "",
+                     "desc": "群体声部（多人齐声）" if _grp else "",
+                     "lines": str(cnt), "level": "龙套" if _grp else "次要配角",
+                     "is_extra": _grp})
                 names.append(n)
                 have.add(n)
                 added += 1
@@ -645,6 +736,43 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None):
                 if who and who != UNK:
                     outer_prev = who
                     break
+
+        # 群体声部归一：本段前后出现「士兵们/众士兵/一群士兵」这类复数旁证，
+        # 而当前给的是裸身份词（士兵/水手/顾客），补成「众士兵」。
+        # 为什么不交给模型：这类台词原文没有主语，4B 只能按最近的专名猜，
+        # 全书 332 块群体真值它一块都没判对——这是标注口径问题，规则能兜住。
+        # 只在对白类块上改，且不改已经确定的专名。
+        group_add = []
+        for i, b in blocks.items():
+            if b["kind"] not in ("dialogue", "mixed", "speech_cont", "inner"):
+                continue
+            if not _plural_near(paras, i):
+                continue
+            if _attributed_here(txt(paras[i])):
+                continue          # 本段写明是谁在说（「黑龙狞笑道：」）→ 不是齐声
+            for k in ("pred", "suggest"):
+                v = b[k]
+                if v in GROUP_CORE:
+                    b[k] = "众" + v
+                    stats["group"] = stats.get("group", 0) + 1
+                    if k == "pred":
+                        b["why"] = ((b.get("why") or "") + "·群体").strip("·")
+                    if b["source"] == UNK:
+                        b["source"] = "群体"
+                    if b[k] not in group_add:
+                        group_add.append(b[k])
+        if group_add:
+            # 群体声部要能在页面下拉里选到，否则下一轮复核改不回去。
+            have = {e.get("name") for e in (ch.get("cast") or [])}
+            for n in group_add:
+                if n in have:
+                    continue
+                ch.setdefault("cast", []).append(
+                    {"name": n, "cv": "", "gender": "", "desc": "群体声部（多人齐声）",
+                     "lines": "", "level": "龙套", "is_extra": True})
+                have.add(n)
+            stats["group_new"] = stats.get("group_new", 0) + len(group_add)
+
         # 统计口径：只把「需要说话人的对白块」算进分母，系统面板/空段不算。
         talk = filled = 0
         for b in blocks.values():
@@ -756,6 +884,56 @@ def selftest():
     assert b["2"]["pred"] == "甲" and b["2"]["source"] == "规则", b["2"]
     assert len(r["chapters"]["测试"]["turns"]) >= 1
     assert fingerprint(data) == fingerprint(data)
+    # 全形：同段出现过更完整的写法才改，没出现就保持原样
+    assert _full_form("亚伯", "亚伯.杜瓦尔说道", {"亚伯", "亚伯.杜瓦尔"}) == "亚伯.杜瓦尔"
+    assert _full_form("亚伯", "亚伯说道", {"亚伯", "亚伯.杜瓦尔"}) == "亚伯"
+    assert _full_form("路人", "路人甲说道", {"亚伯"}) == "路人"
+    # 群体声部：有复数旁证才补「众」
+    assert _plural_near([{"clean": "士兵们齐声喊道"}], 0)
+    assert not _plural_near([{"clean": "德亚推开门。"}], 0)
+    paras2 = [
+        {"line": 1, "kind": "narration", "clean": "士兵们围了上来。",
+         "text": "士兵们围了上来。", "speakers": [], "speech_text": ""},
+        {"line": 2, "kind": "dialogue", "clean": "“杀！”", "text": "“杀！”",
+         "speakers": [], "speech_text": "“杀！”"},
+    ]
+    d2 = {"source": "selftest", "chapters": [
+        {"title": "群体", "line": 1,
+         "cast": [{"name": "士兵", "gender": "男", "level": "龙套", "desc": ""}],
+         "paragraphs": paras2}]}
+    r2 = assign(d2)
+    b2 = r2["chapters"]["群体"]["blocks"]["2"]
+    assert (b2["pred"] if b2["pred"] != UNK else b2["suggest"]) == "众士兵", b2
+    assert any(e["name"] == "众士兵" for e in r2["chapters"]["群体"]["cast"])
+
+    # 模型后端：云端走统一后端（带 Key/模型名），失败必须计数上报而不是静默跳过
+    def _bare_case(title="测试3"):
+        ps = [
+            {"line": 1, "kind": "narration", "clean": "甲推开门。", "text": "甲推开门。",
+             "speakers": [], "speech_text": ""},
+            {"line": 2, "kind": "dialogue", "clean": "“走吧。”", "text": "“走吧。”",
+             "speakers": [], "speech_text": "“走吧。”"},
+        ]
+        return {"source": "selftest", "chapters": [
+            {"title": title, "line": 1,
+             "cast": [{"name": "甲", "gender": "男", "level": "主角", "desc": ""},
+                      {"name": "乙", "gender": "女", "level": "次要配角", "desc": ""}],
+             "paragraphs": ps}]}
+
+    class _Ok:
+        def complete(self, sys_txt, usr_txt):
+            return '{"1":"乙"}'
+
+    class _Bad:
+        def complete(self, sys_txt, usr_txt):
+            raise RuntimeError("HTTP 401：invalid api key")
+
+    r3 = assign(_bare_case(), backend=_Ok())
+    assert r3["stats"]["model"] == 1 and r3["stats"]["model_fail"] == 0, r3["stats"]
+    assert r3["chapters"]["测试3"]["blocks"]["2"]["suggest"] == "乙"
+    r4 = assign(_bare_case("测试4"), backend=_Bad())
+    assert r4["stats"]["model_fail"] == 1, r4["stats"]
+    assert "401" in (r4["stats"].get("llm_error") or ""), r4["stats"]
     print("role_assign selftest: 通过")
 
 

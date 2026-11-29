@@ -60,6 +60,75 @@ import voice_ann as VA
 JUDGE_VERSION = "12"
 CACHE_NAME = "判断缓存.json"
 
+
+def model_tag(server="", model="local"):
+    """这一轮判断是哪个模型的产出的档位标识，只分两档：本地 / 云端某模型。
+
+    缓存头记它、切换时作废旧裁定。为什么必须记：本地 4B 和云端大模型判出来的
+    东西不是一个质量，混在一份缓存里，用户切到云端点「出稿」会全部命中原有的
+    本地裁定——一章都不重判，界面显示「判断层完成」，他会以为 API 没生效。
+    这跟 cast 那边「云端没带 Key 却静默出规则结果」是同一类故障：看起来跑完了。
+    """
+    url = (server or "").lower()
+    if "127.0.0.1" in url or "localhost" in url or not url:
+        return "local"
+    return "remote:" + (model or "").strip()
+
+
+def _prepare_cache_for(pdir, mt, log=None):
+    """把缓存切到当前模型档；档位变了就先「挂起」旧裁定（另存对照，绝不删）。
+
+    旧缓存没有 model 字段时按 local 认：判断层以前只可能由本地服务跑出来
+    （云端模式根本走不到这里），所以「本地 → 本地」不该无谓重跑一轮。
+
+    旧裁定放进 `_stale` 而不是直接丢弃：切到云端后要是第一轮就全军覆没
+    （Key 填错、断网、模型名不存在），出稿会用一份空缓存按规则结果出，
+    比切换前还差。等本轮真有产出再丢，见 `_settle_stale()`。
+    返回 (挂起了几章, 旧档位)。
+    """
+    cache = load_cache(pdir)
+    chapters = cache.get("chapters") or {}
+    old = cache.get("model") or "local"
+    if old == mt:
+        return 0, old
+    if not chapters:
+        cache["model"] = mt
+        save_cache(pdir, cache)
+        return 0, old
+    if log:
+        log("判断层：判断模型从「%s」换成「%s」，旧裁定 %d 章先挂起（已另存对照），这次重判"
+            % (old, mt, len(chapters)))
+    _keep_old_cache(cache_path(pdir), "%s_%s" % (JUDGE_VERSION, old))
+    cache["_stale"] = {"model": old, "chapters": chapters}
+    cache["model"] = mt
+    cache["chapters"] = {}
+    save_cache(pdir, cache)
+    return len(chapters), old
+
+
+def _settle_stale(pdir, done, log=None):
+    """本轮跑完后收尾挂起的旧裁定：有产出就丢，一章都没判成才回滚。
+
+    回滚的意义：云端不可用时，用户至少还有切换前那份裁定可用，成品不会
+    因为「切了模型但没连上」倒退回纯规则结果。
+    """
+    cache = load_cache(pdir)
+    stale = cache.get("_stale")
+    if not stale:
+        return ""
+    if done > 0:
+        cache.pop("_stale", None)
+        save_cache(pdir, cache)
+        return "drop"
+    cache["chapters"] = stale.get("chapters") or {}
+    cache["model"] = stale.get("model") or "local"
+    cache.pop("_stale", None)
+    save_cache(pdir, cache)
+    if log:
+        log("判断层：本次一章都没判成，已回滚到「%s」的旧裁定（成品不至于比切换前更差）"
+            % cache["model"])
+    return "rollback"
+
 # 候选点附近取多少行原文：太短模型看不出情境，太长 0.6B 会跑题
 CTX = 3
 # 单个音乐段两端各取多少行（段中间抽 2 行），控制输入长度
@@ -791,7 +860,9 @@ def _keep_old_cache(p, old_ver):
     旁路写失败绝不中断主流程（沿用状态文件那套原则）；已有对照文件不覆盖。
     """
     try:
-        tag = re.sub(r"[^0-9A-Za-z]", "", str(old_ver or "unknown"))[:12] or "unknown"
+        # 非法字符换成下划线而不是删掉：切换模型时 tag 形如「12_remote_deepseek_chat」，
+        # 全删会拼成「12remotedeep」，对照文件名就看不出是哪个模型判的。
+        tag = re.sub(r"[^0-9A-Za-z]+", "_", str(old_ver or "unknown")).strip("_")[:28] or "unknown"
         dst = os.path.join(os.path.dirname(p), "判断缓存_v%s_对照.json" % tag)
         if os.path.exists(dst):
             return dst
@@ -897,7 +968,7 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
     cache = load_cache(pdir)
     if use_cache and key in cache["chapters"]:
         return {"verdict": _normalize_verdict(cache["chapters"][key]),
-                "cached": True, "raw": ""}
+                "cached": True, "raw": "", "failed": 0, "bad": 0, "batches": 0}
 
     if not any(cands.values()):
         # 没有候选也要把上一遍的裁定带出去，否则两遍判断时第二遍会把转场结论清掉。
@@ -905,7 +976,8 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
         if verdict_base:
             for k in base:
                 base[k].update((verdict_base.get(k) or {}))
-        return {"verdict": base, "cached": False, "raw": ""}
+        return {"verdict": base, "cached": False, "raw": "",
+                "failed": 0, "bad": 0, "batches": 0}
 
     # Qwen3 默认开 thinking，<think> 内容会把输出吃光（实测返回空串）。
     # /no_think 是它的软开关，其他模型当普通文本忽略即可。
@@ -915,8 +987,9 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
     if verdict_base:
         for k in verdict:
             verdict[k].update((verdict_base.get(k) or {}))
-    raws, failed = [], 0
+    raws, failed, bad, nb = [], 0, 0, 0
     for part in _split_cands(cands, batch):
+        nb += 1
         prompt = build_prompt(chapter, part, tone, patches, rules, mood, voice)
         try:
             raw = backend.complete(sys_msg, prompt)
@@ -925,25 +998,41 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
             if log:
                 log("判断层：模型调用失败（%s），本批按规则结果出稿" % e)
             continue
-        raws.append(raw)
         got = parse_reply(raw, part)
+        n_got = sum(len(v) for v in got.values())
+        # 200 却解析不出任何裁定：返回空串、被 max_tokens 截断、或整段复读模板行。
+        # 过去这种批 failed 不涨，于是「整章零裁定」被当成成功写进缓存，出稿时永远
+        # 命中这份空裁定——界面显示判完了，实际一条都没判（与 cast 静默降级同类）。
+        # 但「某一批没答」和「调用出错」要分开：前者是模型发挥问题，别的批拿到了
+        # 就照常缓存（否则每次出稿都重判，云端等于每章白烧一遍）；后者可能是
+        # 网络/Key 暂时故障，不落缓存、下次重试。
+        if n_got == 0 and any(part.get(k) for k in ("music", "transitions", "sfx")):
+            bad += 1
+            if log:
+                log("判断层：%s 这一批模型没给出可用裁定（%d 字），按规则结果出"
+                    % (chapter.get("title") or "?", len(raw or "")))
+            continue
+        raws.append(raw)
         for k in verdict:
             verdict[k].update(got[k])
 
     if log:
-        log("判断层：%s%s %d 候选 → %d 条裁定（%.1fs%s）" % (
+        log("判断层：%s%s %d 候选 → %d 条裁定（%.1fs%s%s）" % (
             chapter.get("title"), "·" + tag if tag else "",
             sum(len(v) for v in cands.values()),
             sum(len(v) for v in verdict.values()), time.time() - t0,
-            "，%d 批失败" % failed if failed else ""))
+            "，%d 批调用失败" % failed if failed else "",
+            "，%d 批没给出裁定" % bad if bad else ""))
 
     # force（use_cache=False）只表示「不读旧的」，不代表「不写新的」。
     # 过去这里写成 `use_cache and not failed`，导致重算跑完裁定全丢，
     # 出稿 cached_verdict 永远拿不到，判断层白跑一轮。
-    if save and not failed:
+    # 部分批没给出裁定仍要落盘：不落盘就每次出稿都重判，云端等于每章白烧一遍。
+    if save and not failed and bad < nb:
         cache["chapters"][key] = verdict
         save_cache(pdir, cache)
-    return {"verdict": verdict, "cached": False, "raw": "\n".join(raws)}
+    return {"verdict": verdict, "cached": False, "raw": "\n".join(raws),
+            "failed": failed, "bad": bad, "batches": nb}
 
 
 def cached_verdict(pdir, chapter, tone, patches, grade="", mood="", voice=""):
@@ -1729,6 +1818,11 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     log("人工选段标注：%d 条" % len(anns.get("annotations") or []))
     bgms, _ = R.bgm_for_book(md, src, None)
     gkey = _grade_of(pdir) if not grade else grade
+    # 判断模型档必须先进缓存头：用户从本地 4B 切到云端（或反过来）后点出稿，
+    # 若还命中原模型的全书裁定，界面会说「判断层完成」而实际一章都没重判——
+    # 那就是 API 白买。档位变了就作废旧裁定，旧文件另存对照。
+    mt = model_tag(server, model)
+    gone, old_mt = _prepare_cache_for(pdir, mt, log=log)
     backend = L.LocalServerBackend(base_url=server, model=model,
                                    api_key=api_key, timeout=timeout, max_tokens=1200)
     # 保留章序：章节基调要按章号存（"1"…"20"），丢了序号就没法对上。
@@ -1738,7 +1832,8 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                  if 0 < i <= len(data["chapters"])]
     targets = [c for _n, c in pairs]
     log("判断层：%d 章 / 补丁示例 %d 条 / 档位 %s / 模型 %s"
-        % (len(targets), len(pt), gkey, server))
+        % (len(targets), len(pt), gkey,
+           ("%s @ %s" % (model, server)) if mt.startswith("remote") else "本地 4B"))
 
     # 把用户的评审处置提炼成「本书规则」：示例只说明那几行怎么改的，
     # 规则才说明这本书要什么。补丁一变就自动重提炼（指纹判定），
@@ -1762,7 +1857,8 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     # 文件里还留着旧值」时两边 mood 不一致——那样出稿会永远查不到缓存。
     moods = {no: get_mood(pdir, no) for no, _ in pairs}
 
-    hit = done = drop = 0
+    hit = done = drop = fail = 0
+    errs = []
     total_ch = len(pairs)
     for idx, (no, ch) in enumerate(pairs, 1):
         # 判断层是出稿最慢的一步（全书 30+ 分钟），却长期没有进度反馈——
@@ -1811,6 +1907,12 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                                    use_cache=False, log=log, save=False,
                                    tag="转场+音效", rules=rules,
                                    mood=moods.get(no, ""), voice=voice)
+                if r1.get("batches") and (r1.get("failed", 0) + r1.get("bad", 0)) == r1["batches"]:
+                    # 第一遍一批都没判成：这一章不能算「已判」，否则上层报
+                    # 「新判 N 章」而实际全是规则结果——云端 Key 错时就是这个症状。
+                    fail += 1
+                    errs.append("%s：%d 批全部没判成" % (ch.get("title"), r1["batches"]))
+                    continue
                 v1 = r1["verdict"] or v1
                 for ln, sounds in voice_drop.items():
                     v1["sfx"][int(ln)] = list(sounds)
@@ -1827,6 +1929,14 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                                    use_cache=False, log=log, verdict_base=v1,
                                    tag="音乐", rules=rules,
                                    mood=moods.get(no, ""), voice=voice)
+                if r2.get("batches") and (r2.get("failed", 0) + r2.get("bad", 0)) == r2["batches"]:
+                    # 音乐批全败，但第一遍的转场/音效是真判出来的，必须落盘；
+                    # 直接丢弃会让「只有音乐失败」的章连转场结论一起退回规则。
+                    fail += 1
+                    errs.append("%s：音乐批全部没判成" % ch.get("title"))
+                    _save_verdict(pdir, ch, pt, gkey, v1, moods.get(no, ""),
+                                  voice=voice_sig)
+                    continue
                 v = r2["verdict"] or v1
             else:
                 # 没有音乐候选就不会走写缓存那条路，第一遍的转场/音效裁定得自己落盘，
@@ -1836,9 +1946,21 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
             done += 1
             drop += sum(1 for x in (v.get("music") or {}).values() if not x.get("keep"))
         except Exception as e:
+            fail += 1
+            errs.append("%s：%s" % (ch.get("title"), e))
             log("判断层：%s 失败（%s），保留规则结果" % (ch.get("title"), e))
-    log("判断层完成：新判 %d 章 / 命中缓存 %d 章 / 判删音乐 %d 段" % (done, hit, drop))
-    return {"judged": done, "cached": hit, "music_dropped": drop}
+    # 一章都没判成时必须明说。以前无论成败都打「判断层完成」，云端 Key 错、
+    # 地址填错、模型名不存在时，用户看到的是「完成」而成品全是规则结果。
+    settle = _settle_stale(pdir, done + hit, log=log)
+    if fail and not done:
+        log("判断层没跑通：%d 章全部失败，成品按规则结果出。首个原因：%s"
+            % (fail, errs[0] if errs else "未知"))
+    else:
+        log("判断层完成：新判 %d 章 / 命中缓存 %d 章 / 判删音乐 %d 段%s"
+            % (done, hit, drop, "，%d 章失败" % fail if fail else ""))
+    return {"judged": done, "cached": hit, "music_dropped": drop,
+            "failed": fail, "first_error": (errs[0] if errs else ""),
+            "mtag": mt, "cleared": gone, "prev_mtag": old_mt, "settle": settle}
 
 
 if __name__ == "__main__":

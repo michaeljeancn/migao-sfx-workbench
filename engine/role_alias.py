@@ -1116,6 +1116,10 @@ def _full_ident(a, start, w):
 
 def _bare_ident(name):
     """从可能带前缀的称呼里取回裸身份词，供泛称剔除聚合用。"""
+    # 群体声部（众士兵/众贵族）是独立声部，不是「士兵」这个泛称的别名：
+    # 它有自己的台词、自己的声部位，混进泛称聚合会被整组剔除。
+    if (name or "").startswith("众"):
+        return name
     ident = _ident_set()
     best = ""
     for w in ident:

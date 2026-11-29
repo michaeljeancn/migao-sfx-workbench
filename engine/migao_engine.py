@@ -944,19 +944,17 @@ def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
         return False
 
 
-def _llm_backend(st, max_tokens=1200, quiet=False):
-    """按当前设置构造判断层 backend（与 judge.run_project 同一套口径）。
+def _llm_target(st, quiet=False):
+    """解析当前设置该连哪个模型：返回 (endpoint, model, api_key, timeout)。
 
-    只给「评审前判样章基调」用：评审页要显示这一章什么味，成品首条音乐段也
-    要拿它定调。拿不到模型就返回 None，调用方跳过，不阻断评审。
+    判断层与角色判定共用这一处口径。判断层过去自己用 `_llm_alive()` 探默认的
+    本机 8080：云端模式下必然探不到，于是「音效/配乐判断」在云端永远被跳过，
+    用户填了 Key 也只拿到规则结果。现在统一走这里——云端取设置里的地址、模型名、
+    Key 与超时；本地由 `_ensure_llm` 拉起自己的服务。
     """
     endpoint = _ensure_llm(st, quiet=quiet)
     if not endpoint:
-        return None
-    try:
-        import local_analyze as L
-    except Exception:
-        return None
+        return None, "", "", 0
     llm, vault = _llm_cfg()
     remote = llm.get("remote") or {}
     model, timeout, api_key = "local", 400, ""
@@ -971,6 +969,25 @@ def _llm_backend(st, max_tokens=1200, quiet=False):
                 api_key = vault.api_key()
             except Exception:
                 api_key = ""
+        if not api_key:
+            # 开发/自测常把 Key 放在环境变量里：设置里没存也要能用上。
+            api_key = os.environ.get("MIGAO_API_KEY", "")
+    return endpoint, model, api_key, timeout
+
+
+def _llm_backend(st, max_tokens=1200, quiet=False):
+    """按当前设置构造判断层 backend（与 judge.run_project 同一套口径）。
+
+    只给「评审前判样章基调」用：评审页要显示这一章什么味，成品首条音乐段也
+    要拿它定调。拿不到模型就返回 None，调用方跳过，不阻断评审。
+    """
+    endpoint, model, api_key, timeout = _llm_target(st, quiet=quiet)
+    if not endpoint:
+        return None
+    try:
+        import local_analyze as L
+    except Exception:
+        return None
     return L.LocalServerBackend(base_url=endpoint, model=model, api_key=api_key,
                                 timeout=timeout, max_tokens=max_tokens)
 
@@ -1101,6 +1118,10 @@ def step_cast(ctx, st):
         server = _ensure_llm(st)
         if not server:
             st.push("本地模型不可用：本次只跑规则与回合推断，其余留给你在复核界面改")
+        # 云端模式必须走统一后端：它带 Authorization 与设置里的模型名。
+        # 以前这里把 endpoint 直接塞给 role_assign._chat，请求头没有 Key、
+        # 模型名固定写 "local"，云端一次都调不通，还被 except 静默吞掉。
+        backend = _llm_backend(st, max_tokens=600, quiet=True) if server else None
         done = [0]
         total = max(1, len(scope_titles))
 
@@ -1114,8 +1135,22 @@ def step_cast(ctx, st):
 
         # 对应表跟项目走：同一个人的多种叫法（真名/称谓/「穿红衣的男人」）
         # 归到一个人，写回 pdir 供页面改。
-        result = RA.assign(data, server=server, chapters=scope, progress=progress,
+        result = RA.assign(data, server=server, backend=backend, chapters=scope,
+                           progress=progress,
                            alias_path=os.path.join(pdir, "角色别名.json"))
+        _st = result.get("stats") or {}
+        if _st.get("model_fail"):
+            if not _st.get("model"):
+                # 一次都没成功：这基本就是鉴权/地址/模型名错了，必须让用户看见。
+                st.push("【模型没跑通】本步的模型调用全部失败（%d 批），已退回规则结果。"
+                        "原因：%s。请到「设置」核对 API 地址、模型名与 Key"
+                        % (_st["model_fail"], _st.get("llm_error") or "未知"))
+            else:
+                st.push("模型有 %d 批没返回（已跳过，其余照常）：%s"
+                        % (_st["model_fail"], _st.get("llm_error") or "未知"))
+        if _st.get("group"):
+            st.push("群体声部：%d 处补成「众X」（叙述里有士兵们/众人等复数旁证）"
+                    % _st["group"])
         result["fp"] = fp
         result["scope"] = scope_titles
         _n_carry = _carry_manual(result, cached)
@@ -1358,8 +1393,11 @@ def step_deliver(ctx, st):
     # 判断层：规则只给候选与硬约束，取舍交给模型——结合「基调 + 评审补丁 + 原文」。
     # 评审补丁尤其需要它：规则的传播是 trigger 精确相等，用户在第一章说
     # 「主角的笑是配音演员录的」，换一章换句话规则就匹配不到，模型能认出同类情境。
-    # 服务不在线就跳过（判断结果有缓存，没缓存时成品按规则结果出，不拖垮流程）。
-    if _llm_alive():
+    # 11-30：这里过去用 `_llm_alive()` 探默认的本机 8080，云端模式永远探不到，
+    # 于是「音效 / 配乐判断」在云端从不运行、只出规则结果。现在与角色判定同一
+    # 口径（_llm_target）：云端带地址、模型名、Key 与超时；本地由引擎自己拉服务。
+    jserver, jmodel, jkey, jtimeout = _llm_target(st)
+    if jserver:
         st.push("判断层：在规则候选上做取舍（基调 + 评审补丁 + 原文）")
         try:
             import judge
@@ -1371,11 +1409,25 @@ def step_deliver(ctx, st):
                 st.flush(force=True,
                          pct=JUDGE_PCT_LO + (JUDGE_PCT_HI - JUDGE_PCT_LO) * i / max(1, total))
 
-            judge.run_project(pdir, None, log=st.push, progress=judge_progress)
+            jr = judge.run_project(pdir, None, server=jserver, model=jmodel,
+                                   api_key=jkey, timeout=jtimeout,
+                                   log=st.push, progress=judge_progress)
+            # 判断层的成败必须传到界面上：以前无论成败都只打「完成」，
+            # Key 错 / 地址错 / 模型名不存在时，用户以为判了，成品其实全是规则结果。
+            if jr.get("failed") and not jr.get("judged"):
+                st.push("【判断层没跑通】%d 章全部失败，成品按规则结果出。原因：%s"
+                        % (jr["failed"], jr.get("first_error") or "未知"))
+            elif jr.get("failed"):
+                st.push("判断层：%d 章失败（这些章按规则结果出）。首个原因：%s"
+                        % (jr["failed"], jr.get("first_error") or "未知"))
+            else:
+                st.push("判断层完成：新判 %d 章 / 命中缓存 %d 章 / 判删音乐 %d 段"
+                        % (jr.get("judged", 0), jr.get("cached", 0),
+                           jr.get("music_dropped", 0)))
         except Exception as e:
-            st.push("判断层跳过：%s（成品按规则结果出）" % e)
+            st.push("【判断层没跑通】%s（成品按规则结果出）" % e)
     else:
-        st.push("判断层跳过：本地模型服务未启动，成品按规则结果出")
+        st.push("判断层跳过：没有可用的模型，成品按规则结果出")
 
     argv = [
         sys.executable, "-u", "render_docx.py",
