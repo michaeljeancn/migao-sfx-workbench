@@ -484,6 +484,11 @@ class LocalServerBackend:
         # llama.cpp 的 grammar 字段是本地扩展，云服务会因未知字段直接 400。
         # 只在连本机时用它，其他情况靠提示词要求 JSON。
         self.grammar_ok = ("127.0.0.1" in self.url) or ("localhost" in self.url)
+        # DeepSeek 的 flash / v4-pro 默认开思考：最终答案在 content，
+        # 思维链在 reasoning_content。不关这个开关时 content 为空、
+        # max_tokens 全烧在思维链上——判断层拿到空串，整章按规则出（实测）。
+        # 官方开关 thinking.type=disabled 只对 DeepSeek 发；llama.cpp 不认。
+        self.deepseek = "deepseek.com" in self.url.lower()
 
     def _headers(self):
         h = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -505,12 +510,22 @@ class LocalServerBackend:
         # 用受约束解码把小模型锁在词表内，零训练即可消除造词/格式跑偏。
         if grammar and self.grammar_ok:
             payload["grammar"] = grammar
+        if self.deepseek:
+            payload["thinking"] = {"type": "disabled"}
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(self.url, data=data, headers=self._headers())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 resp = json.loads(r.read().decode("utf-8"))
-            return resp["choices"][0]["message"]["content"]
+            msg = resp["choices"][0]["message"]
+            content = msg.get("content") or ""
+            # 别的推理模型也可能只回思维链。宁可报错让上层计失败并可见，
+            # 也不要把思维链当答案喂给解析（那会静默出规则结果）。
+            if not content and msg.get("reasoning_content"):
+                raise RuntimeError(
+                    "模型只返回了思考内容、没有最终答案（reasoning_content）。"
+                    "请在设置里换用非推理模型，或关掉接口的思考模式。")
+            return content
         except urllib.error.HTTPError as ex:
             # HTTPError 是 URLError 的子类，过去被 `except Exception: return "[]"`
             # 一并吞掉：服务挂掉时每片都返回空，下游当成"无配乐"用默认词补齐，
@@ -532,7 +547,6 @@ class LocalServerBackend:
                 try:
                     with urllib.request.urlopen(req, timeout=self.timeout) as r:
                         resp = json.loads(r.read().decode("utf-8"))
-                    return resp["choices"][0]["message"]["content"]
                 except urllib.error.HTTPError as ex2:
                     raise RuntimeError("本地服务返回 HTTP %s：%s"
                                        % (ex2.code, ex2.reason)) from ex2
