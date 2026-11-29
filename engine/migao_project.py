@@ -422,7 +422,7 @@ def touch_index(project: dict) -> str:
 
 
 def cli_commands(project: dict) -> dict:
-    """桌面原型里展示给用户的本机引擎命令（桌面包不含计算引擎，不假装能算）。
+    """桌面原型里展示给用户的本机引擎命令（桌面包已带生成引擎，这里只给等价的本机命令供参考）。
     默认针对「主文稿」生成；多文稿时请用 cli_commands_for_source 逐份生成。"""
     try:
         ps = primary_source(project)
