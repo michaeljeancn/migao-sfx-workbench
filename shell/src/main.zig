@@ -11,8 +11,8 @@ const save_command = "migao.saveFeedback";
 const feedback_path = "我的处置.json";
 
 /// 「本书风格」菜单里重选基调/风格（或跳过）时，把选择写到
-/// exe 同级 我的基调选择.json；桌面包不含计算引擎，这是待应用的选择，
-/// 下次出稿由 render_docx.py 读取。跳过写 tone_mode=auto。
+/// exe 同级 我的基调选择.json；桌面包已带生成引擎，这里保存的只是待应用的选择，
+/// 下次出稿时读取。跳过写 tone_mode=auto。
 const tone_command = "migao.saveTone";
 const tone_path = "我的基调选择.json";
 
