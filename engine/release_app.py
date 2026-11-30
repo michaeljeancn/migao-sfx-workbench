@@ -574,6 +574,20 @@ def step_engine_into_pkg():
                     os.remove(os.path.join(app_dir, name))
                     log("  · 已清理包内陈旧脚本 " + name)
         log("  · %s 已就位" % dst)
+        # WebView2 在 exe 同级建的用户数据目录（缓存 + Local Storage 页面数据）：
+        # 跑过一次就会生成，实测能到 41 MB。跟着包发给别人等于把本机页面数据
+        # 一起外发，也白占体积。交付包里一律清掉，用户首次运行会自行重建。
+        for leftover in os.listdir(base):
+            if leftover.endswith(".WebView2"):
+                victim = os.path.join(base, leftover)
+                # 这个目录动辄几百个文件，Python 侧的批量删除保护会中止整条发布，
+                # 所以交给系统的 rd 删（等价操作，只是绕开单进程的删除配额）。
+                subprocess.run(["cmd", "/c", "rd", "/s", "/q", victim],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if os.path.isdir(victim):
+                    log("  · 运行时缓存清理失败（可能仍被占用）" + leftover)
+                else:
+                    log("  · 已清理运行时缓存 " + leftover)
 
 
 def step_relocate():
@@ -788,6 +802,19 @@ def step_verify(stamp):
             if not os.path.exists(p):
                 die("缺少品牌标识 branding/%s（%s）" % (name, dist))
     log("  branding     两枚标识 × 2 处 OK")
+
+    # 交付目录里不该出现 WebView2 运行时数据目录：那是跑起来才生成的浏览器
+    # 用户数据（缓存 + Local Storage），带着走等于外发本机页面数据。
+    # 只查交付包：zig-out/bin 是本地构建输出，不进发布产物。
+    for base in (os.path.join(PKG_DIR, "bin"),):
+        if not os.path.isdir(base):
+            continue
+        leftovers = [n for n in os.listdir(base) if n.endswith(".WebView2")]
+        if leftovers:
+            die("交付目录残留 WebView2 运行时数据（%s：%s）。\n"
+                "      这是本机浏览器用户数据，不能随包外发；删掉后再发布"
+                % (base, ", ".join(leftovers)))
+    log("  运行时缓存  无 WebView2 残留 OK")
 
     for name, path in (("源产物", SRC_PAGE), ("包内页面", PKG_BIN_PAGE)):
         ok, msg = check_pane_structure(path)

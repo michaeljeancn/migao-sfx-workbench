@@ -1,6 +1,7 @@
 const std = @import("std");
 const runner = @import("runner");
 const native_sdk = @import("native_sdk");
+const win_icon = @import("win_icon.zig");
 
 pub const panic = std.debug.FullPanic(native_sdk.debug.capturePanic);
 
@@ -935,6 +936,9 @@ pub fn main(init: std.process.Init) !void {
         .registry = .{ .handlers = &handlers },
     };
 
+    // Windows：native-sdk 窗口类没设 hIcon，任务栏/标题栏会显示系统默认图标。
+    // 等窗口出现后主动 WM_SETICON（线程内做，不阻塞启动）。
+    win_icon.install();
     try runner.runWithOptions(app.app(), .{
         .app_name = "米糕声音坊 · 文稿工作台",
         .window_title = "米糕声音坊 · 文稿工作台",
