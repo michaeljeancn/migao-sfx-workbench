@@ -821,6 +821,28 @@ def check_generic_ledger(path):
     return True, "身份称呼按位置登记 + 逐处可改"
 
 
+def check_auto_deliver(path):
+    """画本完成后提醒回看角色 + 全书推断后台化。
+
+    用户 12-01 定：画本全书产出 + 样章评审结束，两者齐了才后台静默启动
+    deliver；只完成一个就等另一个。用户回看/确认角色不阻塞后台推断。
+    """
+    h = io.open(path, encoding="utf-8", errors="replace").read()
+    need = {
+        "两条件闸门": all(x in h for x in ('maybeAutoDeliver', 'AUTO_DELIVER.painted',
+                                        'AUTO_DELIVER.reviewed', 'AUTO_DELIVER.fired')),
+        "后台静默启动": "runJob('deliver',{silent:true})" in h,
+        "画本完成触发": "maybeAutoDeliver('cast')" in h,
+        "评审完成触发": "maybeAutoDeliver('review')" in h and "maybeAutoDeliver('save')" in h,
+        "回看提醒": all(x in h for x in ('castReviewTip', 'cast-review-tip',
+                                     '建议回看全书角色', '仍在后台继续')),
+        "切项目重置": "AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false}" in h,
+    }
+    bad = [k for k, v in need.items() if not v]
+    if bad:
+        return False, "回看提醒/后台推断缺失：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "画本后提醒回看角色 + 两条件齐才后台静默推断"
+
 def check_about_card(path):
     """关于页只放用户要看的：淡色底图标 + 两栏出品信息；版本与 app.json 同源。
 
@@ -929,6 +951,10 @@ def step_verify(stamp):
         if not ok5:
             die("关于页体检失败（%s %s）：%s" % (name, path, msg5))
         log("  %-12s %s" % (name + "关于页", msg5))
+        ok6, msg6 = check_auto_deliver(path)
+        if not ok6:
+            die("回看提醒/后台推断体检失败（%s %s）：%s" % (name, path, msg6))
+        log("  %-12s %s" % (name + "后台推断", msg6))
 
     # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
     # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。

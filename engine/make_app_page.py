@@ -977,6 +977,15 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .statusbar .job-restore:hover{background:var(--fin-soft)}
 .statusbar .job-restore.is-done{border-color:var(--ok);color:var(--ok)}
 .statusbar .job-restore.is-error{border-color:var(--warn);color:var(--warn)}
+.cast-review-tip{position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:45;
+  max-width:min(560px,92vw);padding:14px 18px;border:1px solid var(--fin);border-radius:var(--r-btn);
+  box-shadow:var(--shadow-tip);background:var(--paper);color:var(--ink);font:inherit;font-size:13.5px;line-height:1.7}
+.cast-review-tip .crt-t{font-weight:700;color:var(--fin);margin-bottom:4px}
+.cast-review-tip .crt-b{margin-bottom:10px}
+.cast-review-tip .crt-a{display:flex;gap:8px;justify-content:flex-end}
+.cast-review-tip button{font:inherit;font-size:13px;padding:5px 12px;border-radius:var(--r-btn);cursor:pointer;border:1px solid var(--fin)}
+.cast-review-tip #crtGo{background:var(--fin);color:#fff}
+.cast-review-tip #crtClose{background:var(--paper);color:var(--fin)}
 .find-hit{outline:2px solid var(--fin);outline-offset:2px;background:var(--fin-soft)}
 .help-hint{font-size:13px;color:var(--ink-60);margin-top:6px;line-height:1.75}
 body.help-off .help-hint{display:none!important}
@@ -1811,6 +1820,42 @@ JS = """
       }).catch(function(){});
     },700);
   }
+  // 全书音效/音乐推断（deliver）的启动闸：画本已全书产出 + 样章评审已结束，
+  // 两者齐了才在后台静默启动——用户回看角色、逐条确认时不弹窗不锁页，互不打断。
+  var AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false};
+  function maybeAutoDeliver(reason){
+    if(!PROJ||!NATIVE||JOB.busy)return false;
+    if(reason==='cast')AUTO_DELIVER.painted=true;          // 画本刚全书产出
+    else if(PROJ.cast_all===true)AUTO_DELIVER.painted=true;
+    // 评审生成后 REVIEW.ready 才为真；用户在评审页点确认保存也算评审结束。
+    if(reason==='save')AUTO_DELIVER.reviewed=true;
+    else if(reason==='review'&&REVIEW&&REVIEW.ready)AUTO_DELIVER.reviewed=true;
+    if(AUTO_DELIVER.fired)return false;
+    if(!AUTO_DELIVER.painted||!AUTO_DELIVER.reviewed)return false;
+    AUTO_DELIVER.fired=true;
+    stat('全书音效与音乐推断已在后台开始，你可以继续回看角色','var(--ok)');
+    return runJob('deliver',{silent:true});
+  }
+  // 画本完成后的非阻塞提醒：角色是自动判的，可能有错，请回看全书并把拿不准的确认掉。
+  // 用悬浮提示条而不是模态框——后台推断照跑，用户想看就看、想关就关。
+  function castReviewTip(){
+    if(AUTO_DELIVER.notified||!PROJ)return;
+    AUTO_DELIVER.notified=true;
+    var nUn=castManualCount();
+    var nAlias=((ALIAS&&ALIAS.unresolved)||[]).length+Object.keys((ALIAS&&ALIAS.pending)||{}).length;
+    var nTodo=nUn+nAlias;
+    var box=document.createElement('div');box.className='cast-review-tip';
+    box.innerHTML='<div class="crt-t">画本已生成 · 建议回看全书角色</div>'
+      +'<div class="crt-b">角色是软件自动判断的，不可能全对。'
+      +(nTodo?('当前有 <b>'+nTodo+'</b> 处待确认（对白 '+nUn+'、称呼 '+nAlias+'）。'):'')
+      +'你可以逐条确认；音效与音乐推断不受影响，仍在后台继续。</div>'
+      +'<div class="crt-a"><button id="crtGo" type="button">去回看角色</button>'
+      +'<button id="crtClose" type="button">稍后</button></div>';
+    document.body.appendChild(box);
+    var go=document.getElementById('crtGo'),cl=document.getElementById('crtClose');
+    if(go)go.onclick=function(){box.parentNode&&box.parentNode.removeChild(box);showPane('cast');};
+    if(cl)cl.onclick=function(){box.parentNode&&box.parentNode.removeChild(box);};
+  }
   function finishJob(s){
     JOB.busy=false;
     setGenLock(false);
@@ -1832,6 +1877,7 @@ JS = """
         if(!JOB.bg)setTimeout(closeJobModal,600);
         paintProject();showPane('review');renderManuscript();
         stat('已生成并载入样章评审：'+REVIEW.count+' 条','var(--ok)');
+        maybeAutoDeliver('review');   // 评审齐了：若画本已全书产出就接后台推断
       });
     }else if(step==='deliver'){
       var out=res.docx||'';
@@ -1875,6 +1921,8 @@ JS = """
         if(!JOB.bg)setTimeout(closeJobModal,600);
         showPane('cast');
         stat(doneMsg,'var(--ok)');
+        castReviewTip();              // 非阻塞提醒：回看全书角色、确认拿不准的项
+        maybeAutoDeliver('cast');     // 画本齐了：若样章已评审就接后台推断
       });
     }else{
       jobEl('jobTitle').textContent='样章分析完了';
@@ -3518,7 +3566,9 @@ JS = """
       if(typeof p.primary!=='number'||p.primary<0||p.primary>=p.sources.length)p.primary=0;
       p.book_name=p.book_name||'';   // 书名与项目名分开：书名只在风格基调编辑里改
       PROJ=p;PROJ_PATH=path;
-      return (fx.fixed?writeProjectFile():Promise.resolve()).then(function(){
+      // 切项目：重置全书推断的自动启动标记，避免把上一个项目的状态带过来误触发。
+      // 打开旧项目不自动跑全书——自动启动只发生在本次会话的「画本完成/评审完成」事件点。
+      if(typeof AUTO_DELIVER!=='undefined')AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false};      return (fx.fixed?writeProjectFile():Promise.resolve()).then(function(){
         return touchIndex();
       });
     }).then(function(){
@@ -4802,8 +4852,9 @@ JS = """
     }).then(function(){
       stat('已确认 ✓ 保存 '+n+' 条 → '+p,'var(--ok)');
       renderFlow();
-      // 确认处置＝要出成品：直接开跑，不让用户再点第二次
-      openNextStep('deliver');
+      // 已确认处置＝评审结束：若画本也已全书产出，就后台接全书推断；
+      // 否则照旧显式出成品（maybeAutoDeliver 返回 false 表示没启动）。
+      if(!maybeAutoDeliver('save'))openNextStep('deliver');
     }).catch(function(){
       return saveLegacy(payload,n,'项目目录写入失败，已回落旧通道');
     });
