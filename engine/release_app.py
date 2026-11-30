@@ -29,6 +29,7 @@ import io
 import json
 import os
 from html.parser import HTMLParser
+import re
 import shutil
 import subprocess
 import sys
@@ -494,8 +495,32 @@ def step_sync():
     prepare_engine()
 
 
+def stamp_icon_rc():
+    """把 assets/app.ico 的指纹写进 app.rc，逼 Zig 重编图标资源。
+
+    Zig 的 addWin32ResourceFile 只把 .rc 文件内容当构建输入，不跟踪它引用的
+    .ico。换图标后 .rc 若一字不改，构建会直接复用旧 exe（日志照旧显示 cached），
+    打出来的还是旧图标。这里把 ico 的 sha256 前 16 位写进 .rc 的宏，内容一变
+    缓存自然失效；没换图标时内容不变，不会产生多余的改动。
+    """
+    ico = os.path.join(SHELL, "assets", "app.ico")
+    rc = os.path.join(SHELL, "assets", "app.rc")
+    if not (os.path.exists(ico) and os.path.exists(rc)):
+        return
+    digest = hashlib.sha256(open(ico, "rb").read()).hexdigest()[:16]
+    text = io.open(rc, encoding="utf-8").read()
+    new = re.sub(r'#define\s+MIGAO_ICON_STAMP\s+"[^"]*"',
+                 '#define MIGAO_ICON_STAMP "%s"' % digest, text)
+    if new == text:
+        log("· 图标戳 %s（未变，资源不重编）" % digest)
+        return
+    io.open(rc, "w", encoding="utf-8", newline="\n").write(new)
+    log("· 图标戳已更新为 %s（资源会重编）" % digest)
+
+
 def step_build():
     log("\n[3/6] 构建 exe")
+    stamp_icon_rc()
     kill_running()
     # 2026-11-14 目录收敛后外壳就是 shell/，不再用 `build shelltest` 按名字找子目录
     run([NATIVE, "build", "--yes"], cwd=SHELL, tail=10)
