@@ -363,6 +363,30 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   background:var(--cream);font-size:13px;color:var(--ink-60);line-height:1.65}
 .alias-ev summary{cursor:pointer;color:var(--fin);outline:none}
 .alias-ev .ev-cand{padding:6px 0;border-top:1px solid var(--oat)}
+/* 声音演员：一人可配多角，龙套按性别整批挂 */
+.cast-actors{max-width:860px;margin:14px 0 6px}
+.cast-actors .ca-tip{font-size:13px;color:var(--ink-50);margin:0 0 10px;line-height:1.6}
+.actor-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}
+.actor-stat{font-size:13px;color:var(--ink-50)}
+.actor-stat b{color:var(--fin);font-size:15px}
+.actor-paste{margin:4px 0 10px}
+.actor-paste>summary{font-size:13px;color:var(--fin);cursor:pointer;padding:4px 0}
+.actor-paste textarea{width:100%;box-sizing:border-box;font-family:var(--mono);font-size:13px;
+  line-height:1.6;border:1px solid var(--oat);border-radius:8px;padding:8px 10px;
+  background:var(--paper);color:var(--ink);resize:vertical;margin-top:6px}
+.actor-warn{font-size:13px;color:var(--warn);line-height:1.7;margin:4px 0 10px}
+.actor-warn:empty{display:none}
+.actor-groups{display:flex;flex-direction:column;gap:6px;margin:10px 0 4px}
+.actor-rows{max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:6px;
+  padding-right:4px;margin-top:6px}
+.actor-row{display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--oat);
+  border-radius:8px;background:var(--paper);font-size:14px}
+.actor-row.grp{background:var(--cream)}
+.actor-row .an{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.actor-row .alv{font-size:12.5px;color:var(--fin);flex:0 0 auto}
+.actor-row .acount{font-size:12.5px;color:var(--ink-50);flex:0 0 auto}
+.actor-row input{width:150px;flex:0 0 auto;font-size:14px;padding:3px 6px}
+
 .alias-ev .ev-cand:first-of-type{border-top:0}
 .alias-ev .ev-why{color:var(--ink);margin-bottom:4px}
 .alias-ev .ev-side{margin:4px 0 2px;color:var(--ink-50)}
@@ -1009,6 +1033,28 @@ MIDPANES = """  </div>
   <details class="cast-block" id="castAliasBox">
     <summary id="castAliasSum">角色表 · 称呼对应</summary>
     <div class="cast-alias" id="castAlias"></div>
+  </details>
+  <details class="cast-block" id="castActorBox">
+    <summary id="castActorSum">声音演员 · 分配（还没有演员）</summary>
+    <div class="cast-actors">
+      <p class="ca-tip">分角色的时候一般还没定演员，这里先空着就行。拿到分配表回来补——
+        补完不用重判，出稿时自动写进角色表的 CV 列和演员录制清单。一人可配多角；
+        龙套不逐个点，按性别整批挂到两个通用音色上。</p>
+      <div class="actor-bar">
+        <button class="btn btn-outline" id="actorPick">导入分配表（CSV）</button>
+        <span class="actor-stat" id="actorStat"></span>
+      </div>
+      <details class="actor-paste" id="actorPasteBox">
+        <summary>或者从表格里复制两列贴进来</summary>
+        <textarea id="actorPaste" rows="5" placeholder="角色名,演员&#10;德亚,张三&#10;卡米尔,李四"></textarea>
+        <div class="actor-bar"><button class="btn btn-outline" id="actorPasteGo">导入这两列</button>
+          <span class="actor-stat">逗号、制表符都行；第一行是表头也没关系。</span></div>
+      </details>
+      <div class="actor-warn" id="actorWarn"></div>
+      <datalist id="actorList"></datalist>
+      <div class="actor-groups" id="actorGroups"></div>
+      <div class="actor-rows" id="actorRows"></div>
+    </div>
   </details>
   <div class="pane-foot" id="castFoot">
     <div class="foot-note" id="castFootNote">确认完点右边保存；保存后进入下一步，逐句看对白归谁。</div>
@@ -2199,7 +2245,8 @@ JS = """
       readJson(castPath()),
       readJson(castTextPath()).catch(function(){return {};}),
       readJson(castAnnPath()).catch(function(){return {annotations:[]};}),
-      readJson(aliasPath()).catch(function(){return null;})
+      readJson(aliasPath()).catch(function(){return null;}),
+      readJson(actorPath()).catch(function(){return null;})
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
@@ -2209,6 +2256,9 @@ JS = """
       CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
       CASTANN={version:'1',annotations:(all[2]&&all[2].annotations)||[]};
       ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
+      var _ac=all[4];
+      ACTORS=(_ac&&_ac.assign)?{version:1,assign:_ac.assign,unknown:_ac.unknown||[]}
+        :{version:1,assign:{},unknown:[]};
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
       if(sel){
@@ -2218,7 +2268,7 @@ JS = """
         });
         sel.onchange=function(){fillCastRoles();renderCast();renderCastAnns();};
       }
-      fillCastRoles();renderAlias();renderCast();renderCastAnns();return true;
+      fillCastRoles();renderAlias();renderCast();renderCastAnns();renderActors();return true;
     }).catch(function(){
       castEmpty('角色判定数据读不出来。到「角色确认」页点底部「现在判完」重跑一次；一直失败就把项目目录发我。');
       return false;
@@ -2331,6 +2381,188 @@ JS = """
     ann.role=role;ann.text=text;ann.kind='对白';ann.level='龙套';
   }
   // 角色确认页：把每一章的 cast 汇总成一张人名单，只回答「谁是谁」。
+  // ===== 声音演员分配 =====
+  // 划角色、改对白的时候通常还没定演员，所以分配单独存一份，跟角色判定互不影响：
+  // 后补、换人都不重判，出稿时由引擎并进角色表 CV 列与演员录制清单。
+  // 龙套存成组键（@龙套男/@龙套女），一个人挂一次，不逐行点。
+  var ACTORS = {version:1,assign:{},unknown:[]};
+  function actorPath(){return PROJ?pjoin(PROJ.project_dir,'演员分配.json'):'';}
+  function actorRoles(){
+    var out={};
+    if(!CAST)return out;
+    Object.keys(CAST.chapters||{}).forEach(function(t){
+      var ch=CAST.chapters[t]||{};
+      (ch.cast||[]).forEach(function(e){
+        var n=e&&e.name;if(!n||out[n])return;
+        out[n]={level:e.level||'',gender:e.gender||''};
+      });
+    });
+    return out;
+  }
+  function actorGroupOf(meta){
+    var g=String((meta&&meta.gender)||'');
+    return /男/.test(g)?'@龙套男':(/女/.test(g)?'@龙套女':'@龙套');
+  }
+  function actorNameOf(nm){
+    var idx=actorRoles();
+    if(!idx[nm])return '';
+    var asg=ACTORS.assign||{};
+    if(asg[nm])return asg[nm];
+    if(idx[nm].level!=='龙套')return '';
+    return asg[actorGroupOf(idx[nm])]||asg['@龙套']||'';
+  }
+  function actorSet(nm,v){
+    if(!ACTORS.assign)ACTORS.assign={};
+    v=String(v||'').trim();
+    if(v)ACTORS.assign[nm]=v;else delete ACTORS.assign[nm];
+    return saveActors();
+  }
+  function saveActors(){
+    if(!PROJ)return Promise.resolve();
+    return writeJson(actorPath(),ACTORS).catch(function(e){
+      stat('演员分配没存上：'+((e&&e.message)||e),'var(--warn)');
+    });
+  }
+  function actorStats(){
+    var idx=actorRoles(),got=0,names={};
+    Object.keys(idx).forEach(function(n){if(actorNameOf(n))got++;});
+    Object.keys(ACTORS.assign||{}).forEach(function(k){names[ACTORS.assign[k]]=1;});
+    return {total:Object.keys(idx).length,assigned:got,
+            actors:Object.keys(names).length,left:Object.keys(idx).length-got};
+  }
+  // 分配表里的名字 → 本子的角色名：先认正名，再认别名表里的其他叫法。
+  function actorCanon(nm){
+    var n=String(nm||'').trim().replace(/^[\\s"'“”]+|[\\s"'“”]+$/g,'');
+    if(!n)return '';
+    if(/^龙套[（(]?\\s*男/.test(n))return '@龙套男';
+    if(/^龙套[（(]?\\s*女/.test(n))return '@龙套女';
+    if(/^(龙套|群杂|群演|群众)$/.test(n))return '@龙套';
+    var idx=actorRoles();
+    if(idx[n])return n;
+    var flat=n.replace(/[\\s·・]/g,'');
+    if(idx[flat])return flat;
+    var bare=flat.replace(/[（(][^）)]*[）)]/g,'');
+    if(idx[bare])return bare;
+    var al=(ALIAS&&ALIAS.aliases)||{};
+    var hit=[al[n],al[flat]].filter(Boolean)[0];
+    if(hit&&hit.to&&idx[hit.to])return hit.to;
+    return '';
+  }
+  function actorParse(text){
+    var out=[];
+    String(text||'').replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n').split('\\n').forEach(function(line,i){
+      var s=line.trim();
+      if(!s||s.charAt(0)==='#')return;
+      var parts;
+      if(s.indexOf('\\t')>=0)parts=s.split('\\t');
+      else if(s.indexOf('，')>=0&&s.indexOf(',')<0)parts=s.split('，');
+      else if(s.indexOf(';')>=0&&s.indexOf(',')<0)parts=s.split(';');
+      else parts=s.split(',');
+      if(parts.length<2)return;
+      var a=parts[0].trim().replace(/^["'“”]+|["'“”]+$/g,'');
+      var b=parts[1].trim().replace(/^["'“”]+|["'“”]+$/g,'');
+      if(!a||!b)return;
+      if(i===0&&/^(角色|角色名|人物|人名|cv|演员|配音)/i.test(a))return;
+      out.push([a,b]);
+    });
+    return out;
+  }
+  function actorImport(text){
+    var rows=actorParse(text);
+    if(!rows.length){stat('没读到「角色,演员」两列，确认一下复制或选的文件对不对','var(--warn)');return Promise.resolve();}
+    var un=[],ok=0;
+    if(!ACTORS.assign)ACTORS.assign={};
+    rows.forEach(function(r){
+      var nm=actorCanon(r[0]);
+      if(!nm){if(un.indexOf(r[0])<0)un.push(r[0]);return;}
+      ACTORS.assign[nm]=r[1];ok++;
+    });
+    ACTORS.unknown=un;
+    return saveActors().then(function(){
+      renderActors();
+      stat('导入 '+rows.length+' 行：认下 '+ok+' 个角色'+
+        (un.length?('，'+un.length+' 个名字这本书里没有'):''),un.length?'var(--warn)':'var(--ok)');
+    });
+  }
+  function renderActorOptions(){
+    var dl=document.getElementById('actorList');if(!dl)return;
+    var names={};
+    Object.keys(ACTORS.assign||{}).forEach(function(k){names[ACTORS.assign[k]]=1;});
+    dl.innerHTML=Object.keys(names).sort().map(function(n){
+      return '<option value="'+escCast(n)+'"></option>';}).join('');
+  }
+  function renderActorWarn(){
+    var box=document.getElementById('actorWarn');if(!box)return;
+    var un=ACTORS.unknown||[];
+    if(!un.length){box.innerHTML='';return;}
+    box.innerHTML='分配表里有 '+un.length+' 个名字，这本书的角色表里没有：<b>'+
+      un.slice(0,12).map(escCast).join('、')+(un.length>12?'…':'')+'</b>。'+
+      '多半是写法不同（简称、全名）：确认是同一个人的，先在下面「称呼对应」里并成一个人，再导一次。'+
+      ' <button class="foot-link" id="actorWarnClear">忽略这些</button>';
+    var b=document.getElementById('actorWarnClear');
+    if(b)b.onclick=function(){ACTORS.unknown=[];saveActors();renderActorWarn();};
+  }
+  function renderActors(){
+    var host=document.getElementById('actorGroups');
+    var rowsHost=document.getElementById('actorRows');
+    if(!host||!rowsHost||!CAST)return;
+    var idx=actorRoles(),st=actorStats();
+    renderActorOptions();renderActorWarn();
+    var sum=document.getElementById('castActorSum');
+    if(sum)sum.textContent='声音演员 · 分配'+(st.actors
+      ? ('（'+st.actors+' 位演员，覆盖 '+st.assigned+'/'+st.total+' 个角色）')
+      : '（还没有演员）');
+    var statEl=document.getElementById('actorStat');
+    if(statEl)statEl.innerHTML='已指派 <b>'+st.assigned+'</b> / '+st.total+' 个角色 ｜ <b>'+
+      st.actors+'</b> 位演员'+(st.left?(' ｜ 还有 <b>'+st.left+'</b> 个角色没指派'):'');
+    // 龙套整批挂：一本书上百个龙套，逐个选没人受得了。
+    var gcount={'@龙套男':0,'@龙套女':0,'@龙套':0};
+    Object.keys(idx).forEach(function(n){
+      if(idx[n].level==='龙套')gcount[actorGroupOf(idx[n])]++;
+    });
+    var groups=[['@龙套男','龙套（男）'],['@龙套女','龙套（女）']];
+    if(gcount['@龙套'])groups.push(['@龙套','龙套（没标性别）']);
+    host.innerHTML=groups.filter(function(g){return gcount[g[0]]>0;}).map(function(g){
+      var v=(ACTORS.assign||{})[g[0]]||'';
+      return '<div class="actor-row grp"><span class="an">'+g[1]+'</span>'+
+        '<span class="acount">'+gcount[g[0]]+' 人</span>'+
+        '<input list="actorList" data-actor-group="'+g[0]+'" value="'+escCast(v)+'"'+
+        ' placeholder="通用音色"></div>';
+    }).join('');
+    var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'次要配角':2,'系统声部':3};
+    var list=Object.keys(idx).filter(function(n){return idx[n].level!=='龙套';})
+      .sort(function(a,b){
+        var oa=order[idx[a].level],ob=order[idx[b].level];
+        oa=(oa===undefined?5:oa);ob=(ob===undefined?5:ob);
+        if(oa!==ob)return oa-ob;
+        return a.localeCompare(b,'zh');
+      });
+    rowsHost.innerHTML=list.length?list.map(function(n){
+      var v=(ACTORS.assign||{})[n]||'';
+      return '<div class="actor-row"><span class="an">'+escCast(n)+'</span>'+
+        '<span class="alv">'+escCast(idx[n].level||'未分级')+'</span>'+
+        '<input list="actorList" data-actor-role="'+escCast(n)+'" value="'+escCast(v)+'"'+
+        ' placeholder="谁配"></div>';
+    }).join(''):'<div class="cast-empty">还没有角色。</div>';
+    Array.prototype.forEach.call(host.querySelectorAll('input[data-actor-group]'),function(inp){
+      inp.onchange=function(){
+        var k=inp.getAttribute('data-actor-group');
+        actorSet(k,inp.value).then(function(){
+          renderActors();
+          stat(inp.value?('已记下：'+k+' → '+inp.value):('已清空：'+k),'var(--ok)');
+        });
+      };
+    });
+    Array.prototype.forEach.call(rowsHost.querySelectorAll('input[data-actor-role]'),function(inp){
+      inp.onchange=function(){
+        var k=inp.getAttribute('data-actor-role');
+        actorSet(k,inp.value).then(function(){
+          renderActors();
+          stat(inp.value?('已记下：'+k+' → '+inp.value):('已清空：'+k),'var(--ok)');
+        });
+      };
+    });
+  }
   function renderCastRoles(){
     var host=document.getElementById('castRoles');
     var head=document.getElementById('castHead');
@@ -2382,6 +2614,7 @@ JS = """
     var nv=document.getElementById('navLine');if(nv)nv.textContent=manual||'';
     paintCastFoot();
     renderCastRoles();
+    renderActors();
     var sel=document.getElementById('castChapter');
     var keys=Object.keys(CAST.chapters);
     if(!sel||!keys.length)return;
@@ -2609,6 +2842,36 @@ JS = """
   if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
   if(castSaveBtn)castSaveBtn.onclick=saveCast;
+  // 演员分配：CSV 选文件 / 表格复制粘贴，两条路都只认「角色,演员」两列。
+  var actorPickBtn=document.getElementById('actorPick');
+  if(actorPickBtn)actorPickBtn.onclick=function(){
+    if(!PROJ){stat('先建一个项目，再把分配表导进来','var(--warn)');return;}
+    native('native-sdk.dialog.openFile',{title:'选演员分配表（CSV：角色,演员）',allowMultiple:false})
+      .then(function(files){
+        var p=files&&files[0];if(!p)return;
+        if(/\\.(xlsx|xls)$/i.test(p)){
+          stat('Excel 表先在 Excel 里「另存为 CSV UTF-8」再导；也可以直接从表里复制两列，贴到下面那个框里','var(--warn)');
+          return;
+        }
+        return native('migao.fs.readText',{path:p}).then(function(r){
+          if(!r||!r.ok)throw new Error('read-failed');
+          if(String(r.text||'').indexOf('\\uFFFD')>=0){
+            stat('这个 CSV 不是 UTF-8，中文会乱码：在 Excel 里另存为「CSV UTF-8」，或直接复制两列贴进来','var(--warn)');
+            return;
+          }
+          return actorImport(r.text);
+        });
+      }).catch(function(e){stat('导入失败：'+((e&&e.message)||e),'var(--warn)');});
+  };
+  var actorPasteGo=document.getElementById('actorPasteGo');
+  if(actorPasteGo)actorPasteGo.onclick=function(){
+    var ta=document.getElementById('actorPaste');
+    var box=document.getElementById('actorPasteBox');
+    Promise.resolve(actorImport(ta?ta.value:'')).then(function(){
+      if(ta)ta.value='';
+      if(box)box.open=false;
+    });
+  };
   var castLineSaveBtn=document.getElementById('castLineSave');
   if(castLineSaveBtn)castLineSaveBtn.onclick=saveCast;
   // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
@@ -3879,7 +4142,7 @@ JS = """
     paintReviewGate();
     if(p!=='review')closeCard();
     if(p==='review')renderManuscript();
-    else if(p==='cast'){if(CAST)renderCastRoles();else loadCastForProject();}
+    else if(p==='cast'){if(CAST){renderCastRoles();renderActors();}else loadCastForProject();}
     else if(p==='castline'){if(CAST)renderCast();else loadCastForProject();}
     else if(p==='files')renderFiles();
     else if(p==='manual')renderManual();

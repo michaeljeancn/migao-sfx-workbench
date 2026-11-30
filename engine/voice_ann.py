@@ -221,24 +221,33 @@ def handling(ann, levels=None):
     return "演员录制（不出音效）"
 
 
-def write_recording_csv(result, data, out_path):
-    """全书演员录制清单：给后期的不是书名/路径，而是可直接录的段落。"""
+def write_recording_csv(result, data, out_path, actors=None):
+    """全书演员录制清单：给后期的不是书名/路径，而是可直接录的段落。
+
+    actors 给定时多一列「演员」，并按演员分组排——后期拿到表就能一个人一张
+    拆出去，不用自己在几百行里挑。没分配演员的排在最后，一眼看得见还缺谁。
+    """
     levels = levels_from_result(result)
     titles = list((result or {}).get("chapters", {}).keys())
     anns = []
     for ti, title in enumerate(titles, 1):
         for a in for_chapter(data, title):
             anns.append((ti, title, a))
-    fields = ["序号", "章", "行", "起止", "类型", "角色", "层级",
+    if actors:
+        # 稳定排序：演员名字典序，同一个人内部仍是章节顺序；未分配的垫底。
+        anns.sort(key=lambda r: (actors.get(r[2].get("role") or "") or "\uffff", r[0]))
+    fields = ["序号", "演员", "章", "行", "起止", "类型", "角色", "层级",
               "处理", "原文片段", "备注"]
     with io.open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(fields)
         for i, (ti, title, a) in enumerate(anns, 1):
-            w.writerow([i, "%d.%s" % (ti, title), a.get("line"),
+            who = a.get("role") or ""
+            w.writerow([i, (actors or {}).get(who) or "", "%d.%s" % (ti, title),
+                        a.get("line"),
                         "%d-%d" % (a.get("start", 0), a.get("end", 0)),
-                        a.get("kind"), a.get("role") or "",
-                        (levels or {}).get(a.get("role") or "") or a.get("level") or "",
+                        a.get("kind"), who,
+                        (levels or {}).get(who) or a.get("level") or "",
                         handling(a, levels), a.get("text") or "", a.get("note") or ""])
     return len(anns)
 
