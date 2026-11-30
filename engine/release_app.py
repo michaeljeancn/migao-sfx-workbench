@@ -687,6 +687,46 @@ WANT_PANES = ["pane-review", "pane-welcome", "pane-cast", "pane-castline",
               "pane-files", "pane-tone", "pane-manual"]
 
 
+def check_engine_closure(app_dir, scripts):
+    """引擎脚本清单必须闭合：清单里每个文件 import 到的本地模块，不能落在清单外。
+
+    build_engine.SCRIPTS 是手写的。漏一个模块，本机开发一切正常（源码目录里都在），
+    装到别人机器上才 import 失败；而调用点多半包在 try/except 里，于是功能静默降级
+    ——不报错、只是不生效。2026-11-30 加 actor_cast.py 时就踩了这一下。
+    """
+    import ast
+    have = set(scripts)
+    todo, seen, missing = list(have), set(), set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        path = os.path.join(app_dir, name)
+        if not os.path.exists(path):
+            continue
+        try:
+            tree = ast.parse(io.open(path, encoding="utf-8").read())
+        except (SyntaxError, UnicodeDecodeError, OSError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                mods = [node.module]
+            else:
+                continue
+            for m in mods:
+                f = m.split(".")[0] + ".py"
+                if not os.path.exists(os.path.join(app_dir, f)):
+                    continue          # 标准库/第三方，不归我们管
+                if f not in have:
+                    missing.add("%s → %s" % (name, f))
+                else:
+                    todo.append(f)
+    return sorted(missing)
+
+
 def check_pane_structure(path):
     """返回 (ok, 说明)。六个 pane 必须是 main.content 的直接子节点。"""
     p = _PaneScan()
@@ -900,6 +940,12 @@ def step_verify(stamp):
         absent = [n for n in check_names if not os.path.exists(os.path.join(app_dir, n))]
         if absent:
             die("可运行性：%s 的 engine/app 缺脚本：%s" % (label, ", ".join(absent)))
+        loose = check_engine_closure(app_dir, check_names)
+        if loose:
+            die("引擎脚本清单不闭合（%s）：%s。\n"
+                "      这些模块正在被 import，却没进 build_engine.SCRIPTS——"
+                "本机开发看不出问题，装到别人机器上会 import 失败、功能静默降级"
+                % (label, "、".join(loose)))
         bad = [n for n in check_names
                if sha256_file(os.path.join(app_dir, n))[:12] != man["scripts"].get(n)]
         if bad:
