@@ -1248,7 +1248,22 @@ def step_cast(ctx, st):
     else:
         # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
         n = RR.write_painted_flat_docx(data, result, painted, comments=notes)
-    m = RR.write_role_csv(result, table, tab)
+    # 演员通常是几百章判完之后才定的（配音统筹拿到角色表才去约人），所以
+    # 分配单独存「演员分配.json」，出稿现并：后补、改人都不用重判。
+    actor_map = {}
+    try:
+        import actor_cast as AC
+        _ac = AC.load(pdir)
+        if _ac.get("assign"):
+            actor_map = AC.expand(_ac["assign"], AC.cast_index(result))
+            _as = AC.stats(result, _ac["assign"])
+            st.push("演员分配：%d 个角色已指派（%d 位演员%s），写进角色表 CV 与录制清单"
+                    % (_as["assigned"], _as["actors"],
+                       "，含龙套分组 %d 组" % _as["groups"] if _as["groups"] else ""))
+    except Exception as e:
+        st.push("演员分配没读出来（%s）：这一稿 CV 列先空着，改好再出一次即可" % e)
+        actor_map = {}
+    m = RR.write_role_csv(result, table, tab, actors=actor_map)
     # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
     # 这一步在命中缓存时也会跑：用户改过标注、没改原文，照样能重新导出清单。
     texts = {}
@@ -1262,7 +1277,7 @@ def step_cast(ctx, st):
     anns = VA.load(pdir)
     # 录制清单是过程材料，不是给源稿目录的第四份成品；放在项目目录里随项目走。
     recording = os.path.join(pdir, "演员录制清单.csv")
-    k = VA.write_recording_csv(result, anns, recording)
+    k = VA.write_recording_csv(result, anns, recording, actors=actor_map)
     proj.setdefault("files", {})["画本.docx"] = painted
     proj.setdefault("files", {})["角色表.csv"] = table
     proj["files"]["演员录制清单.csv"] = recording

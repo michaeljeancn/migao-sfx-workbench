@@ -256,11 +256,13 @@ def write_painted_flat_docx(data, result, out_path, comments=None):
     return inserted
 
 
-def write_role_csv(result, out_path, table=None):
+def write_role_csv(result, out_path, table=None, actors=None):
     """全书角色分配表；台词数与出场章数从同一份判定结果统计。
 
     table 给定时把「同一人的其他叫法」写进别名列；其中原文写错的那种标出
     「原文误写」，与画本里的批注对上号——用户在表里也能一眼看到要改哪里。
+    actors 是「角色 → 演员」，来自项目里的演员分配；它不存进判定缓存，
+    每次出稿现并，所以后补演员、换演员都不需要重判，也不会被判定覆盖。
     """
     rows, seen = {}, {}
     for title, ch in result["chapters"].items():
@@ -290,7 +292,8 @@ def write_role_csv(result, out_path, table=None):
         for i, nm in enumerate(sorted(rows), 1):
             e = seen.get(nm) or {}
             r = rows[nm]
-            w.writerow([i, e.get("cv") or "", nm, e.get("gender") or "",
+            cv = (actors or {}).get(nm) or e.get("cv") or ""
+            w.writerow([i, cv, nm, e.get("gender") or "",
                         e.get("level") or "", e.get("desc") or "",
                         r["lines"], len(r["chapters"]), colors.get(nm, ("", ""))[0],
                         "；".join(alias.get(nm) or [])])
