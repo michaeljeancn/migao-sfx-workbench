@@ -3,7 +3,7 @@
     "id": "dev.migao.sfx",
     "name": "migao-sfx",
     "display_name": "米糕声音坊 · 文稿工作台",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "icons": [
         "assets/icon.png"
     ],
