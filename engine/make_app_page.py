@@ -1068,7 +1068,8 @@ MIDPANES = """  </div>
   </div>
 </section>
 <section id="pane-cast" class="pane">
-  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。每一句对白归谁，到「样章对白检查」里看。</div>
+  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、描述。
+    「保存」只存角色表；要让已生成的画本跟着变，点「同步到文稿」。</div>
   <div class="cast-tools">
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
@@ -2299,6 +2300,7 @@ JS = """
       var d=all[0];
       if(!d||!d.chapters){
         castEmpty('还没有对白数据：角色判定跑完这里就会列出来。没跑完可以到「角色确认」页，点底部的「全书还没判 · 现在判完」。');
+        CAST=null;renderRoleGrid();
         return false;
       }
       CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
@@ -2661,8 +2663,8 @@ JS = """
   }
   function renderRoleGrid(){
     var grid=document.getElementById('roleGrid');
-    if(!grid||!CAST)return;
-    var all=roleRowsAll();
+    if(!grid)return;
+    var all=CAST?roleRowsAll():[];
     ROLE_VIEW=all.filter(function(r){
       var ok=true;
       Object.keys(ROLE_FILTER).forEach(function(ci){
