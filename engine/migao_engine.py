@@ -1177,6 +1177,20 @@ def write_deliverables(ctx, data, result, tab, st):
     if notes:
         st.push("原文有 %d 处名字写法与全书不一致（%s），已在画本对应段落贴批注，"
                 "写明原文写法与判断依据；正文未改" % (len(notes), "、".join(forms)))
+    # 音效标注稿是另一条链（render_docx 在改稿上插建议行），它的前缀直接沿用
+    # 原稿，所以补了演员之后必须单独改一次。不然同步完画本是【德亚-张三-男】、
+    # 交付稿还是【德亚-男】，同一个角色两种写法，配音拿到会以为是两个人。
+    # 这里只改前缀不重出：重出要跑一遍配乐与音效规则（分钟级），而用户此刻
+    # 只是想让名字跟上。
+    final = os.path.join(out_dir, base + "_画本_音效标注.docx")
+    if os.path.exists(final) and (actor_map or genders):
+        try:
+            _fn = RR.rewrite_labels_docx(final, actor_map, genders)
+            st.push("音效标注稿：%d 处对白前缀已带上演员" % _fn if _fn
+                    else "音效标注稿：前缀已经是最新的，没有改")
+        except Exception as e:
+            st.push("音效标注稿的前缀没改成（%s）：关掉 Word 再同步一次，"
+                    "或下次出稿会自动带上" % e)
     return {"painted": painted, "table": table, "recording": recording,
             "prefixes": n, "roles": m, "annotations": k}
 
@@ -1529,6 +1543,8 @@ def step_deliver(ctx, st):
         "--sfx", "auto",
         "--tone", tone,
         "--out", out,
+        # 演员与性别在项目目录的台账里；不传这一项，交付稿的前缀就只到【角色-性别】
+        "--project", pdir,
     ]
     if have_patch:
         argv += ["--patch-dir", patch_dir]

@@ -131,6 +131,138 @@ def label_of(who, actor, gender, is_os):
     return "【%s】" % "-".join(parts)
 
 
+# ---- 已有成品的前缀改写 ------------------------------------------------
+# 音效标注稿不是这里生成的（render_docx 在原稿上插建议行，前缀来自原稿本身），
+# 所以用户补了演员之后，它得单独改。用同一套 label_of，两份成品的写法才不会分家。
+_WT_RE = re.compile(r"(<w:t(?![^>]*/>)[^>]*>)(.*?)(</w:t>)", re.S)
+
+
+def _split_label(head):
+    """'【德亚-张三-男-OS】' → (角色, 演员, 性别, 是否OS, 右括号下标)。
+
+    返回 None 表示这不是角色前缀（比如【】系统面板提示——角色名是空的）。
+    """
+    if not str(head or "").startswith("【"):
+        return None
+    end = head.find("】")
+    if end < 0 or end > 40:
+        return None
+    parts = [x.strip() for x in head[1:end].split("-")]
+    who = parts[0]
+    if not who:
+        return None
+    actor, gender, is_os = "", "", False
+    for p in parts[1:]:
+        if p in ("男", "女"):
+            gender = p
+        elif p.upper() == "OS":
+            is_os = True
+        elif p:
+            actor = p
+    return who, actor, gender, is_os, end
+
+
+def _relabel(head, actors, genders):
+    """按台账算出新前缀；跟旧的一模一样、或认不出角色时返回 None。"""
+    got = _split_label(head)
+    if not got:
+        return None
+    who, actor0, gender0, is_os, end = got
+    actor = (actors or {}).get(who) or actor0
+    gender = (genders or {}).get(who) or gender0
+    label = label_of(who, actor, gender, is_os)
+    if label == head[:end + 1]:
+        return None
+    return label, end
+
+
+def relabel_text(text, actors=None, genders=None):
+    """纯文本段落：段首【…】换成带演员的写法，没演员的角色一个字不动。"""
+    s = str(text or "")
+    head = s.lstrip()
+    got = _relabel(head, actors, genders)
+    if not got:
+        return s
+    label, end = got
+    cut = len(s) - len(head)
+    return s[:cut] + label + head[end + 1:]
+
+
+def _relabel_seg(seg, actors, genders):
+    runs = list(_WT_RE.finditer(seg))
+    if not runs:
+        return seg, 0
+    text = "".join(m.group(2) for m in runs)
+    head = text.lstrip()
+    got = _relabel(head, actors, genders)
+    if not got:
+        return seg, 0
+    label, end = got
+    # 旧前缀在整段文本里的区间（跳过段首空白），逐 run 抠掉，再把新标签塞回
+    # 第一个 run 的开头：前缀常被 Word 拆成两三个 run，只替换第一个会留下「-男】」。
+    cut = len(text) - len(head)
+    s0, s1 = cut, cut + end + 1
+    texts, cur = [], 0
+    for m in runs:
+        t = m.group(2)
+        a, b = cur, cur + len(t)
+        cur = b
+        d0, d1 = max(s0, a), min(s1, b)
+        texts.append(t[:d0 - a] + t[d1 - a:] if d0 < d1 else t)
+    texts[0] = texts[0] + escape(label)
+    buf, last = [], 0
+    for i, m in enumerate(runs):
+        buf.append(seg[last:m.start(2)])
+        buf.append(texts[i])
+        last = m.end(2)
+    buf.append(seg[last:])
+    return "".join(buf), 1
+
+
+def relabel_xml(xml, actors=None, genders=None):
+    """document.xml 里每个段落开头的【…】改成带演员的写法，返回 (新xml, 改了几处)。
+
+    按 </w:p> 切段而不是整体扫：前缀只可能出现在段首，切段后拼 w:t 文本，
+    跨 run 也能认全；run 的字色、底色、字体属性一个字节都不动。
+    """
+    if not actors and not genders:
+        return xml, 0
+    out, pos, n = [], 0, 0
+    for m in re.finditer(r"</w:p>", xml):
+        seg = xml[pos:m.end()]
+        new, hit = _relabel_seg(seg, actors, genders)
+        out.append(new)
+        n += hit
+        pos = m.end()
+    out.append(xml[pos:])
+    return "".join(out), n
+
+
+def rewrite_labels_docx(path, actors=None, genders=None):
+    """就地改一份现成 docx 的段首前缀，其余部件原样搬。
+
+    给「同步到文稿」用：用户只改了演员，没必要重跑一遍配乐与音效规则
+    （分钟级），但音效标注稿的前缀得跟上画本。改不动（文件被 Word 占用等）
+    就抛出去，调用方提示下次出稿会重写。
+    """
+    if not actors and not genders:
+        return 0
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with zipfile.ZipFile(path) as zin:
+        new, n = relabel_xml(zin.read("word/document.xml").decode("utf-8"),
+                             actors, genders)
+        if not n:
+            return 0
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "word/document.xml":
+                    data = new.encode("utf-8")
+                zout.writestr(item, data)
+    os.replace(tmp, path)
+    return n
+
+
 def _prefix_run(label, who, colors):
     fg, bg = colors.get(who, ("333333", "F2F2F2"))
     return ('<w:r><w:rPr><w:color w:val="%s"/><w:shd w:val="clear" '
@@ -558,6 +690,38 @@ def selftest():
         bg = color_map({"chapters": {"测试": {"cast": [], "blocks": {"1": {"pred": "梅薇丝"}}}}})["梅薇丝"][1]
         assert "FF%s" % bg in st, bg
     os.remove(tb)
+
+    # 已有成品的前缀改写：音效标注稿走这条（它在原稿上加工，前缀是原稿自带的）
+    A, G = {"甲": "张三"}, {"甲": "男"}
+    assert relabel_text("【甲-男】甲开口。", A, G) == "【甲-张三-男】甲开口。"
+    assert relabel_text("【甲-男】甲开口。", {}, {}) == "【甲-男】甲开口。"      # 没台账不动
+    assert relabel_text("【】系统面板提示", A, G) == "【】系统面板提示"          # 不是角色前缀
+    assert relabel_text("甲开口。", A, G) == "甲开口。"
+    # 已经是新写法：不动（幂等，重复同步不会叠成【甲-张三-张三-男】）
+    assert relabel_text("【甲-张三-男】甲开口。", A, G) == "【甲-张三-男】甲开口。"
+    # OS 保住，性别按台账纠正
+    assert relabel_text("【甲-女-OS】内心", A, G) == "【甲-张三-男-OS】内心"
+    # 跨 run：Word 常把【甲-男】拆成两个 run，只换第一个会留下「-男】」
+    para = ('<w:p><w:r><w:t>【甲</w:t></w:r><w:r><w:rPr><w:shd w:val="clear" '
+            'w:fill="FFF0DF"/></w:rPr><w:t>-男】甲开口。</w:t></w:r></w:p>')
+    new, hit = relabel_xml("<w:body>%s</w:body>" % para, A, G)
+    assert hit == 1, new
+    assert "【甲-张三-男】" in new and "甲开口。" in new, new
+    assert "-男】甲开口" not in new, "旧前缀的尾巴没清干净"
+    assert 'w:fill="FFF0DF"' in new, "run 的底色不能被改掉"
+    assert relabel_xml(new, A, G)[1] == 0, "再改一遍应当没得改"
+    # 空台账 / 无前缀：一处都不动
+    assert relabel_xml(new, {}, {}) == (new, 0)
+    # 就地改 docx：其他部件逐字节不变
+    src = os.path.join(tempfile.gettempdir(), "role_render_relabel.docx")
+    write_painted_flat_docx(
+        {"chapters": [{"title": "测试", "paragraphs": [
+            {"line": 2, "text": "甲开口。", "clean": "甲开口。"}]}]},
+        result, src, actors={})
+    assert rewrite_labels_docx(src, A, G) == 1
+    with zipfile.ZipFile(src) as z:
+        assert "【甲-张三-男】" in z.read("word/document.xml").decode("utf-8")
+    os.remove(src)
     print("role_render selftest: 通过")
 
 

@@ -51,6 +51,7 @@ from xml.sax.saxutils import escape
 
 import judge
 import precision
+import role_render
 import scene_bed
 import sfx_events
 import tone_layer
@@ -770,13 +771,23 @@ def _run(text, rpr=""):
     return f'<w:r>{rpr}<w:t xml:space="preserve">{t}</w:t></w:r>'
 
 
-def _paragraph(kind, text):
+def _prefix_run(label, who, colors):
+    """正文段首的角色前缀 run：字色 + 底色，与画本同一个人同一个颜色。"""
+    fg, bg = (colors or {}).get(who, ("333333", "F2F2F2"))
+    rpr = ('<w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/>'
+           '<w:color w:val="%s"/><w:shd w:val="clear" w:color="auto" '
+           'w:fill="%s"/></w:rPr>' % (fg, bg))
+    return _run(label, rpr)
+
+
+def _paragraph(kind, text, pre=None):
     if kind == "heading":
         ppr = '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
         return f"<w:p>{ppr}{_run(text)}</w:p>"
     if kind == "source":
         font = '<w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr>'
-        return f"<w:p>{_run(text, font)}</w:p>"
+        head = _prefix_run(pre[0], pre[1], pre[2]) if pre else ""
+        return f"<w:p>{head}{_run(text, font)}</w:p>"
     # 建议行：浅底纹 + 加粗彩色前缀
     # 单点音效蓝 / 场景搭建绿 / 音效组合橙 / 音乐紫 / 转场橙黄
     fills = {"sfx": "EDF3F8", "sfx_scene": "E2F0D9", "sfx_combo": "FCE4D6",
@@ -909,19 +920,79 @@ def compose_document_xml(xml, before, after,
     return new_xml, base_xml, len(edits)
 
 
+def actor_maps(pdir):
+    """{角色: 演员} 与 {角色: 性别}，出稿时把前缀写成【角色-演员-性别】。
+
+    两个文件都是后补的台账（演员统筹定人、用户在表格里改性别），读不到就当
+    没有——前缀退回【角色-性别】，也就是这一版之前的样子，绝不因此中断出稿。
+    """
+    actors, genders = {}, {}
+    if not pdir:
+        return actors, genders
+    try:
+        import actor_cast as AC
+        import role_ledger as RL
+        genders = RL.load_genders(pdir)
+        result = {}
+        p = os.path.join(pdir, "角色判定.json")
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                result = json.load(f)
+        _ac = AC.load(pdir)
+        if _ac.get("assign"):
+            actors = AC.expand(_ac["assign"], AC.cast_index(result))
+    except Exception:
+        pass
+    return actors, genders
+
+
+def line_labels(pdir):
+    """{行号: (角色, 是否OS)}：纯文本源没有前缀，靠角色判定补。
+
+    宽松读取：旧版规则判的缓存里 pred / kind 都在，改一次演员不该逼用户重判。
+    """
+    out = {}
+    if not pdir:
+        return out
+    p = os.path.join(pdir, "角色判定.json")
+    if not os.path.exists(p):
+        return out
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        return out
+    for ch in (d.get("chapters") or {}).values():
+        for ln, b in (ch.get("blocks") or {}).items():
+            who = (b or {}).get("pred")
+            if who and who != "未定":
+                out[str(ln)] = (who, (b or {}).get("kind") == "inner")
+    return out
+
+
 def build_document_xml(script_path, before, after,
-                       chapter_line=None, next_chapter_line=None):
+                       chapter_line=None, next_chapter_line=None,
+                       actors=None, genders=None):
     """只读版：算出 (成品 xml, 底本 xml, 插入处数)，不写文件。"""
     with zipfile.ZipFile(script_path) as z:
         xml = z.read("word/document.xml").decode("utf-8")
+    # 先改写再插建议行：底本（base_xml）与成品必须是同一份，否则验收比对会
+    # 把「前缀多了一个演员名」当成保真度问题报出来。
+    xml, _n = role_render.relabel_xml(xml, actors, genders)
     return compose_document_xml(xml, before, after, chapter_line, next_chapter_line)
 
 
 def write_docx_from_script(script_path, out_path, before, after,
-                           chapter_line=None, next_chapter_line=None):
-    """复制改稿全部部件，仅在 word/document.xml 指定行号前后插入建议段落。"""
+                           chapter_line=None, next_chapter_line=None,
+                           actors=None, genders=None):
+    """复制改稿全部部件，仅在 word/document.xml 指定行号前后插入建议段落。
+
+    actors / genders 给定时，段首【德亚-男】一并改写成【德亚-张三-男】——
+    音效标注稿的前缀过去直接沿用原稿，演员永远进不去。
+    """
     zin = zipfile.ZipFile(script_path)
     xml = zin.read("word/document.xml").decode("utf-8")
+    xml, n_label = role_render.relabel_xml(xml, actors, genders)
     new_xml, _, n_edit = compose_document_xml(
         xml, before, after, chapter_line, next_chapter_line)
     names = zin.namelist()
@@ -938,6 +1009,7 @@ def write_docx_from_script(script_path, out_path, before, after,
             zout.writestr("word/_rels/document.xml.rels",
                           merge_hyperlink_rels("").encode("utf-8"))
     zin.close()
+    write_docx_from_script.last_labels = n_label
     return n_edit
 
 
@@ -980,7 +1052,9 @@ W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" 
 
 def write_docx_flat(rows, out_path):
     _reset_link_rels()
-    body = "".join(_paragraph(k, t) for k, t in rows)
+    # 行可以是 (kind, text)，也可以带第三个元素 (kind, text, 前缀)——前缀是
+    # (标签, 角色名, 色表)，给纯文本源补【角色-演员-性别】用。
+    body = "".join(_paragraph(r[0], r[1], r[2] if len(r) > 2 else None) for r in rows)
     sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
             'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
@@ -1313,6 +1387,9 @@ def main():
     ap.add_argument("--feedback", default=None,
                     help="用户评审处置（我的处置.json）：出稿前按样章口味重套全书配乐风格，"
                          "不重跑模型；缺省不启用")
+    ap.add_argument("--project", default=None,
+                    help="项目目录（放演员分配.json / 角色性别.json / 角色判定.json）："
+                         "给了就把段首前缀写成【角色-演员-性别】。缺省按 --md 所在目录认")
     a = ap.parse_args()
 
     # 2026-11-12 用户定：导入新书先让用户选基调，可以跳过；**只有跳过时**才回落 auto。
@@ -1388,16 +1465,35 @@ def main():
     # 判断层缓存：模型（在「判断」步骤里）对候选点做的取舍。
     # 出稿只读不调模型，所以仍是秒级；没有缓存就按规则结果出。
     _pdir = os.path.dirname(os.path.abspath(a.md)) if a.md else ""
+    # 演员与性别：音效标注稿的前缀要跟画本一致（【角色-演员-性别】）。
+    # --project 优先；没传就按 --md 所在目录（就是项目目录）认。
+    _actors, _genders = actor_maps(a.project or _pdir)
+    if _actors:
+        print("对白前缀带演员：%d 个角色已指派，%d 个角色有性别"
+              % (len(_actors), len(_genders)))
+    elif _genders:
+        print("对白前缀带性别：%d 个角色（还没有演员分配）" % len(_genders))
     _patch_dir = a.patch_dir or os.path.join(_pdir, "评审", "反馈补丁")
     _patches = judge.patches_from_dir(_patch_dir)
     # 人工选段标注：即使判断层没跑（模型离线），也要按标注撤掉人声音效。
     _anns = VA.load(_pdir) if _pdir else {"annotations": []}
-    _levels = {}
+    _levels, _result = {}, {}
     try:
         with open(os.path.join(_pdir, "角色判定.json"), encoding="utf-8") as _f:
-            _levels = VA.levels_from_result(json.load(_f))
+            _result = json.load(_f)
+        _levels = VA.levels_from_result(_result)
     except Exception:
         pass
+    # 平排（纯文本源）要自己补前缀，配色与画本共用项目的色表，两边同一个人同色。
+    _labels, _colors = {}, {}
+    if (_actors or _genders) and a.flat:
+        _labels = line_labels(_pdir)
+        try:
+            import role_ledger as _RL
+            _colors = role_render.color_map(_result, _RL.load(_pdir)) if _result else {}
+        except Exception:
+            _colors = {}
+    _known = set(_actors) | set(_genders) | {v[0] for v in _labels.values()}
     _jhit = 0
     for ch in targets:
         # 章号按全书取（不是循环序号）：--chapter N 时 targets 只有一章，
@@ -1542,7 +1638,34 @@ def main():
         # 提前排好的 rows 会让「新增/删除/改位置」全部静默失效（11-13 实测）。
         # 用合并后的 before/after 重排：apply_patches 可能整条替换，子 dict 未必同步
         for _ch in flat_plan:
-            rows.extend(rows_from_plan(_ch, before, after))
+            if not (_actors or _genders):
+                rows.extend(rows_from_plan(_ch, before, after))
+                continue
+            # 纯文本源本身没有【角色】前缀，画本那套是引擎补的。这里照同一份
+            # 判定补上，配音拿到的标注稿才会和画本一样看得出「谁、谁配的」。
+            rows.append(("heading", _ch["title"]))
+            for p in _ch["paragraphs"]:
+                ln = p["line"]
+                rows.extend(before.get(ln, []))
+                if p["text"].strip():
+                    text = role_render.relabel_text(p["text"], _actors, _genders)
+                    hit = _labels.get(str(ln))
+                    pre = None
+                    # 原稿自带前缀的段落不再补一条；认前缀只看「方括号里第一个词
+                    # 是不是已知角色」——系统提示也写成【…】，不能一律当成前缀。
+                    head = text.lstrip()
+                    already = False
+                    if head.startswith("【"):
+                        e = head.find("】")
+                        if 0 < e <= 40:
+                            already = head[1:e].split("-")[0].strip() in _known
+                    if hit and not already:
+                        who, is_os = hit
+                        pre = (role_render.label_of(who, _actors.get(who),
+                                                    _genders.get(who), is_os),
+                               who, _colors)
+                    rows.append(("source", text, pre) if pre else ("source", text))
+                rows.extend(after.get(ln, []))
         write_docx_flat(rows, a.out)
         total = len(rows)
         print(f"[调试模式 --flat] 已生成：{a.out}（{total} 段，改稿格式未保留）")
@@ -1553,9 +1676,12 @@ def main():
             cl = targets[0]["line"]
             nxt = data["chapters"][idx + 1]["line"] if idx + 1 < len(data["chapters"]) else None
             ncl = nxt
-        n_edit = write_docx_from_script(a.script, a.out, before, after, cl, ncl)
+        n_edit = write_docx_from_script(a.script, a.out, before, after, cl, ncl,
+                                        actors=_actors, genders=_genders)
+        n_lab = getattr(write_docx_from_script, "last_labels", 0)
         print(f"[保真模式] 已生成：{a.out}（插入 {n_edit} 处；"
-              f"改稿全部部件/角色表/对白前缀/原格式原样保留）")
+              f"改稿全部部件/角色表/对白前缀/原格式原样保留"
+              + (f"；对白前缀改写 {n_lab} 处带上演员" if n_lab else "") + "）")
 
     print(f"文件大小 {os.path.getsize(a.out) / 1024:.0f} KB")
     if a.preview:
