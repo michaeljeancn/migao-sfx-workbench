@@ -1069,7 +1069,7 @@ MIDPANES = """  </div>
 </section>
 <section id="pane-cast" class="pane">
   <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、描述。
-    「保存」只存角色表；要让已生成的画本跟着变，点「同步到文稿」。</div>
+    「保存」只存角色表；要让已生成的成品（画本、角色表、音效标注稿）跟着变，点「同步到文稿」。</div>
   <div class="cast-tools">
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
