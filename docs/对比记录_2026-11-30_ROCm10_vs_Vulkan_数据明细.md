@@ -14,7 +14,7 @@
 | 端到端一次请求差多少 | [真实 API A-B-A](#三真实-api-llama-server) | 空闲下 ROCm 快 0.42 秒（2.53 vs 2.95 s） |
 | "pp512 性能悬崖"是真的吗 | [两轮对比](#四两轮对比干扰轮--空闲轮) | 假的，外部 GPU 负载干扰，已撤回 |
 | ROCm 部署要什么 | [部署事实](#六部署事实) | 官方包不带 HIP 运行库，需另下约 1 GB pip wheel |
-| 原始数据在哪 | [附：原始产物](#附原始产物) | `.build/_rocm_test/`，不入库 |
+| 原始数据在哪 | [附：原始产物](#附原始产物) | 原始文件已清理，逐条数字已收录本文 |
 
 ## 一、测试环境
 
@@ -127,16 +127,18 @@
 - 正解：AMD pip 源 `https://stable.repo.amd.com/rocm/whl-next/` 下 `rocm-sdk-core` / `rocm-sdk-device-gfx1102` / `rocm-sdk-libraries` 三个 10.0.0 wheel，复制 DLL 与 `rocblas/library/*gfx1102*` 到运行目录。参考 `woaooooo/llama-cpp-amd-windows`。
 - 装元包 `rocm[device-gfx1102]==10.0.0` 会踩 H 盘缓存权限 + 缺 setuptools；直接下三个子 wheel 解压最快。
 
-## 附：原始产物
+## 附：原始产物（已清理）
 
-均在项目 `.build/_rocm_test/`（约 6.6 GB），不入库、未动 `runtime/` 与发布包。
+测试产物（约 6.6 GB）原在项目 `.build/_rocm_test/`，未入库、未动 `runtime/` 与发布包；**2026-11-30 晚按用户要求全部删除**。关键数字已逐条收录在本文第 二、三、四节，无需原始文件即可查询。
+
+删除前包含：
 
 | 文件 | 内容 |
 |---|---|
-| `micro_idle_rerun.txt` | 空闲微基准 8 条 llama-bench CSV 原始行 |
-| `api_idle_aba2.txt` | 空闲 A-B-A 真实 API 9 次请求原始 JSON（含 wall/prefill/decode/prompt_n） |
-| `api_idle_aba.txt` | 有缓存漏洞的第一版 A-B-A（后两轮 prompt_n=4，已作废，留档说明） |
-| `gpu_idle_monitor.log` | 微基准期 GPU 3D 引擎占用采样（90 样本） |
-| `rocm.zip` / `rocm/`、`wheels/`、`wheel_extract/`、`venv/` | ROCm 运行时、pip wheel、解压产物与临时环境 |
+| `micro_idle_rerun.txt` | 空闲微基准 8 条 llama-bench CSV 原始行 → 数字见 [2.2](#22-空闲重跑轮a-b-b-a-对称顺序gpu-监控确认空闲) |
+| `api_idle_aba2.txt` | 空闲 A-B-A 真实 API 9 次请求原始 JSON → 数字见 [3.2](#32-空闲重跑轮a-b-a-交替独占vulkan--rocm--vulkan) |
+| `api_idle_aba.txt` | 有缓存漏洞的第一版 A-B-A（后两轮 prompt_n=4，作废） |
+| `gpu_idle_monitor.log` | 微基准期 GPU 3D 引擎占用采样（90 样本）→ 汇总见 [四](#四两轮对比干扰轮--空闲轮) |
+| `rocm.zip` / `rocm/`、`wheels/`、`wheel_extract/`、`venv/` | ROCm 运行时、pip wheel、解压产物与临时环境 → 重建步骤见 [六](#六部署事实) |
 
 测试局限：单卡（RX 7600 / gfx1102）、单模型、短输出；ROCm 10.0 用 pip wheel 补库而非官方 HIP SDK（Windows 本就没有官方 HIP SDK 10.0）；真实使用场景常伴随其他 GPU 负载，有负载时未做 A-B-A 对照；不外推到其他 AMD 架构或更大模型。
