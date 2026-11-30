@@ -368,6 +368,50 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .cast-actors .ca-tip{font-size:13px;color:var(--ink-50);margin:0 0 10px;line-height:1.6}
 .actor-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}
 .actor-stat{font-size:13px;color:var(--ink-50)}
+/* 角色表：一行一个角色，能选、能复制、能拖填，和 Excel 一个手感 */
+.role-grid-wrap{margin:14px 0 4px;border:1px solid var(--oat);border-radius:10px;
+  overflow:auto;max-height:min(64vh,760px);background:var(--paper);position:relative}
+.role-grid{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed;
+  font-size:13.5px}
+.role-grid th{position:sticky;top:0;z-index:3;background:#EFEAE0;color:#1A1A1A;
+  font-weight:600;font-size:12.5px;text-align:left;padding:0;border-bottom:1px solid #DDD8CE;
+  border-right:1px solid rgba(0,0,0,.05);white-space:nowrap;cursor:pointer;user-select:none}
+.role-grid th .th-in{display:flex;align-items:center;gap:6px;padding:8px 9px}
+.role-grid th .th-f{margin-left:6px;color:#948B7D;font-size:9px;letter-spacing:.04em}
+.role-grid th.on{background:#E1D9CA}
+.role-grid th.on .th-f{color:#ff5600}
+.role-grid td{padding:0;border-bottom:1px solid rgba(0,0,0,.055);
+  border-right:1px solid rgba(0,0,0,.04);vertical-align:middle}
+.role-grid td .cell{display:block;padding:6px 9px;min-height:20px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;color:#262626}
+.role-grid td.num .cell{text-align:right;font-family:var(--mono);font-size:12.5px;color:#4A453D}
+.role-grid td.sel{background-color:rgba(255,86,0,.09)}
+.role-grid td.edit{padding:0}
+.role-grid td.edit input{width:100%;box-sizing:border-box;border:0;outline:2px solid #ff5600;
+  background:#fff;font:inherit;font-size:13px;color:#1a1a1a;padding:5px 8px}
+.role-grid td.dirty .cell{text-decoration:underline;text-decoration-style:dotted;
+  text-decoration-color:#ff5600;text-underline-offset:3px}
+.role-fill{position:fixed;width:9px;height:9px;background:#ff5600;border:1.5px solid #fff;
+  border-radius:2px;cursor:crosshair;z-index:6;box-shadow:0 0 0 1px rgba(0,0,0,.15)}
+.role-empty{padding:28px;text-align:center;color:var(--ink-50);font-size:14px}
+.role-filterpop{position:fixed;z-index:66;background:var(--paper);border:1px solid var(--oat);
+  border-radius:9px;box-shadow:0 14px 34px rgba(0,0,0,.18);padding:7px;min-width:168px;
+  max-height:300px;overflow:auto}
+.role-filterpop[hidden]{display:none}
+.role-filterpop .rf-item{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:5px;
+  font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
+.role-filterpop .rf-item:hover{background:var(--fin-soft)}
+.role-filterpop .rf-all{font-weight:600;border-bottom:1px solid var(--oat);margin-bottom:4px;
+  border-radius:0}
+.role-filterpop .rf-n{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--ink-50)}
+.role-msg{font-size:12.5px;line-height:1.6;padding:6px 0;color:var(--warn)}
+.role-msg:empty{display:none}
+.role-paste{margin:10px 0 0;border:1px solid var(--oat);border-radius:9px;padding:10px 12px;
+  background:var(--paper)}
+.role-paste[hidden]{display:none}
+.role-paste-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0 0}
+.role-paste textarea{width:100%;box-sizing:border-box;font-family:var(--mono);font-size:13px;
+  border:1px solid var(--oat);border-radius:7px;padding:8px;background:#fff;color:#1a1a1a}
 .actor-stat b{color:var(--fin);font-size:15px}
 .actor-paste{margin:4px 0 10px}
 .actor-paste>summary{font-size:13px;color:var(--fin);cursor:pointer;padding:4px 0}
@@ -1026,35 +1070,28 @@ MIDPANES = """  </div>
 <section id="pane-cast" class="pane">
   <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。每一句对白归谁，到「样章对白检查」里看。</div>
   <div class="cast-tools">
-    <span class="ct-hint">改完先存，再去看每一句归谁</span>
+    <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
+    <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
+    <span class="ct-hint" id="roleStat"></span>
+    <button class="btn btn-outline" id="roleSync">同步到文稿</button>
     <button class="btn btn-primary" id="castSave">保存</button>
   </div>
-  <div class="cast-roles" id="castRoles"></div>
+  <details class="role-paste" id="rolePasteBox" hidden>
+    <summary>把「角色名⇥演员」两列贴进来（逗号、制表符、中文逗号都认）</summary>
+    <textarea id="rolePasteText" rows="5" placeholder="角色名,演员&#10;德亚,张三&#10;卡米尔,李四"></textarea>
+    <div class="role-paste-bar">
+      <button class="btn btn-outline" id="rolePasteGo">导入这两列</button>
+      <span class="ct-hint">龙套可以整批写「龙套（男）,李四」</span>
+    </div>
+  </details>
+  <div class="role-msg" id="roleMsg"></div>
+  <div class="role-grid-wrap" id="roleGridWrap">
+    <table class="role-grid" id="roleGrid"></table>
+  </div>
+  <div class="role-filterpop" id="roleFilterPop" hidden></div>
   <details class="cast-block" id="castAliasBox">
     <summary id="castAliasSum">角色表 · 称呼对应</summary>
     <div class="cast-alias" id="castAlias"></div>
-  </details>
-  <details class="cast-block" id="castActorBox">
-    <summary id="castActorSum">声音演员 · 分配（还没有演员）</summary>
-    <div class="cast-actors">
-      <p class="ca-tip">分角色的时候一般还没定演员，这里先空着就行。拿到分配表回来补——
-        补完不用重判，出稿时自动写进角色表的 CV 列和演员录制清单。一人可配多角；
-        龙套不逐个点，按性别整批挂到两个通用音色上。</p>
-      <div class="actor-bar">
-        <button class="btn btn-outline" id="actorPick">导入分配表（CSV）</button>
-        <span class="actor-stat" id="actorStat"></span>
-      </div>
-      <details class="actor-paste" id="actorPasteBox">
-        <summary>或者从表格里复制两列贴进来</summary>
-        <textarea id="actorPaste" rows="5" placeholder="角色名,演员&#10;德亚,张三&#10;卡米尔,李四"></textarea>
-        <div class="actor-bar"><button class="btn btn-outline" id="actorPasteGo">导入这两列</button>
-          <span class="actor-stat">逗号、制表符都行；第一行是表头也没关系。</span></div>
-      </details>
-      <div class="actor-warn" id="actorWarn"></div>
-      <datalist id="actorList"></datalist>
-      <div class="actor-groups" id="actorGroups"></div>
-      <div class="actor-rows" id="actorRows"></div>
-    </div>
   </details>
   <div class="pane-foot" id="castFoot">
     <div class="foot-note" id="castFootNote">确认完点右边保存；保存后进入下一步，逐句看对白归谁。</div>
@@ -1582,6 +1619,8 @@ JS = """
       d:'按你确认过的处置重算全书，成品「<书名>_画本_音效标注.docx」放到源文本同一级文件夹。'},
     analyze:{t:'正在分析样章',
       d:'只读你选的前几章：分章节、标音效点。全书留到出稿时一次读完，现在不重复烧算力。'},
+    render:{t:'正在同步到文稿',
+      d:'按你刚改的角色表重写画本、角色表与录制清单；判定结果与对白归属一个字不动。'},
     cast:{t:'正在标注角色与对白',
       d:'规则先写确定的，模型给预选；建工程后就后台开跑，状态栏「查看进度」随时能看。'
         +'画本与角色表放到原稿同级，剩下的到「角色确认」和「样章对白检查」里改。'}
@@ -1785,6 +1824,13 @@ JS = """
       writeProjectFile().catch(function(){});
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
+    }else if(step==='render'){
+      jobEl('jobTitle').textContent='文稿已同步';
+      jobEl('jobDesc').textContent='画本里的角色前缀、角色表 xlsx、演员录制清单都按最新角色表重写了。';
+      jobEl('jobWait').textContent=(res.painted||'')+(res.table?'\\n'+res.table:'');
+      jobEl('jobReveal').hidden=false;
+      jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
+      stat('已同步到文稿 → '+(res.painted||''),'var(--ok)');
     }else if(step==='cast'){
       var wasSilent=!!JOB.silent;
       jobEl('jobTitle').textContent='角色确认好了';
@@ -2246,7 +2292,9 @@ JS = """
       readJson(castTextPath()).catch(function(){return {};}),
       readJson(castAnnPath()).catch(function(){return {annotations:[]};}),
       readJson(aliasPath()).catch(function(){return null;}),
-      readJson(actorPath()).catch(function(){return null;})
+      readJson(actorPath()).catch(function(){return null;}),
+      readJson(genderPath()).catch(function(){return null;}),
+      readJson(colorPath()).catch(function(){return null;})
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
@@ -2259,6 +2307,9 @@ JS = """
       var _ac=all[4];
       ACTORS=(_ac&&_ac.assign)?{version:1,assign:_ac.assign,unknown:_ac.unknown||[]}
         :{version:1,assign:{},unknown:[]};
+      GENDERS=((all[5]||{}).genders)||{};
+      ROLE_COLORS=((all[6]||{}).colors)||{};
+      ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
       if(sel){
@@ -2268,7 +2319,8 @@ JS = """
         });
         sel.onchange=function(){fillCastRoles();renderCast();renderCastAnns();};
       }
-      fillCastRoles();renderAlias();renderCast();renderCastAnns();renderActors();return true;
+      fillCastRoles();renderAlias();renderCast();renderCastAnns();
+      renderRoleGrid();roleGridEvents();return true;
     }).catch(function(){
       castEmpty('角色判定数据读不出来。到「角色确认」页点底部「现在判完」重跑一次；一直失败就把项目目录发我。');
       return false;
@@ -2479,125 +2531,496 @@ JS = """
     });
     ACTORS.unknown=un;
     return saveActors().then(function(){
-      renderActors();
+      renderRoleGrid();
       stat('导入 '+rows.length+' 行：认下 '+ok+' 个角色'+
         (un.length?('，'+un.length+' 个名字这本书里没有'):''),un.length?'var(--warn)':'var(--ok)');
     });
   }
-  function renderActorOptions(){
-    var dl=document.getElementById('actorList');if(!dl)return;
-    var names={};
-    Object.keys(ACTORS.assign||{}).forEach(function(k){names[ACTORS.assign[k]]=1;});
-    dl.innerHTML=Object.keys(names).sort().map(function(n){
-      return '<option value="'+escCast(n)+'"></option>';}).join('');
+  // ===== 角色表：一行一个角色，能选、能复制、能拖填 =====
+  // 台词数与出场章数从判定缓存现算（和引擎 role_rows 同一个口径）：不另存，
+  // 重判之后这两个数自己就变。
+  var GENDERS={};        // 角色 → 男/女（原稿前缀扫出来的 + 用户改的）
+  var ROLE_COLORS={};    // 角色 → {fg,bg}，与画本里同一个颜色
+  var ROLE_VIEW=[];      // 当前筛选后显示的行
+  var ROLE_SEL=null;     // {r0,c0,r1,c1}：选区（含锚点与焦点）
+  var ROLE_FILTER={};    // 列下标 → 只显示这个值
+  var ROLE_DIRTY=false;  // 有改动没写盘
+  var ROLE_COLS=[
+    {k:'name',t:'角色名',w:142,lock:1},
+    {k:'actor',t:'声音演员',w:118},
+    {k:'gender',t:'性别',w:58},
+    {k:'desc',t:'角色描述',w:352},
+    {k:'lines',t:'台词数',w:70,num:1,ro:1},
+    {k:'chapters',t:'出场章数',w:82,num:1,ro:1},
+    {k:'alias',t:'别名',w:178,lock:1}
+  ];
+  function genderPath(){return PROJ?pjoin(PROJ.project_dir,'角色性别.json'):'';}
+  function colorPath(){return PROJ?pjoin(PROJ.project_dir,'角色色表.json'):'';}
+  // 配色必须与引擎算出来的一模一样（role_render.role_hue + hsl），否则画本是
+  // 一个色、表格里是另一个色，用户对不上号。
+  function roleHue(n){
+    var h=0,s=String(n);for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;
+    return h%360;
   }
-  function renderActorWarn(){
-    var box=document.getElementById('actorWarn');if(!box)return;
-    var un=ACTORS.unknown||[];
-    if(!un.length){box.innerHTML='';return;}
-    box.innerHTML='分配表里有 '+un.length+' 个名字，这本书的角色表里没有：<b>'+
-      un.slice(0,12).map(escCast).join('、')+(un.length>12?'…':'')+'</b>。'+
-      '多半是写法不同（简称、全名）：确认是同一个人的，先在下面「称呼对应」里并成一个人，再导一次。'+
-      ' <button class="foot-link" id="actorWarnClear">忽略这些</button>';
-    var b=document.getElementById('actorWarnClear');
-    if(b)b.onclick=function(){ACTORS.unknown=[];saveActors();renderActorWarn();};
-  }
-  function renderActors(){
-    var host=document.getElementById('actorGroups');
-    var rowsHost=document.getElementById('actorRows');
-    if(!host||!rowsHost||!CAST)return;
-    var idx=actorRoles(),st=actorStats();
-    renderActorOptions();renderActorWarn();
-    var sum=document.getElementById('castActorSum');
-    if(sum)sum.textContent='声音演员 · 分配'+(st.actors
-      ? ('（'+st.actors+' 位演员，覆盖 '+st.assigned+'/'+st.total+' 个角色）')
-      : '（还没有演员）');
-    var statEl=document.getElementById('actorStat');
-    if(statEl)statEl.innerHTML='已指派 <b>'+st.assigned+'</b> / '+st.total+' 个角色 ｜ <b>'+
-      st.actors+'</b> 位演员'+(st.left?(' ｜ 还有 <b>'+st.left+'</b> 个角色没指派'):'');
-    // 龙套整批挂：一本书上百个龙套，逐个选没人受得了。
-    var gcount={'@龙套男':0,'@龙套女':0,'@龙套':0};
-    Object.keys(idx).forEach(function(n){
-      if(idx[n].level==='龙套')gcount[actorGroupOf(idx[n])]++;
-    });
-    var groups=[['@龙套男','龙套（男）'],['@龙套女','龙套（女）']];
-    if(gcount['@龙套'])groups.push(['@龙套','龙套（没标性别）']);
-    host.innerHTML=groups.filter(function(g){return gcount[g[0]]>0;}).map(function(g){
-      var v=(ACTORS.assign||{})[g[0]]||'';
-      return '<div class="actor-row grp"><span class="an">'+g[1]+'</span>'+
-        '<span class="acount">'+gcount[g[0]]+' 人</span>'+
-        '<input list="actorList" data-actor-group="'+g[0]+'" value="'+escCast(v)+'"'+
-        ' placeholder="通用音色"></div>';
+  function hslHex(hd,sat,light){
+    var s=sat/100,l=light/100,c=(1-Math.abs(2*l-1))*s,hp=hd/60,
+        x=c*(1-Math.abs(hp%2-1)),r=0,g=0,b=0;
+    if(hp<1){r=c;g=x;}else if(hp<2){r=x;g=c;}else if(hp<3){g=c;b=x;}
+    else if(hp<4){g=x;b=c;}else if(hp<5){r=x;b=c;}else{r=c;b=x;}
+    var m=l-c/2;
+    return [r+m,g+m,b+m].map(function(v){
+      var t=Math.round(v*255);return (t<16?'0':'')+t.toString(16).toUpperCase();
     }).join('');
-    var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'次要配角':2,'系统声部':3};
-    var list=Object.keys(idx).filter(function(n){return idx[n].level!=='龙套';})
-      .sort(function(a,b){
-        var oa=order[idx[a].level],ob=order[idx[b].level];
-        oa=(oa===undefined?5:oa);ob=(ob===undefined?5:ob);
-        if(oa!==ob)return oa-ob;
-        return a.localeCompare(b,'zh');
-      });
-    rowsHost.innerHTML=list.length?list.map(function(n){
-      var v=(ACTORS.assign||{})[n]||'';
-      return '<div class="actor-row"><span class="an">'+escCast(n)+'</span>'+
-        '<span class="alv">'+escCast(idx[n].level||'未分级')+'</span>'+
-        '<input list="actorList" data-actor-role="'+escCast(n)+'" value="'+escCast(v)+'"'+
-        ' placeholder="谁配"></div>';
-    }).join(''):'<div class="cast-empty">还没有角色。</div>';
-    Array.prototype.forEach.call(host.querySelectorAll('input[data-actor-group]'),function(inp){
-      inp.onchange=function(){
-        var k=inp.getAttribute('data-actor-group');
-        actorSet(k,inp.value).then(function(){
-          renderActors();
-          stat(inp.value?('已记下：'+k+' → '+inp.value):('已清空：'+k),'var(--ok)');
-        });
-      };
-    });
-    Array.prototype.forEach.call(rowsHost.querySelectorAll('input[data-actor-role]'),function(inp){
-      inp.onchange=function(){
-        var k=inp.getAttribute('data-actor-role');
-        actorSet(k,inp.value).then(function(){
-          renderActors();
-          stat(inp.value?('已记下：'+k+' → '+inp.value):('已清空：'+k),'var(--ok)');
-        });
-      };
-    });
   }
-  function renderCastRoles(){
-    var host=document.getElementById('castRoles');
-    var head=document.getElementById('castHead');
-    if(!host||!CAST)return;
-    var by={},chs=Object.keys(CAST.chapters||{});
-    chs.forEach(function(t){
+  function colorOf(n){
+    if(!ROLE_COLORS[n]){
+      var h=roleHue(n);
+      ROLE_COLORS[n]={fg:hslHex(h,52,34),bg:hslHex(h,55,92)};
+    }
+    return ROLE_COLORS[n];
+  }
+  function aliasesOf(role){
+    var al=(ALIAS&&ALIAS.aliases)||{},out=[];
+    Object.keys(al).forEach(function(k){if(((al[k]||{}).to||k)===role)out.push(k);});
+    return out.sort();
+  }
+  function roleRowsAll(){
+    var by={},seen={};
+    if(!CAST)return [];
+    Object.keys(CAST.chapters||{}).forEach(function(t){
       var ch=CAST.chapters[t]||{};
       (ch.cast||[]).forEach(function(e){
         var n=e&&e.name;if(!n)return;
-        var r=by[n]||(by[n]={name:n,level:e.level||'',desc:e.desc||'',chs:0});
-        r.chs++;
+        var r=by[n]||(by[n]={name:n,level:'',desc:'',gender:'',lines:0,chapters:0});
         if(!r.level&&e.level)r.level=e.level;
         if(!r.desc&&e.desc)r.desc=e.desc;
+        if(!r.gender&&e.gender)r.gender=e.gender;
+      });
+      var bl=ch.blocks||{};
+      Object.keys(bl).forEach(function(ln){
+        var p=(bl[ln]||{}).pred;
+        if(!p||p==='未定')return;
+        var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,chapters:0});
+        r.lines++;
+        if(!seen[p])seen[p]={};
+        if(!seen[p][t]){seen[p][t]=1;r.chapters++;}
       });
     });
-    var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'龙套':3,'系统声部':4};
-    var rows=Object.keys(by).map(function(k){return by[k];}).sort(function(a,b){
+    var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'次要配角':2,'龙套':3,'系统声部':4};
+    var list=Object.keys(by).map(function(k){return by[k];});
+    list.forEach(function(r){
+      r.actor=actorNameOf(r.name)||'';
+      r.gender=GENDERS[r.name]||r.gender||'';
+      r.color=colorOf(r.name).bg;
+      r.alias=aliasesOf(r.name).join('；');
+    });
+    list.sort(function(a,b){
       var oa=order[a.level],ob=order[b.level];
       oa=(oa===undefined?9:oa);ob=(ob===undefined?9:ob);
       if(oa!==ob)return oa-ob;
-      if(a.chs!==b.chs)return b.chs-a.chs;
+      if(a.lines!==b.lines)return b.lines-a.lines;
       return a.name.localeCompare(b.name,'zh');
     });
-    if(head)head.textContent='角色确认：从正文里认出 '+rows.length+' 个人（含龙套与系统声部）。'
-      +'这一页只定「谁是谁」——同一个人被写成几种叫法，在下面「称呼对应」里并成一个人；'
-      +'魔女、伯爵这类身份称呼按位置逐处列在下面，只改你看错的那一处；'
-      +'每一句对白归谁，到「样章对白检查」里看。';
-    if(!rows.length){host.innerHTML='<div class="cast-empty">还没有角色：先在「样章对白检查」里看一遍对白。</div>';return;}
-    host.innerHTML=rows.map(function(r){
-      return '<div class="cast-role-row"><b>'+escCast(r.name)+'</b>'
-        +'<span class="lv">'+escCast(r.level||'未分级')+'</span>'
-        +'<span class="ds" title="'+escCast(r.desc||'')+'">'+escCast(r.desc||'')+'</span>'
-        +'<span class="cn">'+r.chs+' 章</span></div>';
-    }).join('');
+    return list;
   }
+  function roleVal(r,c){
+    var row=ROLE_VIEW[r];if(!row)return '';
+    var v=row[ROLE_COLS[c].k];
+    return v==null?'':String(v);
+  }
+  function selBox(){
+    if(!ROLE_SEL)return null;
+    return {r0:Math.min(ROLE_SEL.r0,ROLE_SEL.r1),r1:Math.max(ROLE_SEL.r0,ROLE_SEL.r1),
+            c0:Math.min(ROLE_SEL.c0,ROLE_SEL.c1),c1:Math.max(ROLE_SEL.c0,ROLE_SEL.c1)};
+  }
+  function paintRoleStat(all){
+    var el=document.getElementById('roleStat');if(!el)return;
+    var st=actorStats();
+    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员';
+  }
+  function paintRoleSel(){
+    var grid=document.getElementById('roleGrid');if(!grid)return;
+    var cells=grid.querySelectorAll('td[data-r]'),i;
+    for(i=0;i<cells.length;i++){
+      cells[i].classList.remove('sel');
+      cells[i].style.boxShadow='';
+    }
+    var b=selBox();if(!b)return;
+    for(i=0;i<cells.length;i++){
+      var r=+cells[i].getAttribute('data-r'),c=+cells[i].getAttribute('data-c');
+      if(r<b.r0||r>b.r1||c<b.c0||c>b.c1)continue;
+      // 整块只画一圈边：内部格子只铺淡色，边线按「是不是边界」逐格拼
+      var sh=[];
+      if(r===b.r0)sh.push('inset 0 2px 0 0 #ff5600');
+      if(r===b.r1)sh.push('inset 0 -2px 0 0 #ff5600');
+      if(c===b.c0)sh.push('inset 2px 0 0 0 #ff5600');
+      if(c===b.c1)sh.push('inset -2px 0 0 0 #ff5600');
+      cells[i].classList.add('sel');
+      if(sh.length)cells[i].style.boxShadow=sh.join(',');
+    }
+  }
+  function renderRoleGrid(){
+    var grid=document.getElementById('roleGrid');
+    if(!grid||!CAST)return;
+    var all=roleRowsAll();
+    ROLE_VIEW=all.filter(function(r){
+      var ok=true;
+      Object.keys(ROLE_FILTER).forEach(function(ci){
+        var v=ROLE_FILTER[ci];
+        if(v==null)return;
+        if(String(r[ROLE_COLS[+ci].k]==null?'':r[ROLE_COLS[+ci].k])!==v)ok=false;
+      });
+      return ok;
+    });
+    var h='<colgroup>'+ROLE_COLS.map(function(c){
+      return '<col style="width:'+c.w+'px">';}).join('')+'</colgroup>';
+    h+='<thead><tr>'+ROLE_COLS.map(function(c,i){
+      var on=ROLE_FILTER[i]!=null;
+      return '<th data-c="'+i+'" class="'+(on?'on':'')+'"><div class="th-in">'+c.t+
+        '<span class="th-f">'+(on?'筛选':'▾')+'</span></div></th>';
+    }).join('')+'</tr></thead>';
+    if(!ROLE_VIEW.length){
+      h+='<tbody><tr><td colspan="'+ROLE_COLS.length+'"><div class="role-empty">'+
+        (all.length?'没有符合筛选的角色（点表头可以取消筛选）':'还没有角色：先跑一次角色判定')+
+        '</div></td></tr></tbody>';
+    }else{
+      h+='<tbody>'+ROLE_VIEW.map(function(r,ri){
+        return '<tr data-r="'+ri+'" style="background:#'+r.color+'">'+ROLE_COLS.map(function(c,ci){
+          var v=r[c.k]==null?'':String(r[c.k]);
+          return '<td data-r="'+ri+'" data-c="'+ci+'" class="'+
+            (c.num?'num ':'')+(c.ro?'ro ':'')+(c.lock?'lock':'')+
+            '"><span class="cell" title="'+escCast(v)+'">'+escCast(v)+'</span></td>';
+        }).join('')+'</tr>';
+      }).join('')+'</tbody>';
+    }
+    grid.innerHTML=h;
+    paintRoleSel();
+    paintRoleStat(all);
+    paintRoleFill();
+    var msg=document.getElementById('roleMsg');
+    if(msg&&(ACTORS.unknown||[]).length){
+      var un=ACTORS.unknown;
+      msg.innerHTML='导入时这 '+un.length+' 个名字书里没有：<b>'+
+        un.slice(0,10).map(escCast).join('、')+(un.length>10?'…':'')+
+        '</b>。多半是写法不同（简称、全名），先在「称呼对应」里并成一个人再导。</b>';
+    }else if(msg){msg.innerHTML='';}
+  }
+  function paintRoleFill(){
+    var old=document.querySelector('.role-fill');if(old)old.remove();
+    var b=selBox(),grid=document.getElementById('roleGrid');
+    if(!b||!grid)return;
+    var td=grid.querySelector('td[data-r="'+b.r1+'"][data-c="'+b.c1+'"]');
+    if(!td||ROLE_COLS[b.c1].ro)return;
+    var tr=td.getBoundingClientRect();
+    var d=document.createElement('div');
+    d.className='role-fill';
+    d.style.left=(tr.right-6)+'px';
+    d.style.top=(tr.bottom-6)+'px';
+    document.body.appendChild(d);
+    d.onmousedown=function(ev){
+      ev.preventDefault();ev.stopPropagation();
+      var srcRows=[],srcN=b.r1-b.r0+1,i,to=-1;
+      for(i=b.r0;i<=b.r1;i++)srcRows.push(ROLE_VIEW[i]);
+      function move(e2){
+        var el=document.elementFromPoint(e2.clientX,e2.clientY);
+        var cell=el&&el.closest?el.closest('td[data-r]'):null;
+        if(!cell)return;
+        to=+cell.getAttribute('data-r');
+        d.style.top=(Math.max(tr.bottom-6,
+          cell.getBoundingClientRect().bottom-6))+'px';
+      }
+      function up(){
+        document.removeEventListener('mousemove',move);
+        document.removeEventListener('mouseup',up);
+        paintRoleFill();
+        if(to<=b.r1)return;
+        var filled=0,skipped=0;
+        for(var r=b.r1+1;r<=to;r++){
+          var src=srcRows[(r-b.r0)%srcN],tgt=ROLE_VIEW[r];
+          if(!src||!tgt)continue;
+          for(var c=b.c0;c<=b.c1;c++){
+            var col=ROLE_COLS[c];
+            if(col.lock||col.ro){skipped++;continue;}
+            setCell(r,c,src[col.k],true);filled++;
+          }
+        }
+        if(filled)ROLE_DIRTY=true;
+        renderRoleGrid();
+        stat(filled?('向下填充 '+filled+' 格'+(skipped?'（角色名与别名不参与）':'')):'没有可填的列',
+             filled?'var(--ok)':'var(--warn)');
+      }
+      document.addEventListener('mousemove',move);
+      document.addEventListener('mouseup',up);
+    };
+  }
+  function roleNameTaken(n,self){
+    var list=roleRowsAll(),i;
+    for(i=0;i<list.length;i++)if(list[i].name===n&&list[i].name!==self)return true;
+    var al=(ALIAS&&ALIAS.aliases)||{};
+    for(var k in al)if(k===n&&((al[k]||{}).to||k)!==self)return true;
+    return false;
+  }
+  function renameRole(old,nw){
+    if(!CAST)return;
+    Object.keys(CAST.chapters||{}).forEach(function(t){
+      var ch=CAST.chapters[t]||{};
+      (ch.cast||[]).forEach(function(e){if(e&&e.name===old)e.name=nw;});
+      var bl=ch.blocks||{};
+      Object.keys(bl).forEach(function(ln){
+        var b=bl[ln]||{};
+        if(b.pred===old)b.pred=nw;
+        if(b.suggest===old)b.suggest=nw;
+        if(b.cand&&b.cand.length)b.cand=b.cand.map(function(x){return x===old?nw:x;});
+      });
+    });
+    var al=(ALIAS&&ALIAS.aliases)||{};
+    Object.keys(al).forEach(function(k){
+      var v=al[k]||{};
+      if(((v.to)||k)!==old)return;
+      if(k===old){
+        delete al[k];
+        v.to=nw;al[nw]=v;
+      }else v.to=nw;
+    });
+    var asg=ACTORS.assign||{};
+    if(asg[old]!==undefined){asg[nw]=asg[old];delete asg[old];}
+    if(GENDERS[old]){GENDERS[nw]=GENDERS[old];delete GENDERS[old];}
+    if(ROLE_COLORS[old]){ROLE_COLORS[nw]=ROLE_COLORS[old];delete ROLE_COLORS[old];}
+    ROLE_DIRTY=true;
+  }
+  function setAliases(role,text){
+    var want=String(text||'').split(/[；;、,，]/).map(function(x){return x.trim();})
+      .filter(Boolean),bad=[];
+    var al=ALIAS.aliases||(ALIAS.aliases={});
+    aliasesOf(role).forEach(function(k){if(want.indexOf(k)<0)delete al[k];});
+    want.forEach(function(k){
+      if(k===role)return;
+      if(roleNameTaken(k,role)){bad.push(k);return;}
+      if(!al[k])al[k]={};
+      al[k].to=role;
+    });
+    if(bad.length)stat('这些名字已经属于别的角色，没写进去：'+bad.join('、'),'var(--warn)');
+    ROLE_DIRTY=true;
+  }
+  function setDesc(role,val){
+    Object.keys(CAST.chapters||{}).forEach(function(t){
+      ((CAST.chapters[t]||{}).cast||[]).forEach(function(e){
+        if(e&&e.name===role)e.desc=val;
+      });
+    });
+    ROLE_DIRTY=true;
+  }
+  function setCell(r,c,val,silent){
+    var row=ROLE_VIEW[r];if(!row)return;
+    var col=ROLE_COLS[c],name=row.name;
+    val=String(val==null?'':val).trim();
+    if(col.ro)return;
+    if(col.k==='name'){
+      if(!val||val===name){if(!silent)renderRoleGrid();return;}
+      if(roleNameTaken(val,name)){
+        stat('「'+val+'」已经有人用了，角色名不能重复','var(--warn)');
+        if(!silent)renderRoleGrid();
+        return;
+      }
+      renameRole(name,val);
+    }else if(col.k==='alias'){
+      setAliases(name,val);
+    }else if(col.k==='actor'){
+      if(!ACTORS.assign)ACTORS.assign={};
+      if(val)ACTORS.assign[name]=val;else delete ACTORS.assign[name];
+      ROLE_DIRTY=true;
+    }else if(col.k==='gender'){
+      if(val&&val!=='男'&&val!=='女'){
+        stat('性别只填「男」或「女」；没定就留空，画本里也就不写','var(--warn)');
+        if(!silent)renderRoleGrid();
+        return;
+      }
+      if(val)GENDERS[name]=val;else delete GENDERS[name];
+      ROLE_DIRTY=true;
+    }else if(col.k==='desc'){
+      setDesc(name,val);
+    }
+    if(!silent)renderRoleGrid();
+  }
+  function editCell(r,c){
+    var grid=document.getElementById('roleGrid');
+    var td=grid&&grid.querySelector('td[data-r="'+r+'"][data-c="'+c+'"]');
+    if(!td||td.classList.contains('ro'))return;
+    var row=ROLE_VIEW[r];if(!row)return;
+    var cur=roleVal(r,c);
+    td.classList.add('edit');
+    td.innerHTML='<input type="text" value="'+escCast(cur)+'">';
+    var inp=td.querySelector('input');
+    inp.focus();inp.select();
+    var done=false;
+    function finish(ok){
+      if(done)return;done=true;
+      var v=ok?inp.value:null;
+      td.classList.remove('edit');
+      if(ok)setCell(r,c,v);
+      else renderRoleGrid();
+    }
+    inp.onkeydown=function(ev){
+      if(ev.key==='Enter'){ev.preventDefault();finish(true);}
+      else if(ev.key==='Escape'){ev.preventDefault();finish(false);}
+      else if(ev.key==='Tab'){
+        ev.preventDefault();finish(true);
+        ROLE_SEL={r0:r,c0:Math.min(c+1,ROLE_COLS.length-1),
+                  r1:r,c1:Math.min(c+1,ROLE_COLS.length-1)};
+        paintRoleSel();paintRoleFill();
+      }
+    };
+    inp.onblur=function(){finish(true);};
+  }
+  function tsvOfSel(){
+    var b=selBox();if(!b)return '';
+    var out=[];
+    for(var r=b.r0;r<=b.r1;r++){
+      var line=[];
+      for(var c=b.c0;c<=b.c1;c++)line.push(roleVal(r,c));
+      out.push(line.join('\\t'));
+    }
+    return out.join('\\n');
+  }
+  function fillFromTSV(text){
+    var b=selBox();if(!b)return;
+    var rows=String(text||'').replace(/\\r\\n?/g,'\\n').replace(/\\n$/,'').split('\\n');
+    var filled=0,skipped=0,blocked=0;
+    rows.forEach(function(line,ri){
+      var cells=line.split('\\t');
+      if(cells.length===1&&line.indexOf(',')>=0)cells=line.split(',');
+      cells.forEach(function(v,ci){
+        var r=b.r0+ri,c=b.c0+ci;
+        if(r>=ROLE_VIEW.length)return;
+        if(c>=ROLE_COLS.length){skipped++;return;}
+        var col=ROLE_COLS[c];
+        if(col.lock||col.ro){blocked++;return;}
+        if(!String(v==null?'':v).trim())return;
+        setCell(r,c,v,true);filled++;
+      });
+    });
+    if(filled)ROLE_DIRTY=true;
+    renderRoleGrid();
+    stat('填入 '+filled+' 格'+(blocked?('；角色名与别名只能一格一格改，跳过 '+blocked+' 格'):''),
+         blocked?'var(--warn)':'var(--ok)');
+  }
+  function openRoleFilter(ci,th){
+    var pop=document.getElementById('roleFilterPop');if(!pop)return;
+    var all=roleRowsAll(),cnt={},total=0;
+    all.forEach(function(r){
+      var v=String(r[ROLE_COLS[ci].k]==null?'':r[ROLE_COLS[ci].k]);
+      cnt[v]=(cnt[v]||0)+1;total++;
+    });
+    var keys=Object.keys(cnt).sort(function(a,b){
+      if(ROLE_COLS[ci].num)return (parseFloat(b)||0)-(parseFloat(a)||0);
+      return a.localeCompare(b,'zh');
+    });
+    var h='<div class="rf-item rf-all" data-v="">显示全部 <span class="rf-n">'+total+'</span></div>';
+    keys.slice(0,80).forEach(function(k){
+      var on=ROLE_FILTER[ci]==null||ROLE_FILTER[ci]===k;
+      h+='<div class="rf-item" data-v="'+escCast(k)+'"><span>'+(on?'●':'○')+'</span>'+
+        '<span>'+(k||'（空）')+'</span><span class="rf-n">'+cnt[k]+'</span></div>';
+    });
+    pop.innerHTML=h;
+    var r=th.getBoundingClientRect();
+    pop.style.left=Math.max(8,Math.min(r.left,innerWidth-196))+'px';
+    pop.style.top=(r.bottom+4)+'px';
+    pop.hidden=false;
+    pop.querySelectorAll('.rf-item').forEach(function(it){
+      it.onclick=function(){
+        var v=it.getAttribute('data-v');
+        if(v==='')delete ROLE_FILTER[ci];
+        else ROLE_FILTER[ci]=v;
+        pop.hidden=true;renderRoleGrid();
+      };
+    });
+    setTimeout(function(){
+      document.addEventListener('mousedown',function close(ev){
+        if(!pop.contains(ev.target)&&ev.target!==th){
+          pop.hidden=true;document.removeEventListener('mousedown',close);
+        }
+      });
+    },0);
+  }
+  // 无引擎通道时也能把表格渲染出来对版式（与 __loadReview 同类，不影响正常使用）
+  window.__rolePreview=function(o){
+    o=o||{};
+    CAST=o.cast||{chapters:{}};
+    ACTORS={version:1,assign:o.actors||{},unknown:o.unknown||[]};
+    GENDERS=o.genders||{};ROLE_COLORS=o.colors||{};
+    ALIAS=o.alias||{aliases:{}};
+    if(o.pane)showPane(o.pane);
+    renderRoleGrid();roleGridEvents();
+    return roleRowsAll().length;
+  };
+  function roleGridEvents(){
+    var grid=document.getElementById('roleGrid');
+    if(!grid||grid.getAttribute('data-bound'))return;
+    grid.setAttribute('data-bound','1');
+    var dragging=false,anchor=null;
+    grid.addEventListener('mousedown',function(ev){
+      var th=ev.target.closest?ev.target.closest('th'):null;
+      if(th){openRoleFilter(+th.getAttribute('data-c'),th);ev.preventDefault();return;}
+      var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
+      if(!td)return;
+      if(td.classList.contains('edit'))return;
+      var r=+td.getAttribute('data-r'),c=+td.getAttribute('data-c');
+      if(ev.shiftKey&&ROLE_SEL){
+        ROLE_SEL.r1=r;ROLE_SEL.c1=c;
+      }else{
+        ROLE_SEL={r0:r,c0:c,r1:r,c1:c};
+        anchor={r:r,c:c};
+      }
+      dragging=true;
+      paintRoleSel();paintRoleFill();
+      ev.preventDefault();
+    });
+    grid.addEventListener('mousemove',function(ev){
+      if(!dragging||!anchor)return;
+      var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
+      if(!td)return;
+      var r=+td.getAttribute('data-r'),c=+td.getAttribute('data-c');
+      if(r===ROLE_SEL.r1&&c===ROLE_SEL.c1)return;
+      ROLE_SEL.r0=anchor.r;ROLE_SEL.c0=anchor.c;ROLE_SEL.r1=r;ROLE_SEL.c1=c;
+      paintRoleSel();
+    });
+    document.addEventListener('mouseup',function(){dragging=false;anchor=null;paintRoleFill();});
+    grid.addEventListener('dblclick',function(ev){
+      var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
+      if(!td)return;
+      editCell(+td.getAttribute('data-r'),+td.getAttribute('data-c'));
+    });
+    grid.addEventListener('keydown',function(ev){
+      if(ev.target.tagName==='INPUT')return;
+      var b=selBox();if(!b)return;
+      var r=b.r1,c=b.c1,moved=false;
+      if(ev.key==='ArrowDown'){r=Math.min(r+1,ROLE_VIEW.length-1);moved=true;}
+      else if(ev.key==='ArrowUp'){r=Math.max(r-1,0);moved=true;}
+      else if(ev.key==='ArrowRight'){c=Math.min(c+1,ROLE_COLS.length-1);moved=true;}
+      else if(ev.key==='ArrowLeft'){c=Math.max(c-1,0);moved=true;}
+      else if(ev.key==='Enter'){editCell(b.r0,b.c0);ev.preventDefault();return;}
+      else if(ev.key==='Tab'){c=Math.min(c+1,ROLE_COLS.length-1);moved=true;}
+      if(moved){
+        ev.preventDefault();
+        ROLE_SEL={r0:r,c0:c,r1:r,c1:c};
+        paintRoleSel();paintRoleFill();
+      }
+    });
+    grid.addEventListener('copy',function(ev){
+      if(!ROLE_SEL)return;
+      ev.preventDefault();
+      var t=tsvOfSel();
+      if(ev.clipboardData){ev.clipboardData.setData('text/plain',t);}
+      stat('已复制 '+t.split('\\n').length+' 行','var(--ok)');
+    });
+    grid.addEventListener('paste',function(ev){
+      if(!ROLE_SEL)return;
+      ev.preventDefault();
+      var t=(ev.clipboardData&&ev.clipboardData.getData('text/plain'))||'';
+      if(t)fillFromTSV(t);
+    });
+  }
+
   function renderCast(){
     if(!CAST)return;
     var s=CAST.stats||{},manual=castManualCount();
@@ -2613,8 +3036,7 @@ JS = """
       '</b> ｜ 交替推断 <b>'+inferred+'</b> ｜ 待你改 <b>'+manual+'</b>';
     var nv=document.getElementById('navLine');if(nv)nv.textContent=manual||'';
     paintCastFoot();
-    renderCastRoles();
-    renderActors();
+    renderRoleGrid();roleGridEvents();
     var sel=document.getElementById('castChapter');
     var keys=Object.keys(CAST.chapters);
     if(!sel||!keys.length)return;
@@ -2802,7 +3224,16 @@ JS = """
       .then(function(){
         return native('migao.fs.writeText',{path:aliasPath(),text:JSON.stringify(ALIAS,null,2)});
       })
-      .then(function(){stat('已保存','var(--ok)');return true;})
+      .then(function(){
+        return writeJson(genderPath(),{version:1,genders:GENDERS});
+      })
+      .then(function(){
+        var cols={};
+        Object.keys(ROLE_COLORS).forEach(function(k){cols[k]=ROLE_COLORS[k];});
+        return writeJson(colorPath(),{version:1,colors:cols});
+      })
+      .then(function(){return saveActors();})
+      .then(function(){ROLE_DIRTY=false;stat('已保存','var(--ok)');return true;})
       .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
   }
   // 页脚说明：只在「全书还没判」时露出判全书的入口，平时它是一行小字。
@@ -2842,20 +3273,20 @@ JS = """
   if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
   if(castSaveBtn)castSaveBtn.onclick=saveCast;
-  // 演员分配：CSV 选文件 / 表格复制粘贴，两条路都只认「角色,演员」两列。
-  var actorPickBtn=document.getElementById('actorPick');
-  if(actorPickBtn)actorPickBtn.onclick=function(){
+  // 整张角色表就是编辑面：导入分配表只是批量填「声音演员」这一列。
+  var rolePickBtn=document.getElementById('roleActorPick');
+  if(rolePickBtn)rolePickBtn.onclick=function(){
     if(!PROJ){stat('先建一个项目，再把分配表导进来','var(--warn)');return;}
     native('native-sdk.dialog.openFile',{title:'选演员分配表（CSV：角色,演员）',allowMultiple:false})
       .then(function(files){
         var p=files&&files[0];if(!p)return;
-        if(/\\.(xlsx|xls)$/i.test(p)){
-          stat('Excel 表先在 Excel 里「另存为 CSV UTF-8」再导；也可以直接从表里复制两列，贴到下面那个框里','var(--warn)');
+        if(/\.(xlsx|xls)$/i.test(p)){
+          stat('xlsx 先在 Excel 里「另存为 CSV UTF-8」再导；也可以直接从表里复制两列贴进来','var(--warn)');
           return;
         }
         return native('migao.fs.readText',{path:p}).then(function(r){
           if(!r||!r.ok)throw new Error('read-failed');
-          if(String(r.text||'').indexOf('\\uFFFD')>=0){
+          if(String(r.text||'').indexOf('\uFFFD')>=0){
             stat('这个 CSV 不是 UTF-8，中文会乱码：在 Excel 里另存为「CSV UTF-8」，或直接复制两列贴进来','var(--warn)');
             return;
           }
@@ -2863,13 +3294,33 @@ JS = """
         });
       }).catch(function(e){stat('导入失败：'+((e&&e.message)||e),'var(--warn)');});
   };
-  var actorPasteGo=document.getElementById('actorPasteGo');
-  if(actorPasteGo)actorPasteGo.onclick=function(){
-    var ta=document.getElementById('actorPaste');
-    var box=document.getElementById('actorPasteBox');
-    Promise.resolve(actorImport(ta?ta.value:'')).then(function(){
-      if(ta)ta.value='';
-      if(box)box.open=false;
+  var rolePasteBtn=document.getElementById('roleActorPaste');
+  var rolePasteBox=document.getElementById('rolePasteBox');
+  if(rolePasteBtn)rolePasteBtn.onclick=function(){
+    if(rolePasteBox)rolePasteBox.hidden=!rolePasteBox.hidden;
+    if(rolePasteBox&&!rolePasteBox.hidden){
+      var ta=document.getElementById('rolePasteText');
+      if(ta)ta.focus();
+    }
+  };
+  var rolePasteGo=document.getElementById('rolePasteGo');
+  if(rolePasteGo)rolePasteGo.onclick=function(){
+    var ta=document.getElementById('rolePasteText');
+    if(!ta||!ta.value.trim()){stat('先把两列贴进来','var(--warn)');return;}
+    actorImport(ta.value).then(function(){
+      ta.value='';
+      if(rolePasteBox)rolePasteBox.hidden=true;
+    });
+  };
+  // 同步：先落盘再让引擎重写画本。改了的格子在「同步」之前只存在内存里。
+  var roleSyncBtn=document.getElementById('roleSync');
+  if(roleSyncBtn)roleSyncBtn.onclick=function(){
+    if(!PROJ||!CAST){stat('角色判定还没出，先跑一次','var(--warn)');return;}
+    if(JOB.busy){stat('正在生成中，等这一步跑完再同步','var(--warn)');return;}
+    stat('先把角色表存下来…','var(--ink-60)');
+    saveCast().then(function(ok){
+      if(!ok)return;
+      runJob('render');
     });
   };
   var castLineSaveBtn=document.getElementById('castLineSave');
@@ -4142,7 +4593,7 @@ JS = """
     paintReviewGate();
     if(p!=='review')closeCard();
     if(p==='review')renderManuscript();
-    else if(p==='cast'){if(CAST){renderCastRoles();renderActors();}else loadCastForProject();}
+    else if(p==='cast'){if(CAST){renderRoleGrid();roleGridEvents();}else loadCastForProject();}
     else if(p==='castline'){if(CAST)renderCast();else loadCastForProject();}
     else if(p==='files')renderFiles();
     else if(p==='manual')renderManual();

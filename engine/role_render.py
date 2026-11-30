@@ -11,9 +11,6 @@
 配色按角色名稳定派生，不写死书名、不写死角色；深浅两套底色都保证字可读。
 """
 import colorsys
-import csv
-import hashlib
-import io
 import os
 import re
 import zipfile
@@ -24,8 +21,85 @@ import docx_comment as DC
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-def color_map(result):
-    """{角色名: (字色HEX, 底色HEX)}，同名全书一致。"""
+def role_hue(name):
+    """角色名 → 色相。djb2，和页面 castColor 同一套，两边算出来才是同一个颜色。"""
+    h = 0
+    for ch in str(name):
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return h % 360
+
+
+def _hsl_hex(hdeg, sat, light):
+    r, g, b = colorsys.hls_to_rgb((hdeg % 360) / 360.0, light, sat)
+    return "%02X%02X%02X" % (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
+_LABEL_RE = re.compile(r"^\s*【([^】]{1,60})】")
+
+
+def parse_label(s):
+    """【德亚-男】【德亚-张三-男-OS】→ (德亚, 男)。
+
+    原稿里的角色前缀是性别的现成真值：判定缓存里 gender 长期是空的，但用户
+    手上这份稿子每一句都写着 -男/-女。拿它当证据比让模型猜准得多。
+    """
+    m = _LABEL_RE.match(str(s or ""))
+    if not m:
+        return "", ""
+    parts = m.group(1).split("-")
+    name = (parts[0] or "").strip()
+    g = ""
+    for p in parts[1:]:
+        p = p.strip()
+        if p in ("男", "女"):
+            g = p
+    return name, g
+
+
+def scan_genders(data):
+    """从原稿段落前缀里投票出「角色 → 性别」，只收有性别的。"""
+    votes = {}
+    for ch in (data or {}).get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            name, g = parse_label(p.get("text") or p.get("clean") or "")
+            if name and g:
+                votes.setdefault(name, {}).setdefault(g, 0)
+                votes[name][g] += 1
+    out = {}
+    for name, cnt in votes.items():
+        out[name] = sorted(cnt.items(), key=lambda kv: -kv[1])[0][0]
+    return out
+
+
+def scan_genders_docx(path):
+    """docx 原稿里扫性别：段落内跨 run 的【德亚-男】拼起来再认。"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("word/document.xml").decode("utf-8")
+    except Exception:
+        return {}
+    paras = []
+    for seg in re.split(r"</w:p>", xml):
+        t = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", seg, re.S))
+        if t:
+            paras.append({"text": t})
+    return scan_genders({"chapters": [{"paragraphs": paras}]})
+
+
+def make_color(name):
+    """(字色, 底色)：浅底 + 同色系深字，画本与角色表共用。"""
+    h = role_hue(name)
+    return _hsl_hex(h, 0.52, 0.34), _hsl_hex(h, 0.55, 0.92)
+
+
+def color_map(result, saved=None):
+    """{角色名: (字色HEX, 底色HEX)}，同名全书一致。
+
+    saved 是项目里的色表（{角色: {fg,bg}}）：有就沿用。颜色按名字派生的话，
+    用户在页面里改一次名，全书这个人的底色就全跳了——所以第一次生成后存下来，
+    以后改名、重出都认这份。调用方用 `set(colors) - set(saved)` 拿新增项写回。
+    """
+    saved = saved or {}
     names = set()
     for ch in result["chapters"].values():
         for b in ch["blocks"].values():
@@ -33,24 +107,83 @@ def color_map(result):
                 names.add(b["pred"])
     out = {}
     for name in sorted(names):
-        h = int(hashlib.sha256(name.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
-        r, g, b = colorsys.hls_to_rgb(h, 0.34, 0.52)
-        fg = "%02X%02X%02X" % (int(r * 255), int(g * 255), int(b * 255))
-        r, g, b = colorsys.hls_to_rgb(h, 0.92, 0.55)
-        bg = "%02X%02X%02X" % (int(r * 255), int(g * 255), int(b * 255))
-        out[name] = (fg, bg)
+        s = saved.get(name)
+        if isinstance(s, dict) and s.get("fg") and s.get("bg"):
+            out[name] = (str(s["fg"]).upper(), str(s["bg"]).upper())
+            continue
+        out[name] = make_color(name)
     return out
 
 
-def _prefix_run(who, gender, is_os, colors):
-    fg, bg = colors.get(who, ("333333", "F2F2F2"))
-    suffix = "-%s" % gender if gender else ""
+def label_of(who, actor, gender, is_os):
+    """【角色-演员-性别-OS】，空的那段整段省掉。
+
+    用户 2026-11-30 定的写法：演员是配音统筹后补的，没定演员就是【德亚-男】，
+    没定性别就不带性别——不拿演员的字去猜，也不填占位符。
+    """
+    parts = [str(who)]
+    if actor:
+        parts.append(str(actor))
+    if gender:
+        parts.append(str(gender))
     if is_os:
-        suffix += "-OS"
-    label = "【%s%s】" % (escape(str(who)), escape(str(suffix)))
+        parts.append("OS")
+    return "【%s】" % "-".join(parts)
+
+
+def _prefix_run(label, who, colors):
+    fg, bg = colors.get(who, ("333333", "F2F2F2"))
     return ('<w:r><w:rPr><w:color w:val="%s"/><w:shd w:val="clear" '
             'w:color="auto" w:fill="%s"/></w:rPr>'
-            '<w:t xml:space="preserve">%s</w:t></w:r>') % (fg, bg, label)
+            '<w:t xml:space="preserve">%s</w:t></w:r>') % (fg, bg, escape(label))
+
+
+def _take_label(node, W, limit=60):
+    """把段首已有的【…】从各 run 里摘掉（跨 run 也认）。
+
+    原稿本来就带【德亚-男】的角色前缀（6647 处），只在没有前缀的段前插会让
+    这批块永远拿不到演员。摘掉旧的、统一按新写法插一条，格式与配色才一致。
+    返回 (是否摘到, 旧前缀里的性别)——旧前缀是性别的唯一现成证据，不能跟着丢掉。
+    """
+    seq, buf = [], ""
+    for r in node.findall(W + "r"):
+        for t in r.findall(W + "t"):
+            seq.append((t, t.text or ""))
+            buf += t.text or ""
+        if "】" in buf:
+            break
+    s = buf.lstrip()
+    if not s.startswith("【"):
+        return False, ""
+    end = s.find("】")
+    if end < 0 or end + 1 > limit:
+        return False, ""
+    g = ""
+    for part in s[1:end].split("-")[1:]:
+        part = part.strip()
+        if part in ("男", "女"):
+            g = part
+    drop = (len(buf) - len(s)) + end + 1
+    for t, txt in seq:
+        if drop <= 0:
+            break
+        if len(txt) <= drop:
+            t.text = ""
+            drop -= len(txt)
+        else:
+            t.text = txt[drop:]
+            drop = 0
+    return True, g
+
+
+def _gender_of(e, actor=None):
+    """只认角色性别。
+
+    旧代码在性别判不出来时拿 `cv` 的首字顶替（cv 是演员名，会变成 -张）；
+    cv 恒为空时看不出来，有了演员就是错的前缀。现在不兜底，没有就不写。
+    """
+    g = str((e or {}).get("gender") or "")
+    return "男" if "男" in g else ("女" if "女" in g else "")
 
 
 def _by_line(comments):
@@ -64,10 +197,13 @@ def _by_line(comments):
     return out
 
 
-def write_painted_docx(script_path, result, out_path, comments=None):
-    """复制原稿全部部件，仅在对白段首插一个着色前缀 run。返回插入数。
+def write_painted_docx(script_path, result, out_path, comments=None,
+                       actors=None, colors=None, genders=None):
+    """复制原稿全部部件，只在每个对白段首放一个着色前缀 run。返回写入数。
 
     comments=[{line, text}] 时顺带贴批注（锚在整段上，原稿自带的批注不动）。
+    actors 是展开后的「角色 → 演员」，colors 是稳定色表算出来的配色
+    （不传就现算，重出时颜色会跳）。
     """
     import xml.etree.ElementTree as ET
     ET.register_namespace("w", W[1:-1])
@@ -80,7 +216,8 @@ def write_painted_docx(script_path, result, out_path, comments=None):
     for ch in result["chapters"].values():
         for ln, b in ch["blocks"].items():
             blocks[int(ln)] = b
-    colors = color_map(result)
+    colors = colors or color_map(result)
+    actors = actors or {}
     names = {}
     for ch in result["chapters"].values():
         for e in ch.get("cast") or []:
@@ -89,18 +226,22 @@ def write_painted_docx(script_path, result, out_path, comments=None):
     inserted = 0
     for idx, node in enumerate(paras, 1):
         b = blocks.get(idx)
-        # 原稿已带【角色-性别】前缀的块不再插，避免重复；它的颜色本来就在源 run 里。
-        if not b or not b.get("pred") or b["pred"] == "未定" or b.get("labeled"):
+        if not b or not b.get("pred") or b["pred"] == "未定":
             continue
-        if b["pred"] in names:
-            label = re.sub(r"[^A-Za-z\u4e00-\u9fa5]", "", str(names[b["pred"]].get("cv") or ""))[:2]
-            gender = str(names[b["pred"]].get("gender") or "")
-            gender = "男" if "男" in gender else ("女" if "女" in gender else label[:1])
-        else:
-            gender = ""
+        who = b["pred"]
+        e = names.get(who) or {}
+        lab = label_of(who, actors.get(who) or e.get("actor"),
+                       (genders or {}).get(who) or _gender_of(e) or old_g,
+                       b.get("kind") == "inner")
+        # 原稿自带【德亚-男】的块：先摘掉旧前缀再按新写法插回去，否则演员永远
+        # 进不去（6647 段都走这条）。摘不到（形态异常）就跳过，不叠两条前缀。
+        old_g = ""
+        if b.get("labeled"):
+            ok, old_g = _take_label(node, W)
+            if not ok:
+                continue
         frag = ('<root xmlns:w="%s">' % W[1:-1]
-                + _prefix_run(b["pred"], gender, b["kind"] == "inner", colors)
-                + "</root>")
+                + _prefix_run(lab, who, colors) + "</root>")
         r = list(ET.fromstring(frag))[0]
         ppr = node.find(W + "pPr")
         node.insert(1 if ppr is not None else 0, r)
@@ -195,7 +336,25 @@ def _flat_para(text, prefix_xml="", heading=False, cid=None):
             + '</w:t></w:r>' + c1 + '</w:p>')
 
 
-def write_painted_flat_docx(data, result, out_path, comments=None):
+def _strip_label_text(s, limit=60):
+    """纯文本里的段首【…】摘掉，返回 (正文, 旧前缀里的性别)。"""
+    raw = str(s or "")
+    head = raw.lstrip()
+    if not head.startswith("【"):
+        return raw, ""
+    end = head.find("】")
+    if end < 0 or end + 1 > limit:
+        return raw, ""
+    g = ""
+    for part in head[1:end].split("-")[1:]:
+        part = part.strip()
+        if part in ("男", "女"):
+            g = part
+    return head[end + 1:].lstrip(), g
+
+
+def write_painted_flat_docx(data, result, out_path, comments=None,
+                            actors=None, colors=None, genders=None):
     """txt/md/doc/odt 没有 OOXML 底本：按同一套角色前缀重排成可打开的画本。
 
     comments=[{line, text}] 时把批注一并写进包里（这类来源没有原稿批注）。
@@ -204,7 +363,8 @@ def write_painted_flat_docx(data, result, out_path, comments=None):
     for ch in result.get("chapters", {}).values():
         for ln, b in ch.get("blocks", {}).items():
             blocks[str(ln)] = b
-    colors = color_map(result)
+    colors = colors or color_map(result)
+    actors = actors or {}
     names = {}
     for ch in result.get("chapters", {}).values():
         for e in ch.get("cast") or []:
@@ -218,21 +378,22 @@ def write_painted_flat_docx(data, result, out_path, comments=None):
     body, inserted = [], 0
     for ch in data.get("chapters") or []:
         for p in ch.get("paragraphs") or []:
-            prefix = ""
+            prefix, text = "", p.get("clean") or p.get("text") or ""
             b = blocks.get(str(p.get("line")))
-            if b and b.get("pred") and b["pred"] != "未定" and not b.get("labeled"):
+            if b and b.get("pred") and b["pred"] != "未定":
                 who = b["pred"]
-                if who in names:
-                    label = re.sub(r"[^A-Za-z\u4e00-\u9fa5]", "",
-                                   str(names[who].get("cv") or ""))[:2]
-                    gender = str(names[who].get("gender") or "")
-                    gender = "男" if "男" in gender else ("女" if "女" in gender else label[:1])
-                else:
-                    gender = ""
-                prefix = _prefix_run(who, gender, b.get("kind") == "inner", colors)
+                e = names.get(who) or {}
+                lab = label_of(who, actors.get(who) or e.get("actor"),
+                               (genders or {}).get(who) or _gender_of(e),
+                               b.get("kind") == "inner")
+                if b.get("labeled"):
+                    text, old_g = _strip_label_text(text)
+                    if old_g and not ((genders or {}).get(who) or _gender_of(e)):
+                        lab = label_of(who, actors.get(who) or e.get("actor"),
+                                       old_g, b.get("kind") == "inner")
+                prefix = _prefix_run(lab, who, colors)
                 inserted += 1
-            body.append(_flat_para(p.get("clean") or p.get("text") or "",
-                                   prefix, bool(p.get("sep")),
+            body.append(_flat_para(text, prefix, bool(p.get("sep")),
                                    cid_of.get(int(p.get("line") or 0))))
     sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
@@ -256,13 +417,12 @@ def write_painted_flat_docx(data, result, out_path, comments=None):
     return inserted
 
 
-def write_role_csv(result, out_path, table=None, actors=None):
-    """全书角色分配表；台词数与出场章数从同一份判定结果统计。
+def role_rows(result, table=None, actors=None, colors=None, genders=None):
+    """整张角色表的行数据，页面与 xlsx 共用一套口径。
 
-    table 给定时把「同一人的其他叫法」写进别名列；其中原文写错的那种标出
-    「原文误写」，与画本里的批注对上号——用户在表里也能一眼看到要改哪里。
-    actors 是「角色 → 演员」，来自项目里的演员分配；它不存进判定缓存，
-    每次出稿现并，所以后补演员、换演员都不需要重判，也不会被判定覆盖。
+    返回 [{name, actor, gender, level, desc, lines, chapters, color, alias, bad}]，
+    顺序是「档位 → 台词多的在前」，与页面一致。台词数与出场章数从同一份判定
+    结果统计，不另存——判定重跑之后这两个数才跟着变。
     """
     rows, seen = {}, {}
     for title, ch in result["chapters"].items():
@@ -277,27 +437,50 @@ def write_role_csv(result, out_path, table=None, actors=None):
             r = rows.setdefault(who, {"lines": 0, "chapters": set()})
             r["lines"] += 1
             r["chapters"].add(title)
-    colors = color_map(result)
+    colors = colors or color_map(result)
     alias = {}
     if table is not None:
         for a, v in (table.aliases or {}).items():
             to = v.get("to") or a
-            mark = "（原文误写）" if v.get("bad") else ""
-            alias.setdefault(to, []).append(a + mark)
-    fields = ["序号", "CV", "角色名", "性别", "层级", "角色描述",
-              "台词数", "出场章数", "配色HEX", "别名"]
-    with io.open(out_path, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(fields)
-        for i, nm in enumerate(sorted(rows), 1):
-            e = seen.get(nm) or {}
-            r = rows[nm]
-            cv = (actors or {}).get(nm) or e.get("cv") or ""
-            w.writerow([i, cv, nm, e.get("gender") or "",
-                        e.get("level") or "", e.get("desc") or "",
-                        r["lines"], len(r["chapters"]), colors.get(nm, ("", ""))[0],
-                        "；".join(alias.get(nm) or [])])
-    return len(rows)
+            alias.setdefault(to, []).append(a)
+    order = {"主角": 0, "双主角": 0, "主要配角": 1, "配角": 2, "次要配角": 2,
+             "龙套": 3, "系统声部": 4}
+    out = []
+    for nm in rows:
+        e = seen.get(nm) or {}
+        r = rows[nm]
+        lv = e.get("level") or ""
+        out.append({"name": nm,
+                    "actor": (actors or {}).get(nm) or e.get("actor") or "",
+                    "gender": (genders or {}).get(nm) or _gender_of(e),
+                    "level": lv,
+                    "desc": e.get("desc") or "",
+                    "lines": r["lines"],
+                    "chapters": len(r["chapters"]),
+                    "color": colors.get(nm, ("333333", "F2F2F2"))[1],
+                    "alias": "；".join(alias.get(nm) or [])})
+    out.sort(key=lambda x: (order.get(x["level"], 9), -x["lines"], x["name"]))
+    return out
+
+
+ROLE_HEADER = ["角色名", "声音演员", "性别", "角色描述", "台词数", "出场章数", "别名"]
+
+
+def write_role_xlsx(result, out_path, table=None, actors=None, colors=None, genders=None):
+    """全书角色表（xlsx）。没有序号、没有配色 HEX 列——序号在表里没用，配色
+
+    直接染在整行上，和画本里这个人的底色一致，一眼对得上。
+    """
+    import xlsx_out
+    rows = role_rows(result, table, actors, colors, genders)
+    return xlsx_out.write_sheet(
+        out_path, ROLE_HEADER,
+        [[r["name"], r["actor"], r["gender"], r["desc"], r["lines"],
+          r["chapters"], r["alias"]] for r in rows],
+        fills=[r["color"] for r in rows],
+        widths=[18, 14, 7, 58, 9, 10, 26],
+        num_cols=(4, 5),
+        sheet="角色表")
 
 
 def selftest():
@@ -306,17 +489,39 @@ def selftest():
         "blocks": {"2": {"line": 2, "kind": "mixed", "pred": "甲"}}}}}
     c = color_map(result)
     assert c["甲"][0] and len(c["甲"][0]) == 6
-    assert re.match(r"<w:r>", _prefix_run("甲", "男", False, c))
+    # 前缀：演员、性别、OS 各自可有可无，空的那段整段不出现
+    assert label_of("德亚", "张三", "男", False) == "【德亚-张三-男】"
+    assert label_of("德亚", "", "男", False) == "【德亚-男】"
+    assert label_of("德亚", "张三", "", False) == "【德亚-张三】"
+    assert label_of("德亚", "", "", True) == "【德亚-OS】"
+    assert label_of("德亚", "张三", "女", True) == "【德亚-张三-女-OS】"
+    # 性别判不出来就不写，不拿 cv（演员名）的首字顶替
+    assert _gender_of({"gender": ""}) == "" and _gender_of({"gender": "女性"}) == "女"
+    assert re.match(r"<w:r>", _prefix_run(label_of("甲", "张三", "男", False), "甲", c))
+    assert "【甲-张三-男】" in _prefix_run(label_of("甲", "张三", "男", False), "甲", c)
+    # 稳定色表：给了就沿用，改名不掉色
+    c2 = color_map(result, {"甲": {"fg": "112233", "bg": "AABBCC"}})
+    assert c2["甲"] == ("112233", "AABBCC"), c2["甲"]
     import tempfile
     flat = os.path.join(tempfile.gettempdir(), "role_render_flat_selftest.docx")
     n = write_painted_flat_docx(
         {"chapters": [{"title": "测试", "paragraphs": [
             {"line": 2, "text": "甲开口。", "clean": "甲开口。"}]}]},
-        result, flat)
+        result, flat, actors={"甲": "张三"})
     assert n == 1 and zipfile.is_zipfile(flat)
     with zipfile.ZipFile(flat) as z:
-        assert "【甲" in z.read("word/document.xml").decode("utf-8")
+        assert "【甲-张三-男】" in z.read("word/document.xml").decode("utf-8")
     os.remove(flat)
+
+    # 原稿自带旧前缀【甲-男】：先摘掉再按新写法插一条，不能叠成两条
+    import xml.etree.ElementTree as ET
+    ET.register_namespace("w", W[1:-1])
+    para = ET.fromstring('<w:p xmlns:w="%s"><w:r><w:rPr><w:color w:val="1F4E79"/>'
+                         '</w:rPr><w:t>【甲-男】</w:t></w:r><w:r><w:t>甲开口。</w:t></w:r></w:p>'
+                         % W[1:-1])
+    assert _take_label(para, W)
+    texts = [t.text or "" for t in para.iter(W + "t")]
+    assert texts[0] == "" and texts[1] == "甲开口。", texts
 
     # 批注：贴在原文写错的那一段上，正文文字一个不改，包里四件套齐（含 rels/类型）
     flat2 = os.path.join(tempfile.gettempdir(), "role_render_flat_comment.docx")
@@ -336,16 +541,23 @@ def selftest():
         assert "CommentReference" in z.read("word/styles.xml").decode("utf-8")
     os.remove(flat2)
 
-    # 角色表：别名列写出「原文误写」，与画本批注对得上
+    # 角色表：xlsx，七列不带序号与配色 HEX，整行染这个角色的底色
     class _T(object):
         aliases = {"梅维斯": {"to": "梅薇丝", "bad": {"form": "梅维斯"}}}
-    csv_path = os.path.join(tempfile.gettempdir(), "role_render_selftest.csv")
-    write_role_csv({"chapters": {"测试": {"cast": [], "blocks": {
-        "1": {"pred": "梅薇丝"}}}}}, csv_path, _T())
-    with io.open(csv_path, encoding="utf-8-sig") as f:
-        body = f.read()
-    assert "梅维斯（原文误写）" in body, body
-    os.remove(csv_path)
+    tb = os.path.join(tempfile.gettempdir(), "role_render_selftest.xlsx")
+    import xlsx_out
+    n3 = write_role_xlsx({"chapters": {"测试": {"cast": [
+        {"name": "梅薇丝", "gender": "女", "level": "配角", "desc": "见谁都笑"}],
+        "blocks": {"1": {"pred": "梅薇丝"}}}}}, tb, _T(), actors={"梅薇丝": "王五"})
+    assert n3 == 1, n3
+    got = xlsx_out.read_sheet(tb)
+    assert got[0] == ROLE_HEADER, got[0]
+    assert got[1] == ["梅薇丝", "王五", "女", "见谁都笑", "1", "1", "梅维斯"], got[1]
+    with zipfile.ZipFile(tb) as z:
+        st = z.read("xl/styles.xml").decode("utf-8")
+        bg = color_map({"chapters": {"测试": {"cast": [], "blocks": {"1": {"pred": "梅薇丝"}}}}})["梅薇丝"][1]
+        assert "FF%s" % bg in st, bg
+    os.remove(tb)
     print("role_render selftest: 通过")
 
 

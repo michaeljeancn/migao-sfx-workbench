@@ -33,11 +33,11 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
-STEPS = ("analyze", "cast", "review", "deliver", "settings")
+STEPS = ("analyze", "cast", "review", "deliver", "render", "settings")
 
 # 各步骤在进度条上的区间（0~100）
 SPAN = {"analyze": (4, 62), "cast": (4, 92), "review": (62, 96),
-        "deliver": (4, 96), "settings": (1, 99)}
+        "deliver": (4, 96), "render": (4, 96), "settings": (1, 99)}
 
 
 # ---------------------------------------------------------------------------
@@ -1089,6 +1089,139 @@ def _carry_manual(result, old):
     return n
 
 
+def write_deliverables(ctx, data, result, tab, st):
+    """出三份成品：画本 / 角色表（xlsx）/ 演员录制清单。
+
+    不调模型、不改判定，读一遍数据重写一遍——所以随时可以重跑。页面里改完
+    角色表点「同步到文稿」走的就是这里，重复跑结果相同（幂等）。
+    """
+    import role_render as RR
+    import voice_ann as VA
+    import actor_cast as AC
+    import role_ledger as RL
+
+    proj, src, src_path, pdir = ctx
+    out_dir = os.path.dirname(src_path)
+    base = source_label(proj, src)
+    painted = os.path.join(out_dir, base + "_画本.docx")
+    table = os.path.join(out_dir, base + "_角色表.xlsx")
+
+    # 演员是后补的：分配单独存「演员分配.json」，这里现并，改人不用重判。
+    actor_map = {}
+    try:
+        _ac = AC.load(pdir)
+        if _ac.get("assign"):
+            actor_map = AC.expand(_ac["assign"], AC.cast_index(result))
+            _as = AC.stats(result, _ac["assign"])
+            st.push("演员分配：%d 个角色已指派（%d 位演员%s），写进画本前缀、角色表与录制清单"
+                    % (_as["assigned"], _as["actors"],
+                       "，含龙套分组 %d 组" % _as["groups"] if _as["groups"] else ""))
+    except Exception as e:
+        st.push("演员分配没读出来（%s）：这一稿先不带演员，改好再出一次即可" % e)
+    # 配色存项目色表：用户改一次名，全书这个人的底色不能跟着变。
+    try:
+        colors = RR.color_map(result, RL.load(pdir))
+        RL.ensure(pdir, colors)
+    except Exception:
+        colors = RR.color_map(result)
+    # 性别：判定缓存里这一列长期是空的，但原稿每句前缀都写着 -男/-女，
+    # 扫出来存进「角色性别.json」，用户在表格里改的也认这份。
+    try:
+        found = RR.scan_genders(data)
+        if not found and src_path.lower().endswith((".docx", ".odt")):
+            found = RR.scan_genders_docx(src_path)
+        genders = RL.merge_genders(pdir, found)
+    except Exception:
+        genders = {}
+
+    # 原文写错的名字（同字换位／同音异写）已在对应表里并回正名：每一处都贴一条
+    # Word 批注说明「原文是什么、为什么改」，正文一个字不改，用户可自行决定改回。
+    notes, forms = [], []
+    try:
+        import role_alias as RAL
+        if tab is not None:
+            bad = RAL.bad_map(tab)
+            notes = RAL.variant_notes(data, bad)
+            forms = sorted({r.get("form") for v in bad.values() for r in v})
+    except Exception:
+        notes, forms = [], []
+    if RR.can_preserve_docx(src_path):
+        n = RR.write_painted_docx(src_path, result, painted, comments=notes,
+                                  actors=actor_map, colors=colors, genders=genders)
+    else:
+        # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
+        n = RR.write_painted_flat_docx(data, result, painted, comments=notes,
+                                       actors=actor_map, colors=colors, genders=genders)
+    m = RR.write_role_xlsx(result, table, tab, actors=actor_map, colors=colors,
+                           genders=genders)
+    # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
+    # 这一步在命中缓存时也会跑：用户改过标注、没改原文，照样能重新导出清单。
+    texts = {}
+    for ch in data["chapters"]:
+        recs = ((result.get("chapters") or {}).get(ch.get("title")) or {}).get("blocks") or {}
+        for p in ch.get("paragraphs") or []:
+            ln = str(p.get("line"))
+            if ln in recs:
+                texts[ln] = p.get("clean") or p.get("text") or ""
+    VA.save_texts(pdir, texts)
+    anns = VA.load(pdir)
+    # 录制清单是过程材料，不是给源稿目录的第四份成品；放在项目目录里随项目走。
+    recording = os.path.join(pdir, "演员录制清单.csv")
+    k = VA.write_recording_csv(result, anns, recording, actors=actor_map)
+    proj.setdefault("files", {})["画本.docx"] = painted
+    proj["files"]["角色表.xlsx"] = table
+    proj["files"]["演员录制清单.csv"] = recording
+    proj["cast_all"] = True
+    write_json(os.path.join(pdir, "项目.json"), proj)
+    st.push("画本写入 %d 个角色前缀；角色表 %d 人；选段标注 %d 条" % (n, m, k))
+    if notes:
+        st.push("原文有 %d 处名字写法与全书不一致（%s），已在画本对应段落贴批注，"
+                "写明原文写法与判断依据；正文未改" % (len(notes), "、".join(forms)))
+    return {"painted": painted, "table": table, "recording": recording,
+            "prefixes": n, "roles": m, "annotations": k}
+
+
+def step_render(ctx, st):
+    """只重出成品，不重判：页面里改完角色表（演员、性别、改名）点同步走这里。
+
+    判定缓存一行不动——改名改性别是台账上的事，重开一次窗口、重判一次都不该
+    把用户改过的东西抹掉。判完之后成品已存在时，这一步只做覆盖写。
+    """
+    import parse_script_docx as PD
+    import role_assign as RA
+
+    proj, src, src_path, pdir = ctx
+    # 这里不能用 RA.load：它按规则版本号校验，v11 以前判的项目会被判成「没有」。
+    # 同步只读 pred / cast，旧格式里这些字段都在；为了改一次演员就让用户重判
+    # 254 章不合理，所以宽松读，版本差只在日志里说一句。
+    cache = os.path.join(pdir, RA.CACHE_NAME)
+    if not os.path.exists(cache):
+        raise EngineError("还没有角色判定：先在「角色确认」里跑一次，判完才能出画本")
+    result = read_json(cache)
+    if not isinstance(result, dict) or not (result.get("chapters") or {}):
+        raise EngineError("角色判定文件读不出来（%s）：到「角色确认」点一次重判" % cache)
+    if str(result.get("version") or "") != str(RA.VERSION):
+        st.push("这份角色判定是旧版规则判的（v%s，当前 v%s）：按现有结果出，"
+                "要更准请到「角色确认」点一次重判" % (result.get("version"), RA.VERSION))
+    if proj.get("cast_all") is False:
+        raise EngineError(
+            "角色判定还只做了样章：到「样章对白检查」页底点「全书还没判 · 现在判完」，判完再同步")
+    st.push("读原稿与角色判定")
+    data = PD.load_script(src_path)
+    fp = RA.fingerprint(data)
+    if result.get("fp") and result["fp"] != fp:
+        st.push("原稿改过了：画本按新原文重出，角色判定仍是上一轮的（要重新认人请点「全书重判」）")
+    tab = None
+    try:
+        import role_alias as RAL
+        tab = RAL.Table(os.path.join(pdir, "角色别名.json"))
+    except Exception:
+        tab = None
+    out = write_deliverables(ctx, data, result, tab, st)
+    _stop_llm()
+    st.done(data=os.path.join(pdir, RA.CACHE_NAME), **out)
+
+
 def step_cast(ctx, st):
     """角色标注：规则写确定块，模型只给预选，其余按回合留给人工确认。"""
     import parse_script_docx as PD
@@ -1228,68 +1361,11 @@ def step_cast(ctx, st):
                 chapters=len(scope_titles), blocks=stats.get("blocks", 0))
         return
     # 三份成品一律落在**源文本所在目录**，不受旧项目 output_dir 影响。
-    out_dir = os.path.dirname(src_path)
-    base = source_label(proj, src)
-    painted = os.path.join(out_dir, base + "_画本.docx")
-    table = os.path.join(out_dir, base + "_角色表.csv")
-    # 原文写错的名字（同字换位／同音异写）已在对应表里并回正名：每一处都贴一条
-    # Word 批注说明「原文是什么、为什么改」，正文一个字不改，用户可自行决定改回。
-    notes, forms = [], []
-    try:
-        import role_alias as RAL
-        if tab is not None:
-            bad = RAL.bad_map(tab)
-            notes = RAL.variant_notes(data, bad)
-            forms = sorted({r.get("form") for v in bad.values() for r in v})
-    except Exception:
-        notes, forms = [], []
-    if RR.can_preserve_docx(src_path):
-        n = RR.write_painted_docx(src_path, result, painted, comments=notes)
-    else:
-        # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
-        n = RR.write_painted_flat_docx(data, result, painted, comments=notes)
-    # 演员通常是几百章判完之后才定的（配音统筹拿到角色表才去约人），所以
-    # 分配单独存「演员分配.json」，出稿现并：后补、改人都不用重判。
-    actor_map = {}
-    try:
-        import actor_cast as AC
-        _ac = AC.load(pdir)
-        if _ac.get("assign"):
-            actor_map = AC.expand(_ac["assign"], AC.cast_index(result))
-            _as = AC.stats(result, _ac["assign"])
-            st.push("演员分配：%d 个角色已指派（%d 位演员%s），写进角色表 CV 与录制清单"
-                    % (_as["assigned"], _as["actors"],
-                       "，含龙套分组 %d 组" % _as["groups"] if _as["groups"] else ""))
-    except Exception as e:
-        st.push("演员分配没读出来（%s）：这一稿 CV 列先空着，改好再出一次即可" % e)
-        actor_map = {}
-    m = RR.write_role_csv(result, table, tab, actors=actor_map)
-    # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
-    # 这一步在命中缓存时也会跑：用户改过标注、没改原文，照样能重新导出清单。
-    texts = {}
-    for ch in data["chapters"]:
-        recs = ((result.get("chapters") or {}).get(ch.get("title")) or {}).get("blocks") or {}
-        for p in ch.get("paragraphs") or []:
-            ln = str(p.get("line"))
-            if ln in recs:
-                texts[ln] = p.get("clean") or p.get("text") or ""
-    VA.save_texts(pdir, texts)
-    anns = VA.load(pdir)
-    # 录制清单是过程材料，不是给源稿目录的第四份成品；放在项目目录里随项目走。
-    recording = os.path.join(pdir, "演员录制清单.csv")
-    k = VA.write_recording_csv(result, anns, recording, actors=actor_map)
-    proj.setdefault("files", {})["画本.docx"] = painted
-    proj.setdefault("files", {})["角色表.csv"] = table
-    proj["files"]["演员录制清单.csv"] = recording
-    proj["cast_all"] = True
-    write_json(os.path.join(pdir, "项目.json"), proj)
-    st.push("画本插入前缀 %d 处；角色表 %d 人；选段标注 %d 条" % (n, m, k))
-    if notes:
-        st.push("原文有 %d 处名字写法与全书不一致（%s），已在画本对应段落贴批注，"
-                "写明原文写法与判断依据；正文未改" % (len(notes), "、".join(forms)))
     _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
-    st.done(data=os.path.join(pdir, RA.CACHE_NAME), painted=painted, table=table,
-            recording=recording, annotations=k,
+    out = write_deliverables(ctx, data, result, tab, st)
+    st.done(data=os.path.join(pdir, RA.CACHE_NAME),
+            painted=out["painted"], table=out["table"],
+            recording=out["recording"], annotations=out["annotations"],
             rule=stats.get("rule", 0), model=stats.get("model", 0),
             manual=stats.get("manual", 0))
 
@@ -1694,7 +1770,7 @@ def main():
     if lock is not None and not lock.acquire():
         wait = time.time() - float((lock.holder or {}).get("started_at") or 0)
         label = {"analyze": "样章分析", "review": "生成样章评审",
-                 "deliver": "生成成品"}.get(a.step, a.step)
+                 "deliver": "生成成品", "render": "同步到文稿"}.get(a.step, a.step)
         st.fail("上一次「%s」还没跑完（%d 秒前开始），等它结束再点。"
                 "重复点会让两个进程抢同一个进度文件；窗口已关掉的话一分钟内会自动释放。"
                 % (label, max(0, int(wait))))
@@ -1711,7 +1787,7 @@ def main():
                 proj, src, src_path = load_project(pdir)
                 ctx = (proj, src, src_path, pdir)
                 {"analyze": step_analyze, "cast": step_cast, "review": step_review,
-                 "deliver": step_deliver}[a.step](ctx, st)
+                 "deliver": step_deliver, "render": step_render}[a.step](ctx, st)
         except EngineError as e:
             st.fail(e)
             print("ERROR:", e)
