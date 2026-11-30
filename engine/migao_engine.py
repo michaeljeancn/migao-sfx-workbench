@@ -1306,7 +1306,8 @@ def step_cast(ctx, st):
         # 归到一个人，写回 pdir 供页面改。
         result = RA.assign(data, server=server, backend=backend, chapters=scope,
                            progress=progress,
-                           alias_path=os.path.join(pdir, "角色别名.json"))
+                           alias_path=os.path.join(pdir, "角色别名.json"),
+                           roster_path=pdir)
         _st = result.get("stats") or {}
         if _st.get("model_fail"):
             if not _st.get("model"):
@@ -1320,6 +1321,16 @@ def step_cast(ctx, st):
         if _st.get("group"):
             st.push("群体声部：%d 处补成「众X」（叙述里有士兵们/众人等复数旁证）"
                     % _st["group"])
+        if backend is not None and not getattr(backend, "grammar_ok", True):
+            if _st.get("roster_model"):
+                st.push("角色名册已由云端整体判断：归并 %d、剔除 %d（只改角色表，"
+                        "台词归属没动；可在角色表/对应表纠正）"
+                        % (_st.get("roster_merge", 0), _st.get("roster_drop", 0)))
+            elif _st.get("roster_fail"):
+                st.push("【名册复核没跑通】%s——本次角色名册按规则结果，"
+                        "可在角色表页自行纠正" % (_st.get("roster_error") or "模型无返回"))
+            elif _st.get("roster_cached"):
+                st.push("角色名册沿用上次云端判断（原文未变，不重复调用）")
         result["fp"] = fp
         result["scope"] = scope_titles
         _n_carry = _carry_manual(result, cached)

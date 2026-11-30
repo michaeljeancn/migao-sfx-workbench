@@ -41,7 +41,9 @@ import role_rules
 #    ② 同段有更完整写法时取全形（亚伯 → 亚伯.杜瓦尔）；
 #    ③ 群体声部：叙述写「士兵们/众士兵/一群士兵」时，裸称呼改写成「众士兵」
 #       ——4B 判这类齐声台词只能给到裸身份词（实测 59 处改写，对 34 误伤 5）。
-VERSION = "12"
+# 13：名册复核——云端把规则候选名册整体判一次「谁是真角色」（剔除身份词/修饰语、
+#     归并同一人），只改 cast，不动 blocks/pred。本地 4B 与无后端仍走规则兜底。
+VERSION = "13"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -492,7 +494,7 @@ def relevel(result, chapters_total=None):
 
 
 def assign(data, server=None, chapters=None, progress=None, alias_path=None,
-           backend=None):
+           backend=None, roster_path=None):
     """data = parse_script_docx.load_script() 的结果。
 
     返回 {version, source, chapters: {标题: {cast, blocks, turns}}, stats}。
@@ -500,6 +502,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     alias_path 是项目目录下的「角色别名.json」，传了才读写对应表。
     backend 是统一模型后端（local_analyze.LocalServerBackend）：云端模式下
     由它带 Authorization 与模型名；不给就按 server 直连（离线实验用）。
+    roster_path 是项目目录：给了且后端是云端时，让模型整体判断一次名册
+    （谁是真角色），只改 cast，不动本函数产出的 blocks 判定。
     """
     chs = data["chapters"]
     if chapters:
@@ -819,6 +823,21 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         # 纯文本路径：层级要按判定后的真实台词数/出场章数重算一遍，
         # 发现阶段那点数只是句法证据的计数，不是最终的口径。
         relevel({"chapters": result}, len(data["chapters"]))   # 只判样章时也要按全书章数算档位
+    # 名册复核（用户 11-26 定的流程）：规则给候选 → 模型整体判断「谁是真角色」。
+    # 只在云端跑（本地 4B 窗口装不下整块，退回规则名册兜底）；只改 cast，
+    # 绝不动上面的 blocks/pred/suggest —— 台词归属判定与准确率基线不变。
+    if roster_path and backend is not None and not getattr(backend, "grammar_ok", True):
+        try:
+            import role_roster as RR
+            verdict, rs = RR.judge(data, {"chapters": result}, backend, roster_path)
+            stats.update(rs)
+            if verdict:
+                applied = RR.apply({"chapters": result}, verdict)
+                stats["roster_merge"] = applied.get("merge", 0)
+                stats["roster_drop"] = applied.get("drop", 0)
+        except Exception as e:
+            stats["roster_fail"] = 1
+            stats["roster_error"] = str(e)[:200]
     return {"version": VERSION, "source": data.get("source") or "",
             "chapters": result, "stats": stats}
 

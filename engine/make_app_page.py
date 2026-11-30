@@ -955,6 +955,8 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
 .proj-grid input,.proj-grid select{width:100%;padding:8px 10px;font-size:13.5px;
   border:1px solid var(--oat);border-radius:var(--r-btn);background:var(--paper);
   color:var(--ink);font-family:inherit}
+.proj-grid .set-short{width:100%;max-width:360px}
+.proj-grid .set-short[type=password]{letter-spacing:.06em}
 
 /* ===== 状态栏 ===== */
 .statusbar{flex:0 0 34px;height:34px;display:flex;align-items:center;gap:18px;padding:0 22px;
@@ -1344,11 +1346,16 @@ FOOTER = """<footer class="statusbar">
         <div class="k"></div>
         <div class="set-guide" id="stKeyGuide"></div>
         <div class="k" id="lbKey">API Key</div>
-        <input id="stKey" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴申请到的 Key；留空＝不改">
+        <input id="stKey" class="set-short" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴申请到的 Key；留空＝不改">
         <div class="k"></div>
         <div><button class="set-lnk" id="stClearKey" type="button">删除已保存的 Key</button></div>
         <div class="k" id="lbTimeout">超时（秒）</div>
-        <input id="stTimeout" type="text" inputmode="numeric" placeholder="60">
+        <select id="stTimeout" class="set-short">
+          <option value="30">30 秒（快）</option>
+          <option value="60">60 秒（推荐）</option>
+          <option value="120">120 秒（慢，长章稳妥）</option>
+          <option value="300">300 秒（很慢，网络差时）</option>
+        </select>
         <div id="stCustomBox" class="set-block" hidden>
           <div class="k" id="lbEndpoint">云端地址</div>
           <input id="stEndpoint" type="text" spellcheck="false" placeholder="https://…/v1">
@@ -2048,6 +2055,10 @@ JS = """
   function castTextPath(){return PROJ?pjoin(PROJ.project_dir,'对白原文.json'):'';}
   function castAnnPath(){return PROJ?pjoin(PROJ.project_dir,'对白标注.json'):'';}
   function aliasPath(){return PROJ?pjoin(PROJ.project_dir,'角色别名.json'):'';}
+  function rosterPath(){return PROJ?pjoin(PROJ.project_dir,'角色名册.json'):'';}
+  // 云端对全书名册的整体判断（谁是真角色）：只影响角色表的行集合，
+  // 不动台词归属。删掉这个文件即回到规则名册，可回退。
+  var ROSTER=null;
   // 称呼对应表：同一个人的不同叫法（真名／称谓／「穿红衣的男人」）。
   // 软件先自己记下并用证据合并，这里只让你纠正——人工改过的条目不回退。
   var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
@@ -2308,7 +2319,8 @@ JS = """
       readJson(aliasPath()).catch(function(){return null;}),
       readJson(actorPath()).catch(function(){return null;}),
       readJson(genderPath()).catch(function(){return null;}),
-      readJson(colorPath()).catch(function(){return null;})
+      readJson(colorPath()).catch(function(){return null;}),
+      readJson(rosterPath()).catch(function(){return null;})
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
@@ -2324,6 +2336,7 @@ JS = """
         :{version:1,assign:{},unknown:[]};
       GENDERS=((all[5]||{}).genders)||{};
       ROLE_COLORS=((all[6]||{}).colors)||{};
+      ROSTER=all[7]&&all[7].verdict?all[7]:null;
       ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
@@ -2599,6 +2612,22 @@ JS = """
     Object.keys(al).forEach(function(k){if(((al[k]||{}).to||k)===role)out.push(k);});
     return out.sort();
   }
+  // 名册裁决：模型判掉的（身份词/修饰语）不建行，归并的按规范名统计。
+  // 只作用于角色表视图；blocks 的 pred 一个字没动（台词归属判定不变）。
+  function rosterName(n){
+    var v=(ROSTER&&ROSTER.verdict)||{};
+    while(v[n]&&v[n].action==='merge'&&v[n].to&&v[n].to!==n)n=v[n].to;
+    return n;
+  }
+  function rosterDropped(n){
+    var v=(ROSTER&&ROSTER.verdict)||{},seen={};
+    while(v[n]&&!seen[n]){
+      seen[n]=1;
+      if(v[n].action==='drop')return true;
+      if(v[n].action==='merge'&&v[n].to)n=v[n].to;else break;
+    }
+    return false;
+  }
   function roleRowsAll(){
     var by={},seen={};
     if(!CAST)return [];
@@ -2606,6 +2635,7 @@ JS = """
       var ch=CAST.chapters[t]||{};
       (ch.cast||[]).forEach(function(e){
         var n=e&&e.name;if(!n)return;
+        n=rosterName(n);if(rosterDropped(n))return;
         var r=by[n]||(by[n]={name:n,level:'',desc:'',gender:'',lines:0,chapters:0});
         if(!r.level&&e.level)r.level=e.level;
         if(!r.desc&&e.desc)r.desc=e.desc;
@@ -2615,6 +2645,7 @@ JS = """
       Object.keys(bl).forEach(function(ln){
         var p=(bl[ln]||{}).pred;
         if(!p||p==='未定')return;
+        p=rosterName(p);if(rosterDropped(p))return;
         var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,chapters:0});
         r.lines++;
         if(!seen[p])seen[p]={};
@@ -5756,7 +5787,16 @@ JS = """
     if(setId('stRModel'))setId('stRModel').value=r.model||'';
     if(setId('stProvider'))setId('stProvider').value=providerOf(r.endpoint).id;
     syncMode();syncProvider();
-    if(setId('stTimeout'))setId('stTimeout').value=r.timeout||60;
+    if(setId('stTimeout')){
+      var to=parseInt(r.timeout,10)||60, sel=setId('stTimeout');
+      // 老设置里可能是手填的任意秒数：下拉没有该选项时归到最接近的一档。
+      if(!sel.querySelector('option[value="'+to+'"]')){
+        var opts=[30,60,120,300], best=opts[0];
+        for(var oi=0;oi<opts.length;oi++)if(Math.abs(opts[oi]-to)<Math.abs(best-to))best=opts[oi];
+        to=best;
+      }
+      sel.value=String(to);
+    }
     if(setId('stNarrow'))setId('stNarrow').value=(llm.narrow===false)?'0':'1';
     if(setId('stKey')){
       setId('stKey').value='';SETCLEAR=false;               // 明文不回传，只改不读
