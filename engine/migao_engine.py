@@ -220,10 +220,11 @@ def mtime(path):
 class Status:
     """状态文件写入器：节流 + 尾部日志。"""
 
-    def __init__(self, path, step, token=""):
+    def __init__(self, path, step, token="", project_dir=""):
         self.path = path
         self.step = step
         self.token = token
+        self.project_dir = project_dir
         self.started = time.time()
         self.state = "running"
         self.stage = "准备中"
@@ -646,55 +647,76 @@ def _norm_endpoint(ep):
     return ep
 
 
-def _llm_cfg():
-    """读设置里的 llm 段；读不到就返回默认（remote，云端优先），绝不让设置问题拦住出稿。"""
+def _llm_cfg(st=None):
+    """读设置里的 llm 段；项目里若有「模型选择.json」（读入书稿后用户当场选的，
+    未勾记住只写项目）就覆盖档位。读不到返回默认 ask，绝不让设置问题拦住出稿。
+    """
     try:
         import settings as S
-        return S.load()["llm"], S
+        llm = S.load()["llm"]
     except Exception:
-        return {"mode": "remote", "local": {}, "remote": {}}, None
+        llm, S = {"mode": "ask", "local": {}, "remote": {}}, None
+    pdir = getattr(st, "project_dir", "") if st is not None else ""
+    if pdir:
+        try:
+            with open(os.path.join(pdir, "模型选择.json"), encoding="utf-8") as f:
+                pick = json.load(f)
+            if (pick or {}).get("mode") in ("remote", "local"):
+                llm = dict(llm)
+                llm["mode"] = pick["mode"]
+        except Exception:
+            pass
+    return llm, S
+
+
+def _effective_mode(llm):
+    """把「设置档位 + 有没有 Key」收成实际后端：remote / local / off。
+
+    用户 12-01 定：优先大模型；没有 API Key，或用户明确选本地，就走本地 4B；
+    本地起不来才退规则（off 只在老设置里手工保留）。ask/auto 是「用户选择」档，
+    页面在读入书稿后会按 Key 有无弹窗让用户定，定完写回 remote/local；
+    若用户没定就跑到引擎（命令行直跑等），按同一条规则兜底：有 Key 云端、没 Key 本地。
+    """
+    mode = (llm or {}).get("mode") or "ask"
+    if mode == "off":
+        return "off"
+    if mode == "local":
+        return "local"
+    remote = (llm or {}).get("remote") or {}
+    ep = _norm_endpoint(remote.get("endpoint"))
+    has_key = bool(remote.get("key_enc")) or bool(os.environ.get("MIGAO_API_KEY"))
+    return "remote" if (ep and has_key) else "local"
 
 
 def _ensure_llm(st, quiet=False):
-    """云端优先（11-28 定）：默认请用户填 API Key 用大模型；只有设置里明确选了
-    local 才启动本地 4B，并且必须把「准确率会下降」讲清楚。
+    """按用户 12-01 规则选后端：有 Key 优先云端，没 Key / 明确选本地走 4B，
+    本地起不来才返回 None（调用方退规则兜底）。
 
-    用户不必开终端。找不到/连不上时返回 None，调用方降级规则模式并写日志。
-      remote 用云端 OpenAI 兼容接口（Key 从 DPAPI 解出来）——默认
-      auto   老设置的兼容值：等同 remote，不再自动起本地
-      local  用户明确不要云端、只要本地 4B（准确率低于云端，须提示）
-      off    不跑模型，纯规则（最快，最粗）
+    ask/auto 用户选择档由页面在读入书稿后弹窗定，定完写回 remote/local；
+    没定就跑到这里时按同一规则兜底。真正「关掉模型」只有老的 off 档。
     """
     global _LLM_PROC
 
     def say(msg):
         if not quiet:
             st.push(msg)
-    llm, _S = _llm_cfg()
-    mode = llm.get("mode") or "remote"
+    llm, _S = _llm_cfg(st)
+    mode = _effective_mode(llm)
 
     if mode == "off":
         say("设置里关掉了模型分析，本次按规则模式出稿")
         return None
 
-    # 云端优先：没填接口/Key 时不再偷偷起本地 4B，而是明确叫用户去填。
-    # 身份词这类要靠上下文的活，4B 实测只有约八成准；静默降级等于替用户决定降质量。
-    if mode in ("remote", "auto"):
+    if mode == "remote":
         remote = llm.get("remote") or {}
         ep = _norm_endpoint(remote.get("endpoint"))
-        if not ep:
-            say("【要更准，先填 API Key】还没配云端大模型：到「设置」填 API 地址、模型名和 Key，"
-                    "由大模型判断对白与角色，准确率更高。"
-                    "若明确不想用大模型，可在设置里选「只用本地 4B」——"
-                    "本地只有 4B，准确率会下降。本次先按规则模式出稿。")
-            return None
         has_key = bool(remote.get("key_enc")) or bool(os.environ.get("MIGAO_API_KEY"))
-        say("使用云端大模型：%s%s" % (ep, "（已带 Key）" if has_key else "（未填 Key，可能连不上）"))
+        say("使用云端大模型：%s%s" % (ep, "（已带 Key）" if has_key else "（未填 Key）"))
         return ep
 
-    # 到这里 mode 只能是 local：用户明确选的本地 4B，必须讲清代价。
-    say("按你的设置使用本地 4B：准确率低于云端大模型（身份词这类要看上下文的，"
-            "实测约八成；云端更高）。想更准可到「设置」填 API Key 改用云端。")
+    # local：没 Key，或用户明确选了本地 4B。必须讲清准确率代价。
+    say("使用本地 4B：没填 API Key 或你选了本地模型；准确率低于云端大模型"
+            "（身份词这类要看上下文的，实测约八成）。想更准可到「设置」填 API Key 改用云端。")
     endpoint = os.environ.get("MIGAO_LLM_ENDPOINT") or "http://127.0.0.1:8080/v1"
     if _llm_alive(endpoint):
         say("本地模型服务已在运行：%s" % endpoint)
@@ -866,12 +888,12 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
         base += ["--limit-lines", str(int(limit_lines))]
     rule_argv = base + ["--mode", "rule"]
     endpoint = _ensure_llm(st)
-    llm, _S = _llm_cfg()
+    llm, _S = _llm_cfg(st)
     remote = llm.get("remote") or {}
     if endpoint:
         server_argv = base + ["--mode", "server", "--endpoint", endpoint]
         server_argv += ["--narrow"] if llm.get("narrow", True) else []
-        if (llm.get("mode") or "remote") in ("remote", "auto"):
+        if _effective_mode(llm) == "remote":
             if remote.get("model"):
                 server_argv += ["--model-name", remote["model"]]
             if remote.get("timeout"):
@@ -881,7 +903,7 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
 
     # 密钥只进环境变量（命令行参数在任务管理器里可见）
     child_env = {}
-    if endpoint and (llm.get("mode") or "remote") in ("remote", "auto") and _S is not None:
+    if endpoint and _effective_mode(llm) == "remote" and _S is not None:
         try:
             child_env["MIGAO_API_KEY"] = _S.api_key()
         except Exception:
@@ -955,10 +977,10 @@ def _llm_target(st, quiet=False):
     endpoint = _ensure_llm(st, quiet=quiet)
     if not endpoint:
         return None, "", "", 0
-    llm, vault = _llm_cfg()
+    llm, vault = _llm_cfg(st)
     remote = llm.get("remote") or {}
     model, timeout, api_key = "local", 400, ""
-    if (llm.get("mode") or "remote") in ("remote", "auto"):
+    if _effective_mode(llm) == "remote":
         model = remote.get("model") or "local"
         try:
             timeout = int(remote.get("timeout") or 400)
@@ -1756,7 +1778,7 @@ def step_settings(_pdir, st):
     exe, gguf = _find_llm_assets(llm.get("local") or {})
     if exe and gguf:
         st.push("找到本地模型：%s" % os.path.basename(gguf))
-    elif (llm.get("mode") or "remote") not in ("remote", "auto"):
+    elif _effective_mode(llm) != "remote":
         st.push("没找到唯一支持的本地模型 Qwen3.5-4B；可在下方「本地模型」选源下载，"
                 "或在设置里指定路径、改用云端接口")
     st.done(cfg=cfg, runtime=exe or "", model=gguf or "", note=note, path=S.path(),
@@ -1777,7 +1799,7 @@ def main():
     else:
         status_path = a.status or os.path.join(pdir, "评审", "_运行状态_%s.json" % a.step)
     os.makedirs(os.path.dirname(status_path), exist_ok=True)
-    st = Status(status_path, a.step, a.token)
+    st = Status(status_path, a.step, a.token, pdir if a.step != "settings" else "")
 
     # 同一项目、同一步骤只跑一个引擎进程。用户「点了没反应又点一次」会起第二个，
     # 两个进程抢同一份状态文件 —— 2026-11-14 的 WinError 5 就是这么来的。

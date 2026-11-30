@@ -19,15 +19,16 @@ import tempfile
 import keyvault
 
 SCHEMA = "migao.settings/1"
-MODES = ("auto", "local", "remote", "off")
+MODES = ("ask", "auto", "local", "remote", "off")
 
 DEFAULTS = {
     "_schema": SCHEMA,
     "llm": {
-        # 云端优先（11-28 定）：默认请用户填 API Key 走大模型；只有明确选 local
-        # 才启动本地 4B，并要让它带「准确率下降」的提示。auto 仅为旧设置兼容，
-        # 语义同 remote，不再自动起本地——自动起本地会把身份词判成同一个人。
-        "mode": "remote",                   # remote=云端（默认）；local=明确用本地 4B；off=纯规则；auto=旧兼容
+        # 用户选择优先（12-01 定）：默认 ask——读入书稿后先查有没有 API Key；
+        # 有 Key 让用户选云端还是本地（可勾「记住」写回本档），没 Key 直接本地 4B。
+        # remote/local 是用户已经定好的档，不再问。off 仅为老设置兼容（纯规则兜底）。
+        # auto 旧兼容：语义同 ask。
+        "mode": "ask",                      # ask=读入书稿后问（默认）；remote=云端；local=本地 4B；off=纯规则；auto=旧兼容
         "local": {"runtime": "", "model": ""},   # 空 = 自动扫描（runtime 指 llama-server.exe）
         "remote": {"endpoint": "", "model": "", "key_enc": "", "timeout": 60},
         "narrow": True,
@@ -67,7 +68,7 @@ def normalize(d):
     d["_schema"] = SCHEMA
     llm = d.setdefault("llm", {})
     if llm.get("mode") not in MODES:
-        llm["mode"] = "remote"
+        llm["mode"] = "ask"
     for k in ("local", "remote"):
         if not isinstance(llm.get(k), dict):
             llm[k] = copy.deepcopy(DEFAULTS["llm"][k])
