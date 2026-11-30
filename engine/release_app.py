@@ -770,19 +770,23 @@ def check_step_buttons(path):
 
 
 def check_cloud_first(path):
-    """云端优先 + 首次引导 + 极简设置的约定要有证据。
+    """模型选择三档 + 读入书稿后按 Key 询问 + 极简设置的约定要有证据。
 
-    没 Key 时静默起本地 4B 是用户 11-28 明确否掉的：身份词这类要看上下文的
-    活，4B 实测约八成；静默降级等于替用户决定降质量。同日二轮用户又说：
-    「旧设置」看不懂、地址不该露出来、引导不该内嵌在欢迎页里。
+    用户 12-01 定：优先大模型；没有 API Key 或用户明确选本地就走 4B；
+    本地起不来才退规则。设置三档（用户选择/云端大模型/本地小模型），
+    读入书稿后先查 Key：有 Key 且是用户选择档才弹窗，可勾「记住」。
     """
     h = io.open(path, encoding="utf-8", errors="replace").read()
     need = {
-        "默认云端模式": 'value="remote"' in h and '云端大模型（推荐，最准）' in h,
-        "首次弹窗": all(x in h for x in ('id="firstRunModal"', 'id="frKeyBtn"',
-                                     '首次引导_已显示', '填 API Key')),
+        "三档模型下拉": all(x in h for x in ('id="stMode"', 'value="ask"', 'value="remote"',
+                                        'value="local"', '用户选择', '云端大模型', '本地小模型')),
+        "默认用户选择档": "mode:'ask'" in h or "mode: 'ask'" in h or 'mode:"ask"' in h,
+        "读入书稿弹窗": all(x in h for x in ('id="engineModal"', 'id="engCloudBtn"',
+                                        'id="engLocalBtn"', 'id="engRemember"',
+                                        '记住这个选择', 'decideEngine')),
+        "项目级选择": '模型选择.json' in h,
+        "无 Key 走本地": '没填 API Key' in h or '没 Key' in h,
         "本地警示": '准确率会下降' in h,
-        "无 Key 提示": '先填 API Key' in h or '还没配云端大模型' in h,
         "无旧设置项": '旧设置' not in h and 'stRuntime' not in h,
         "模型预设": all(x in h for x in ('id="stProvider"', 'platform.deepseek.com/api_keys',
                                      'dashscope.aliyuncs.com', '自定义')),
@@ -792,8 +796,8 @@ def check_cloud_first(path):
     }
     bad = [k for k, v in need.items() if not v]
     if bad:
-        return False, "云端优先/极简设置约定缺失：%s（页面 %s）" % ("、".join(bad), path)
-    return True, "云端优先：默认云端 + 首次弹窗 + 模型预设/Key 指引 + 本地可浏览"
+        return False, "模型选择/按 Key 询问约定缺失：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "模型三档：默认用户选择 + 读入书稿按 Key 询问 + 记住勾选 + 模型预设/Key 指引"
 
 
 

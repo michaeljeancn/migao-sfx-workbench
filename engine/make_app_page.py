@@ -510,6 +510,8 @@ input.field-err,select.field-err{border-color:var(--bad)!important}
 .fr-btns{display:flex;flex-direction:column;gap:10px}
 .fr-btns .btn{width:100%;padding:11px 16px;font-size:14px}
 .fr-skip{border:0;background:none;color:var(--ink-50);font-size:13px;cursor:pointer;padding:6px}
+.eng-remember{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px;color:var(--ink-60);cursor:pointer}
+.eng-remember input{width:16px;height:16px;cursor:pointer;accent-color:var(--focus)}
 .recent-box{background:var(--paper);border:1px solid var(--oat);border-radius:var(--r-card);
   overflow:hidden}
 .recent-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
@@ -1328,13 +1330,13 @@ FOOTER = """<footer class="statusbar">
 <div class="modal" id="setModal" hidden>
   <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="about-name">设置</div>
-    <div class="about-sub">推荐先填 API Key 用云端大模型，判断更准。只有你明确不想用时才选本地 4B——准确率会下降。</div>
+    <div class="about-sub">读入书稿时会先看你有没有填 API Key：有就让你选云端大模型还是本地 4B，选一次可以记住；没填就直接用本地 4B。</div>
     <div class="proj-grid">
-      <div class="k" id="lbMode">分析引擎</div>
+      <div class="k" id="lbMode">判断模型</div>
       <select id="stMode">
-        <option value="remote">云端大模型（推荐，最准）</option>
-        <option value="local">只用本地 4B（准确率会下降）</option>
-        <option value="off">关掉模型，纯规则（最快、最粗）</option>
+        <option value="ask">用户选择（每次读入书稿时问）</option>
+        <option value="remote">云端大模型（更准，需要 API Key）</option>
+        <option value="local">本地小模型 4B（准确率会下降）</option>
       </select>
       <div id="cloudBox" class="set-block">
         <div class="k">大模型</div>
@@ -1402,6 +1404,17 @@ FOOTER = """<footer class="statusbar">
       <button class="btn btn-outline" id="frLocalBtn">不用大模型，改本地 4B（准确率会下降）</button>
       <button class="fr-skip" id="frSkipBtn" type="button">以后再说</button>
     </div>
+  </div>
+</div>
+<div class="modal" id="engineModal" hidden>
+  <div class="modal-card fr-card" role="dialog" aria-modal="true" aria-label="选择判断模型">
+    <h3>这本书用哪种模型判断？</h3>
+    <p id="engTip">检测到已填 API Key。云端大模型能读懂上下文，判得更准；本地 4B 快一些，但准确率会下降。</p>
+    <div class="fr-btns">
+      <button class="btn btn-primary" id="engCloudBtn">云端大模型（更准）</button>
+      <button class="btn btn-outline" id="engLocalBtn">本地 4B（准确率会下降）</button>
+    </div>
+    <label class="eng-remember"><input type="checkbox" id="engRemember"> 记住这个选择，以后不再问</label>
   </div>
 </div>
 
@@ -3504,6 +3517,9 @@ JS = """
         if(!r||!r.ok)throw new Error('project-create-failed');
         return openProjectAt(r.path);
       }).then(function(){
+        // 读入书稿后先查 Key、定模型（12-01 定），选定后才起后台角色判定。
+        return decideEngine();
+      }).then(function(){
         // 角色标注跟基调无关：建完工程就让它在后台跑，用户同时选风格基调。
         startCastEarly();
         // 新建完就去定风格与基调（这是流程第 3 步）；项目名可在「项目 → 项目设置」里改
@@ -5288,6 +5304,68 @@ JS = """
   var frModal=document.getElementById('firstRunModal');
   if(frModal)frModal.addEventListener('click',function(e){if(e.target===frModal)markFirstRun();});
   maybeFirstRun();
+
+  // ===== 读入书稿后选模型（12-01 定）=====
+  // 有 Key + 用户选择档 → 弹窗让用户定；没 Key → 直接本地 4B，不打扰。
+  // 选一次写项目级「模型选择.json」（本次生效）；勾「记住」再写全局 mode。
+  function writeProjectChoice(mode){
+    if(!PROJ||!PROJ.project_dir||!NATIVE)return Promise.resolve();
+    var file=pjoin(PROJ.project_dir,'模型选择.json');
+    return native('migao.fs.writeText',{path:file,text:JSON.stringify({mode:mode})});
+  }
+  function setGlobalMode(mode){
+    var delta={llm:{mode:mode,local:{},remote:{},narrow:true}};
+    return setDir().then(function(dir){
+      return native('migao.fs.ensureDir',{path:dir}).then(function(){
+        return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),text:JSON.stringify(delta)});
+      }).then(function(){return runSettingsStep(dir);});
+    });
+  }
+  function decideEngine(){
+    if(!NATIVE)return Promise.resolve();
+    return setDir().then(function(dir){
+      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')}).catch(function(){return null;})
+        .then(function(r){
+          var cfg={};try{cfg=JSON.parse((r&&r.text)||'{}');}catch(e){}
+          var llm=cfg.llm||{},rm=llm.remote||{},mode=llm.mode||'ask';
+          var hasKey=!!rm.key_enc;                    // 只看「存过 Key」，不读明文
+          // 用户已经在设置里定死（云端/本地）：按定的走，只落到项目级供引擎统一读。
+          if(mode==='remote'||mode==='local'){
+            if(mode==='remote'&&!hasKey){             // 选了云端却没 Key → 规则要求走本地
+              stat('选了云端大模型但还没填 Key，这本书先用本地 4B；填好 Key 可重开书稿再选','var(--warn)');
+              return writeProjectChoice('local');
+            }
+            return writeProjectChoice(mode);
+          }
+          // ask（用户选择）：没 Key 直接本地；有 Key 才弹窗问。
+          if(!hasKey){
+            stat('没填 API Key，这本书直接用本地 4B；想更准可在「设置」填 Key','var(--ink-50)');
+            return writeProjectChoice('local');
+          }
+          return new Promise(function(resolve){
+            var box=document.getElementById('engineModal');
+            if(!box){resolve();return;}
+            box.hidden=false;
+            function finish(mode,remember){
+              box.hidden=true;
+              var chain=writeProjectChoice(mode);
+              if(remember)chain=chain.then(function(){return setGlobalMode(mode);});
+              chain.catch(function(e){stat('模型选择没存上：'+((e&&e.message)||e),'var(--warn)');})
+                .then(function(){
+                  stat('这本书用'+(mode==='remote'?'云端大模型':'本地 4B')+'判断'+(remember?'，已记住':'（只限这本书）'),'var(--ok)');
+                  resolve();
+                });
+            }
+            var cb=setId('engRemember');
+            var cloud=setId('engCloudBtn'),local=setId('engLocalBtn');
+            if(cloud)cloud.onclick=function(){finish('remote',!!(cb&&cb.checked));};
+            if(local)local.onclick=function(){finish('local',!!(cb&&cb.checked));};
+          });
+        });
+    }).catch(function(e){stat('选模型时出了点问题，先按默认继续：'+((e&&e.message)||e),'var(--warn)');});
+  }
+  var engModal=document.getElementById('engineModal');
+  if(engModal)engModal.addEventListener('click',function(e){if(e.target===engModal&&!NATIVE)engModal.hidden=true;});
   var wlNew=document.getElementById('wlNew');if(wlNew)wlNew.onclick=function(){newProject();};
   var wlOpen=document.getElementById('wlOpen');if(wlOpen)wlOpen.onclick=function(){openProjectDialog();};
   var addFileBtn=document.getElementById('addFileBtn');if(addFileBtn)addFileBtn.onclick=addSource;
@@ -5666,13 +5744,13 @@ JS = """
   }
   function syncMode(){
     var m=setId('stMode');if(!m)return;
-    var cb=setId('cloudBox');if(cb)cb.hidden=(m.value!=='remote');
+    var cb=setId('cloudBox');if(cb)cb.hidden=(m.value==='local');
     var lb=setId('localBox');if(lb)lb.hidden=(m.value!=='local');
   }
-  function setDefaults(){return {llm:{mode:'remote',local:{},remote:{},narrow:true}};}
+  function setDefaults(){return {llm:{mode:'ask',local:{},remote:{},narrow:true}};}
   function fillSettings(cfg){
     var llm=(cfg&&cfg.llm)||{}, l=llm.local||{}, r=llm.remote||{};
-    if(setId('stMode'))setId('stMode').value=llm.mode||'remote';
+    if(setId('stMode'))setId('stMode').value=(llm.mode&&llm.mode!=='auto')?llm.mode:'ask';
     if(setId('stModel'))setId('stModel').value=l.model||'';
     if(setId('stEndpoint'))setId('stEndpoint').value=r.endpoint||'';
     if(setId('stRModel'))setId('stRModel').value=r.model||'';
@@ -5711,7 +5789,7 @@ JS = """
   }
   function settingsDelta(){
     var d={llm:{
-      mode:setId('stMode')?setId('stMode').value:'remote',
+      mode:setId('stMode')?setId('stMode').value:'ask',
       local:{runtime:((((SETCACHE||{}).llm||{}).local||{}).runtime)||'',
              model:(setId('stModel').value||'').trim()},
       remote:{endpoint:(setId('stEndpoint').value||'').trim(),
@@ -5753,6 +5831,7 @@ JS = """
       bits.push(res.model?('本地模型：'+res.model):'没找到本地模型（点「浏览」指定 .gguf，或改用云端）');
       var sm=setId('stMode');
       if(sm&&sm.value==='local')bits.push('你选了本地 4B：准确率会下降，判断不了的可以改设置用云端');
+      else if(sm&&sm.value==='ask')bits.push('用户选择：读入书稿时再问你用哪个模型');
       setStat(bits.join('；'),'var(--ok)');
       return s;
     }).catch(function(e){showSetErr('没存上：'+((e&&e.message)||e));});
