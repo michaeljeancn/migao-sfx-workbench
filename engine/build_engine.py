@@ -59,6 +59,8 @@ SCRIPTS = [
     "docx_comment.py",
     "voice_ann.py",
     "actor_cast.py",
+    "role_ledger.py",
+    "xlsx_out.py",
     "doc_reader.py",
     "migao_project.py",
     "apply_feedback.py",

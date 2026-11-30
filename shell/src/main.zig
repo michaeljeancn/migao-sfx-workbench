@@ -307,7 +307,7 @@ fn appQuit(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output
 const engine_command = "migao.engine.run";
 // settings 不是出稿步骤：不需要项目目录，页面传设置目录即可（状态/日志就落在那里，
 // 不建 评审 子目录——设置属于这台机器，不该按项目组织）。
-const engine_steps = [_][]const u8{ "analyze", "cast", "review", "deliver", "settings" };
+const engine_steps = [_][]const u8{ "analyze", "cast", "review", "deliver", "render", "settings" };
 const engine_app_rel = "\\engine\\app";
 const engine_python_rel = "\\engine\\python\\python.exe";
 const engine_script_rel = "\\engine\\app\\migao_engine.py";
