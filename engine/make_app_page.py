@@ -11,7 +11,7 @@ import tone_layer
 import tone_schema
 import precision
 import migao_project
-from app_version import STAMP_RE as _STAMP_RE
+from app_version import STAMP_RE as _STAMP_RE, APP_VERSION
 
 SRC = "评审_主书_第一章.html"
 DST = "评审_应用版.html"
@@ -189,7 +189,7 @@ button{font-family:inherit;cursor:pointer}
 .topbar{flex:0 0 56px;height:56px;display:flex;align-items:center;gap:18px;padding:0 22px;
   background:var(--bar);color:#fff}
 .brand{display:flex;align-items:center;gap:9px;line-height:1.15;white-space:nowrap}
-.brand .dot{width:7px;height:7px;border-radius:50%;background:var(--fin);flex:0 0 7px}
+.brand .bi{height:28px;width:auto;max-width:66px;display:block;flex:0 0 auto}
 .brand b{font-size:15px;font-weight:600;letter-spacing:-.01em;display:block}
 .brand small{display:block;font-family:var(--mono);font-size:12.5px;letter-spacing:.05em;
   color:var(--bar-dim);margin-top:2px}
@@ -865,13 +865,18 @@ html[data-theme="dark"] .ms-t .ms-run{padding:2px 3px}
   align-items:center;justify-content:center;padding:24px}
 .modal-card{background:var(--paper);border:1px solid var(--oat);border-radius:12px;
   padding:32px 34px 28px;width:400px;text-align:center;box-shadow:var(--shadow-modal)}
-.about-logo{width:148px;height:auto;display:block;margin:0 auto 14px}
+.about-logo{width:104px;height:auto;display:block;margin:0 auto 16px;border-radius:20px}
 .about-name{font-size:19px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
 .about-sub{font-size:13.5px;color:var(--ink-60);margin-top:6px}
-.about-meta{margin:20px 0;font-size:13.5px;color:var(--ink-80);line-height:2;
-  border-top:1px solid var(--oat);padding-top:16px}
-.about-meta b{color:var(--ink);font-weight:600}
-.about-meta span{font-family:var(--mono);font-size:12.5px;color:var(--ink-60);word-break:break-all}
+/* 出品信息两栏：左＝工作室标记，右＝信息列（靠左对齐）；两栏之间不画分割线 */
+.about-meta{margin:22px 0 0;padding-top:18px;border-top:1px solid var(--oat);
+  display:flex;align-items:center;justify-content:center;gap:20px;text-align:left}
+.about-studio{width:64px;height:auto;flex:0 0 auto;display:block;opacity:.92}
+.about-rows{font-size:13.5px;color:var(--ink-80);line-height:1.95}
+.about-rows .k{display:inline-block;min-width:38px;margin-right:10px;color:var(--ink-60)}
+.about-rows b{color:var(--ink);font-weight:600}
+.about-rows .mono{font-family:var(--mono);font-size:12.5px}
+.about-card{cursor:pointer}
 .proj-card{width:640px;max-width:calc(100vw - 48px);text-align:left;max-height:86vh;overflow:auto}
 .proj-grid{display:grid;grid-template-columns:100px 1fr;gap:13px 15px;font-size:13.5px;
   align-items:center;margin:18px 0}
@@ -917,7 +922,7 @@ SHELL = """
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
 <header class="topbar">
-  <div class="brand"><span class="dot"></span><span><b>文稿工作台</b><small>米糕声音坊</small></span></div>
+  <div class="brand"><img class="bi" src="__BRAND_ICON__" alt=""><span><b>文稿工作台</b><small>米糕声音坊</small></span></div>
   <div class="sep"></div>
   <div class="docname" id="docname">&nbsp;</div>
   <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
@@ -1115,19 +1120,21 @@ FOOTER = """<footer class="statusbar">
         title="页面版本指纹：改动页面会变；和 版本.json 对不上就是旧版"></span>
 </footer>
 <div class="modal" id="aboutModal" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true" aria-label="关于本应用">
-    <img class="about-logo lg-l" src="branding/mark-dark.png" alt="米糕声音坊">
-    <img class="about-logo lg-d" src="branding/mark-light.png" alt="">
+  <div class="modal-card about-card" role="dialog" aria-modal="true"
+       aria-label="关于本应用" title="点任意处关闭">
+    <img class="about-logo" src="__ABOUT_ICON__" alt="文稿工作台">
     <div class="about-name">文稿工作台</div>
     <div class="about-sub">有声书音效 / 音乐建议工具</div>
     <div class="about-meta">
-      <div>出品　<b>米糕声音坊</b></div>
-      <div>版本　<span id="aboutVersion">0.1.0</span></div>
-      <div>页面　<span id="aboutBuild">—</span></div>
-      <div>处置　<span id="aboutFeedback">项目目录\\评审\\我的处置.json</span></div>
-      <div>项目　<span id="aboutProject">未选原稿</span></div>
+      <img class="about-studio lg-l" src="__STUDIO_MARK_DARK__" alt="米糕声音坊">
+      <img class="about-studio lg-d" src="__STUDIO_MARK_LIGHT__" alt="">
+      <div class="about-rows">
+        <div><span class="k">出品</span><b>米糕声音坊</b></div>
+        <div><span class="k">版本</span><span id="aboutVersion">__APP_VERSION__</span></div>
+        <div><span class="k">构建</span><span class="mono" id="aboutBuild">—</span></div>
+        <div><span class="k">版权</span><span>© 2026 米糕声音坊</span></div>
+      </div>
     </div>
-    <button class="btn btn-primary" id="aboutClose">关闭</button>
   </div>
 </div>
 <div class="modal" id="rvModal" hidden>
@@ -2698,15 +2705,11 @@ JS = """
       // 左上角显示的是「书名」，不是项目名：书名可在风格基调编辑里改，改完这里跟着变
       if(dn)dn.textContent='《'+(PROJ.book_name||PROJ.name)+'》';
       if(pp){pp.textContent='项目 '+PROJ.project_dir;pp.title=PROJ.project_dir;}
-      var af=document.getElementById('aboutFeedback');if(af)af.textContent='项目目录 / 评审 / 我的处置.json';
-      var ap=document.getElementById('aboutProject');if(ap)ap.textContent=PROJ.id;
     }else{
       if(chip){chip.textContent='未选原稿';chip.className='proj-chip';chip.title='文件 → 新建项目…';}
       // 还没建项目就不该有书名，也不该有处置按钮（它们属于评审界面）
       if(dn)dn.textContent='';
       if(pp){pp.textContent='';pp.title='';}
-      var af2=document.getElementById('aboutFeedback');if(af2)af2.textContent='我的处置.json（程序所在目录）';
-      var ap2=document.getElementById('aboutProject');if(ap2)ap2.textContent='未选原稿';
     }
     // 处置按钮属于「本项目的评审」：没有本项目评审数据时不该出现
     paintTbActions();
@@ -3978,13 +3981,13 @@ JS = """
 
   var modal=document.getElementById('aboutModal');
   var ab=document.getElementById('aboutBtn');
-  var ac=document.getElementById('aboutClose');
   var abBuild=document.getElementById('aboutBuild');
-  if(abBuild&&bm)abBuild.textContent=bm.getAttribute('content');
+  // 只给用户看构建时间：meta 是「指纹 · 时间」，指纹不进界面
+  if(abBuild&&bm)abBuild.textContent=(bm.getAttribute('content')||'').split('·').pop().trim()||'—';
   if(ab&&modal){
     ab.addEventListener('click',function(){modal.hidden=false;});
-    if(ac)ac.addEventListener('click',function(){modal.hidden=true;});
-    modal.addEventListener('click',function(e){if(e.target===modal)modal.hidden=true;});
+    // 没有关闭按钮：卡片和遮罩点哪儿都关，Esc 也保留
+    modal.addEventListener('click',function(){modal.hidden=true;});
     document.addEventListener('keydown',function(e){
       if(e.key==='Escape'){modal.hidden=true;if(toneModal)toneModal.hidden=true;}
     });
@@ -5209,11 +5212,38 @@ def _mark_uri(path, px=112):
         print("  ! 侧栏标记未能内联（%s），改用原文件" % e)
         return "branding/" + os.path.basename(path)
 
+
+def _png_uri(path, px):
+    """整张图标等比缩到 px 后内联：界面里当应用标识用，不裁切。"""
+    try:
+        from PIL import Image
+        im = Image.open(path).convert("RGB")
+        w, h = im.size
+        s = px / float(max(w, h))
+        im = im.resize((max(1, int(round(w * s))), max(1, int(round(h * s)))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception as e:
+        print("  ! 图标未能内联（%s），改用原文件" % e)
+        return "branding/" + os.path.basename(path)
+
 SHELL = SHELL.replace("__MARK_DARK__", _mark_uri(os.path.join(BRANDING, "mark-dark.png")))
 SHELL = SHELL.replace("__MARK_LIGHT__", _mark_uri(os.path.join(BRANDING, "mark-light.png")))
 # 启动屏标识：浅色主题显示 dark 版图形、深色主题显示 light 版（复用 .lg-l/.lg-d 规则）
 SHELL = SHELL.replace("__SPLASH_MARK_L__", _mark_uri(os.path.join(BRANDING, "mark-dark.png")))
 SHELL = SHELL.replace("__SPLASH_MARK_D__", _mark_uri(os.path.join(BRANDING, "mark-light.png")))
+# 应用图标：顶栏用透明底图形标记（深色栏上只剩文稿与箭头，和标题栏图标同源），
+# 关于页用淡色底（浅色卡片上是一块淡米色圆角底板）。
+# 关于弹窗在 FOOTER 里、顶栏在 SHELL 里，两处都要填。
+_FILLS = [("__BRAND_ICON__", _png_uri(os.path.join(BRANDING, "app-mark.png"), 128)),
+          ("__ABOUT_ICON__", _png_uri(os.path.join(BRANDING, "app-icon-light.png"), 312)),
+          ("__STUDIO_MARK_DARK__", _mark_uri(os.path.join(BRANDING, "mark-dark.png"), 72)),
+          ("__STUDIO_MARK_LIGHT__", _mark_uri(os.path.join(BRANDING, "mark-light.png"), 72)),
+          ("__APP_VERSION__", APP_VERSION)]
+for _k, _v in _FILLS:
+    SHELL = SHELL.replace(_k, _v)
+    FOOTER = FOOTER.replace(_k, _v)
 
 # 1) 覆盖 CSS 插到 </style> 前
 i = html.index("</style>")

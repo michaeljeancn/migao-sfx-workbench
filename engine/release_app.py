@@ -36,7 +36,7 @@ import sys
 import time
 import hashlib
 
-from app_version import inspect_file, read
+from app_version import inspect_file, read, APP_VERSION
 
 # 目录布局（2026-11-14 收敛为单一软件根 migao-sfx/）：
 #   migao-sfx/engine/       ← 本文件所在：引擎全部脚本
@@ -777,6 +777,29 @@ def check_generic_ledger(path):
     return True, "身份称呼按位置登记 + 逐处可改"
 
 
+def check_about_card(path):
+    """关于页只放用户要看的：淡色底图标 + 两栏出品信息；版本与 app.json 同源。
+
+    没有关闭按钮——点卡片或遮罩任意处即关；构建时间不带页面指纹。
+    """
+    h = io.open(path, encoding="utf-8", errors="replace").read()
+    app = json.load(io.open(os.path.join(SHELL, "app.json"), encoding="utf-8"))
+    need = {
+        "版本同源": (app.get("version") or "") == APP_VERSION
+                   and ('id="aboutVersion">%s<' % APP_VERSION) in h,
+        "无关闭按钮": 'id="aboutClose"' not in h,
+        "点任意处关闭": "modal.addEventListener('click',function(){modal.hidden=true;})" in h,
+        "无处置/项目行": "aboutFeedback" not in h and "aboutProject" not in h,
+        "只给构建时间": ".split('\u00b7').pop()" in h,
+        "淡色底图标": 'class="about-logo" src="data:image/png;base64,' in h,
+        "两栏无分割线": 'class="about-studio lg-l"' in h and 'class="about-rows"' in h,
+    }
+    bad = [k for k, v in need.items() if not v]
+    if bad:
+        return False, "关于页缺：%s（页面 %s）" % ("、".join(bad), path)
+    return True, "关于页两栏信息与版本 v%s 一致" % APP_VERSION
+
+
 def step_verify(stamp):
     log("\n[6/6] 校验五处页面指纹 + 可运行性闸门")
     # 引擎清单放在最前面查：旧 engine.json 会让下面的逐脚本校验静默跳过新模块，
@@ -858,6 +881,10 @@ def step_verify(stamp):
         if not ok4:
             die("身份称呼台账体检失败（%s %s）：%s" % (name, path, msg4))
         log("  %-12s %s" % (name + "台账", msg4))
+        ok5, msg5 = check_about_card(path)
+        if not ok5:
+            die("关于页体检失败（%s %s）：%s" % (name, path, msg5))
+        log("  %-12s %s" % (name + "关于页", msg5))
 
     # 引擎必须随包：页面点「保存基调」时壳直接 spawn exe 同级的 engine/python。
     # 缺了不会报错，只是点了没反应——所以在这里硬拦一道。
