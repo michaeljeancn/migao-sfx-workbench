@@ -58,6 +58,7 @@ SCRIPTS = [
     "generic_spot.py",
     "docx_comment.py",
     "voice_ann.py",
+    "actor_cast.py",
     "doc_reader.py",
     "migao_project.py",
     "apply_feedback.py",
