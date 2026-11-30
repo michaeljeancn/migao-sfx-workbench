@@ -580,6 +580,10 @@ fn linkPlatform(b: *std.Build, target: std.Build.ResolvedTarget, app_mod: *std.B
         app_mod.linkSystemLibrary("ole32", .{});
         app_mod.linkSystemLibrary("oleacc", .{});
         app_mod.linkSystemLibrary("shell32", .{});
+        // Windows 窗口/任务栏/资源管理器图标来自 exe 里嵌的 ICON 资源；
+        // SDK 包只在包根放 app-icon.ico，不嵌进 exe，运行时只能显示默认图标。
+        // 用随包的品牌 .rc 把 ico 编进 PE 资源段（dev exe 与 package exe 都经过这里）。
+        app_mod.addWin32ResourceFile(.{ .file = b.path("assets/app.rc") });
         // TypeScript cores link ScriptC's host runtime, whose network-interface
         // helpers use GetAdaptersAddresses and Winsock address conversion.
         app_mod.linkSystemLibrary("iphlpapi", .{});
