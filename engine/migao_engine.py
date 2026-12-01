@@ -1270,10 +1270,13 @@ def step_cast(ctx, st):
     data = PD.load_script(src_path)
     fp = RA.fingerprint(data)
     cached = RA.load(pdir)
-    # 先只判样章：用户越快看到、越快改，模型的错就越少带进全书（用户 11-28）。
-    # 想判全书就把 settings.cast_scope 置成 "all"，出稿前必须走一次。
+    # 角色名册一律全书判（用户 12-01 明确：一添加文档就马上跑全书获取角色）。
+    # 只判一两章的角色表没有确认价值——用户看到的永远是第一章那几个人，
+    # 「角色确认」这一步等于白做。11-28 那次「样章不读全书」只该管深度分析
+    # （sfx_tool 那 3 万行），不该把角色判定一起缩到样章。
+    # 真要退回样章（本地 4B 调试用），显式写 settings.cast_scope="sample"。
     _set = proj.get("settings") or {}
-    _want_all = (_set.get("cast_scope") or "sample") == "all"
+    _want_all = (_set.get("cast_scope") or "all") == "all"
     _nch = max(1, min(int(_set.get("sample_chapters") or 1), 3))
     scope = None if _want_all else list(range(min(_nch, len(data["chapters"]))))
     scope_titles = ([c["title"] for c in data["chapters"]] if scope is None
@@ -1493,9 +1496,13 @@ def step_deliver(ctx, st):
 
     # 角色判定只判了样章时，画本缺后面几百章的角色前缀——这时候出稿等于交残稿。
     # 直接拦住并说清怎么办，比让用户拿到一份没有前缀的成品强。
-    if proj.get("cast_all") is False:
+    # 只有 cast_all 明确为 True 才算「全书角色判完」。
+    # 以前判的是 `is False`，老项目里这个字段压根没有（None）时就漏过去了——
+    # 12-01 实测正是这样：全书没判、画本与角色表都没生成，成品却照样出了。
+    if proj.get("cast_all") is not True:
         raise EngineError(
-            "角色判定还只做了样章：到「样章对白检查」页底点「全书还没判 · 现在判完」，判完再出稿")
+            "全书角色还没判完：到「角色确认」页底点「全书角色还没判 · 现在判完」，"
+            "判完才有完整画本与角色表，再出成品")
 
     # 最终成品名由书名唯一派生，不接受项目里的旧 output_name 覆盖；
     # 位置始终是源文本所在目录，保证换机器/换项目名也不会散落到别处。
@@ -1593,6 +1600,30 @@ def step_deliver(ctx, st):
 
     if not os.path.exists(out):
         raise EngineError("成品没生成出来：" + out)
+
+    # 画本与角色表：cast 判完全书时已经写过一次，这里再写一遍。
+    # 三份成品是同一批交付（画本 / 角色表 / 音效标注稿），用户可能在角色表里
+    # 改了演员或性别就直接出稿——那一稿的画本前缀必须跟上，不能只更新音效稿。
+    # write_deliverables 是幂等的：不调模型、只按当前判定重排一遍。
+    try:
+        import parse_script_docx as _PD
+        import role_assign as _RA
+        _res = _RA.load(pdir)
+        if not _res:
+            raise EngineError("角色判定缓存读不出来")
+        _data = _PD.load_script(src_path)
+        _tab = None
+        try:
+            import role_alias as _RAL
+            _tab = _RAL.Table(os.path.join(pdir, "角色别名.json"))
+        except Exception:
+            _tab = None
+        _dl = write_deliverables(ctx, _data, _res, _tab, st)
+        st.push("画本与角色表已按最新角色判定重写（%s、%s）"
+                % (os.path.basename(_dl["painted"]), os.path.basename(_dl["table"])))
+    except Exception as e:
+        st.push("画本/角色表没写出来（%s）：到「角色确认」页点「同步到文稿」可单独重写" % e)
+
     st.done(docx=out, tone=tone)
 
 

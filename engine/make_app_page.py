@@ -1247,8 +1247,8 @@ FOOTER = """<footer class="statusbar">
     </div>
     <div class="rv-body" id="rvBody"></div>
     <div class="rv-foot">
-      <button id="rvBack">收起</button>
-      <button class="rv-ok" id="rvKeepNext">保留，看下一条</button>
+      <button id="rvBack">保留</button>
+      <button class="rv-ok" id="rvKeepNext">确定</button>
     </div>
   </div>
 </div>
@@ -1823,6 +1823,9 @@ JS = """
   // 全书音效/音乐推断（deliver）的启动闸：画本已全书产出 + 样章评审已结束，
   // 两者齐了才在后台静默启动——用户回看角色、逐条确认时不弹窗不锁页，互不打断。
   var AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false};
+  // 用户在对白页点了「保存，下一步」，但全书角色/对白还没判完：
+  // cast 跑完就别让他再点第二次，直接接着出样章评审。
+  var CAST_THEN_REVIEW=false;
   function maybeAutoDeliver(reason){
     if(!PROJ||!NATIVE||JOB.busy)return false;
     if(reason==='cast')AUTO_DELIVER.painted=true;          // 画本刚全书产出
@@ -1916,6 +1919,10 @@ JS = """
           var rb=jobEl('jobRestore');
           if(rb)rb.onclick=function(){showPane('cast');setJobRestore(null);};
           stat(doneMsg+' → 到「样章对白检查」逐句确认','var(--ok)');
+          if(CAST_THEN_REVIEW){
+            CAST_THEN_REVIEW=false;
+            if(!REVIEW||!REVIEW.ready||!REVIEW.count){runJob('review');}
+          }
           return;
         }
         if(!JOB.bg)setTimeout(closeJobModal,600);
@@ -2372,7 +2379,7 @@ JS = """
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
-        castEmpty('还没有对白数据：角色判定跑完这里就会列出来。没跑完可以到「角色确认」页，点底部的「全书还没判 · 现在判完」。');
+        castEmpty((JOB.busy&&JOB.step==='cast')?'全书对白正在后台判，判完这里逐章列出来（状态栏可看进度）。':'还没有对白数据：到「角色确认」页点底部「全书角色还没判 · 现在判完」。');
         CAST=null;renderRoleGrid();
         return false;
       }
@@ -2775,7 +2782,10 @@ JS = """
     }).join('')+'</tr></thead>';
     if(!ROLE_VIEW.length){
       h+='<tbody><tr><td colspan="'+ROLE_COLS.length+'"><div class="role-empty">'+
-        (all.length?'没有符合筛选的角色（点表头可以取消筛选）':'还没有角色：先跑一次角色判定')+
+        (all.length?'没有符合筛选的角色（点表头可以取消筛选）'
+          :((JOB.busy&&JOB.step==='cast')
+            ?'全书角色正在后台判，判完这里自动列出全书角色（状态栏可看进度）'
+            :'还没有角色：点页面底部「全书角色还没判 · 现在判完」'))+
         '</div></td></tr></tbody>';
     }else{
       h+='<tbody>'+ROLE_VIEW.map(function(r,ri){
@@ -3309,7 +3319,12 @@ JS = """
     };
   })();
   function saveCast(){
-    if(!CAST||!PROJ){stat('角色判定还没跑完，先等它结束','var(--warn)');return Promise.resolve(false);}
+    if(!CAST||!PROJ){
+      stat((JOB.busy&&JOB.step==='cast')
+        ? '全书角色正在后台判，判完这里自动变成全书角色，不用再点'
+        : '角色判定还没跑完，先等它结束','var(--warn)');
+      return Promise.resolve(false);
+    }
     syncRoleInputs();
     return native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
       .then(function(){
@@ -3337,15 +3352,15 @@ JS = """
     var el=document.getElementById('castFootNote'),el2=document.getElementById('castLineFootNote');
     var g=document.getElementById('castGen');
     if(!el)return;
-    var partial=!!(PROJ&&PROJ.cast_all===false);
+    var partial=!!(PROJ&&PROJ.cast_all!==true);
     var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
     if(el)el.textContent='确认完点右边保存；保存后进下一步，逐句看对白归谁。';
     if(partial){
       if(el2)el2.textContent=(n?('这次只判了前 '+n+' 章；'):'全书角色还没判；')
-        +'全书判完才能出成品。';
+        +'全书角色判完才能出成品。';
       if(g){
         g.hidden=false;
-        g.textContent='全书还没判 · 现在判完';
+        g.textContent='全书角色还没判 · 现在判完';
         g.onclick=castRunAll;
       }
     }else{
@@ -3430,6 +3445,16 @@ JS = """
   var castNext2Btn=document.getElementById('castNext2');
   if(castNext2Btn)castNext2Btn.onclick=function(){
     saveCast().then(function(){
+      // 样章对白看完了：全书对白归属还没判就立刻接上（12-01 用户定）。
+      // 它要跑一阵，用户先不用等——判完自动接样章评审，见 finishJob('cast')。
+      if(PROJ&&PROJ.cast_all!==true&&!(JOB.busy&&JOB.step==='cast')){
+        CAST_THEN_REVIEW=true;
+        PROJ.settings=PROJ.settings||{};PROJ.settings.cast_scope='all';
+        writeProjectFile().catch(function(){});
+        runJob('cast',{silent:true});
+        stat('全书对白正在后台判，判完自动出样章评审','var(--ink-60)');
+        return;
+      }
       if(!REVIEW||!REVIEW.ready||!REVIEW.count){runJob('review');return;}
       showPane('review');renderManuscript();
       stat('已保存对白 → 接着看样章的音效与音乐','var(--ok)');
@@ -3568,7 +3593,9 @@ JS = """
       PROJ=p;PROJ_PATH=path;
       // 切项目：重置全书推断的自动启动标记，避免把上一个项目的状态带过来误触发。
       // 打开旧项目不自动跑全书——自动启动只发生在本次会话的「画本完成/评审完成」事件点。
-      if(typeof AUTO_DELIVER!=='undefined')AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false};      return (fx.fixed?writeProjectFile():Promise.resolve()).then(function(){
+      if(typeof AUTO_DELIVER!=='undefined')AUTO_DELIVER={painted:false,reviewed:false,fired:false,notified:false};
+      if(typeof CAST_THEN_REVIEW!=='undefined')CAST_THEN_REVIEW=false;
+      return (fx.fixed?writeProjectFile():Promise.resolve()).then(function(){
         return touchIndex();
       });
     }).then(function(){
@@ -3598,6 +3625,11 @@ JS = """
         if(!r||!r.ok)throw new Error('project-create-failed');
         return openProjectAt(r.path);
       }).then(function(){
+        // 角色名册一律全书判（12-01 用户定：一添加文档就马上跑全书获取角色）。
+        // 必须在引擎起跑前落盘——只判一两章的角色表没有确认价值。
+        if(PROJ){PROJ.settings=PROJ.settings||{};PROJ.settings.cast_scope='all';}
+        return writeProjectFile();
+      }).then(function(){
         // 读入书稿后先查 Key、定模型（12-01 定），选定后才起后台角色判定。
         return decideEngine();
       }).then(function(){
@@ -3605,7 +3637,7 @@ JS = """
         startCastEarly();
         // 新建完就去定风格与基调（这是流程第 3 步）；项目名可在「项目 → 项目设置」里改
         showPane('tone');
-        stat('项目已建立：角色确认正在后台跑，你先定风格与基调','var(--ok)');
+        stat('项目已建立：全书角色正在后台判，你先定风格与基调','var(--ok)');
       });
     }).catch(function(e){stat('新建项目失败：'+((e&&e.message)||e),'var(--warn)');});
   }
@@ -4628,15 +4660,18 @@ JS = """
   }
   (function bindReviewModal(){
     var x=document.getElementById('rvClose');if(x)x.onclick=closeCard;
-    var b=document.getElementById('rvBack');if(b)b.onclick=closeCard;
-    var pv=document.getElementById('rvPrev');if(pv)pv.onclick=function(){stepCard(-1);};
-    var nx=document.getElementById('rvNext');if(nx)nx.onclick=function(){stepCard(1);};
-    var kp=document.getElementById('rvKeepNext');
-    if(kp)kp.onclick=function(){
+    // 「保留」＝这条不改：勾回保留（会顺手清掉备注）再收起，不替你翻页。
+    var b=document.getElementById('rvBack');if(b)b.onclick=function(){
       var e=document.querySelector('input[name="d'+rvUid+'"][value="keep"]');
       if(e){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}
-      syncBlocks();stepCard(1);
+      syncBlocks();closeCard();
     };
+    var pv=document.getElementById('rvPrev');if(pv)pv.onclick=function(){stepCard(-1);};
+    var nx=document.getElementById('rvNext');if(nx)nx.onclick=function(){stepCard(1);};
+    // 「确定」＝按当前处置收下这条并关掉：不再自动跳下一条——
+    // 顶栏已有「上一条 / 下一条」，跳跃该由用户自己决定（12-01 用户提的）。
+    var kp=document.getElementById('rvKeepNext');
+    if(kp)kp.onclick=function(){syncBlocks();closeCard();};
     if(rvModal)rvModal.addEventListener('click',function(e){if(e.target===rvModal)closeCard();});
     document.addEventListener('keydown',function(e){
       if(nmModal&&!nmModal.hidden){
@@ -4864,7 +4899,7 @@ JS = """
   function guardDeliver(){
     if(PROJ&&PROJ.cast_all===false){
       goPane('castline');
-      stat('全书角色还没判完：点页面底部的「全书还没判 · 现在判完」，判完再出成品','var(--warn)');
+      stat('全书角色还没判完：点页面底部「全书角色还没判 · 现在判完」，判完再出成品','var(--warn)');
       return false;
     }
     return true;
@@ -5277,8 +5312,8 @@ JS = """
       +'<div class="step">左侧「角色确认」列出从正文里认出的人，连同档位与出现章数。'
       +'这一页只回答「谁是谁」：同一个人的几种叫法（真名、称谓、「穿红衣的男人」）在下方「称呼对应」里并成一个人。'
       +'软件已经确定的收起来，只把拿不准的摆出来，点「证据」能看到出自哪一章、哪一句。<br>'
-      +'<b>魔女、伯爵这类身份称呼不是某个人的别名</b>：全书判完后按上下文逐处判（先填 API Key 更准），'
-      +'在「身份称呼 · 逐处归属」里按章列出，每处只改这一行，不牵连别处；样章阶段只登记不裁决。<br>'
+      +'<b>魔女、伯爵这类身份称呼不是某个人的别名</b>：按上下文逐处判（先填 API Key 更准），'
+      +'在「身份称呼 · 逐处归属」里按章列出，每处只改这一行，不牵连别处。<br>'
       +'认错人会让整本书的对白都错位，所以这一页先过一遍再往下走。改完点底部「保存，下一步：样章对白检查」。</div>'
       +'<h3>五·三、样章对白检查（每句归谁）</h3>'
       +'<div class="step">左侧「样章对白检查」按章列出对白，一段来回对白放在一起看：'
@@ -5287,7 +5322,8 @@ JS = """
       +'<b>龙套（男）/（女）</b>表示龙套人声、可出音效；<b>音效</b>表示这句没有说话人，直接删掉这行的角色标注。'
       +'主配角的笑、哭、叫喊归声音演员。<br>'
       +'一句话里只标某几个字（如一声笑）时，<b>双击那一句</b>，想标半句就先拖选那几个字再双击。<br>'
-      +'先只判样章；改对之后点底部「全书还没判 · 现在判完」，判完才有完整画本（<书名>_画本.docx）与角色表（<书名>_角色表.csv），都放在源稿同级，原稿只读不改。'
+      +'<b>角色和对白都是全书判的</b>：建工程后就在后台跑，判完这里列出的就是全书角色，不用你再点一次；'
+      +'判完才有完整画本（<书名>_画本.docx）与角色表（<书名>_角色表.xlsx），都放在源稿同级，原稿只读不改。'
       +'演员录制清单留在项目目录。</div>'
       +'<h3>五·四、样章音效检查（音效与音乐）</h3>'
       +'<div class="step">左侧「样章音效检查」逐行给出音效与音乐建议，改完点底部「确认修改完毕」，软件按你的处置重算全书；'
