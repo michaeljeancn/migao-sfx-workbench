@@ -549,7 +549,16 @@ def write_painted_flat_docx(data, result, out_path, comments=None,
     return inserted
 
 
-def role_rows(result, table=None, actors=None, colors=None, genders=None):
+def _bio_text(row):
+    """小传一行：青年 · 嘴上刻薄，下手却留三分 · 北境卫队队长。"""
+    if not row:
+        return ""
+    return " · ".join([str(row.get(k) or "") for k in ("age", "trait", "ident")
+                       if row.get(k)])
+
+
+def role_rows(result, table=None, actors=None, colors=None, genders=None,
+              profiles=None):
     """整张角色表的行数据，页面与 xlsx 共用一套口径。
 
     返回 [{name, actor, gender, level, desc, lines, chapters, color, alias, bad}]，
@@ -587,6 +596,7 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None):
                     "gender": (genders or {}).get(nm) or _gender_of(e),
                     "level": lv,
                     "desc": e.get("desc") or "",
+                    "bio": _bio_text((profiles or {}).get(nm)),
                     "lines": r["lines"],
                     "chapters": len(r["chapters"]),
                     "color": colors.get(nm, ("333333", "F2F2F2"))[1],
@@ -595,22 +605,23 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None):
     return out
 
 
-ROLE_HEADER = ["角色名", "声音演员", "性别", "角色描述", "台词数", "出场章数", "别名"]
+ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数", "出场章数", "别名"]
 
 
-def write_role_xlsx(result, out_path, table=None, actors=None, colors=None, genders=None):
+def write_role_xlsx(result, out_path, table=None, actors=None, colors=None,
+                    genders=None, profiles=None):
     """全书角色表（xlsx）。没有序号、没有配色 HEX 列——序号在表里没用，配色
 
     直接染在整行上，和画本里这个人的底色一致，一眼对得上。
     """
     import xlsx_out
-    rows = role_rows(result, table, actors, colors, genders)
+    rows = role_rows(result, table, actors, colors, genders, profiles)
     return xlsx_out.write_sheet(
         out_path, ROLE_HEADER,
-        [[r["name"], r["actor"], r["gender"], r["desc"], r["lines"],
+        [[r["name"], r["actor"], r["gender"], r["bio"], r["lines"],
           r["chapters"], r["alias"]] for r in rows],
         fills=[r["color"] for r in rows],
-        widths=[18, 14, 7, 58, 9, 10, 26],
+        widths=[18, 14, 7, 46, 9, 10, 26],
         num_cols=(4, 5),
         sheet="角色表")
 
@@ -680,11 +691,15 @@ def selftest():
     import xlsx_out
     n3 = write_role_xlsx({"chapters": {"测试": {"cast": [
         {"name": "梅薇丝", "gender": "女", "level": "配角", "desc": "见谁都笑"}],
-        "blocks": {"1": {"pred": "梅薇丝"}}}}}, tb, _T(), actors={"梅薇丝": "王五"})
+        "blocks": {"1": {"pred": "梅薇丝"}}}}}, tb, _T(), actors={"梅薇丝": "王五"},
+        profiles={"梅薇丝": {"age": "青年", "trait": "见谁都笑", "ident": "酒馆老板"}})
     assert n3 == 1, n3
     got = xlsx_out.read_sheet(tb)
     assert got[0] == ROLE_HEADER, got[0]
-    assert got[1] == ["梅薇丝", "王五", "女", "见谁都笑", "1", "1", "梅维斯"], got[1]
+    assert got[1] == ["梅薇丝", "王五", "女", "青年 · 见谁都笑 · 酒馆老板",
+                      "1", "1", "梅维斯"], got[1]
+    # 小传缺失时留空，不拿 desc（判定时记的一句原文）顶替——两者不是一回事
+    assert _bio_text(None) == "" and _bio_text({"age": "老年"}) == "老年"
     with zipfile.ZipFile(tb) as z:
         st = z.read("xl/styles.xml").decode("utf-8")
         bg = color_map({"chapters": {"测试": {"cast": [], "blocks": {"1": {"pred": "梅薇丝"}}}}})["梅薇丝"][1]

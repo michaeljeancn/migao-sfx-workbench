@@ -62,6 +62,7 @@ SCRIPTS = [
     "actor_cast.py",
     "role_ledger.py",
     "role_gender.py",
+    "role_profile.py",
     "xlsx_out.py",
     "doc_reader.py",
     "migao_project.py",

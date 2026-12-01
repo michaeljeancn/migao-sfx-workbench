@@ -320,6 +320,30 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   background:var(--paper)}
 .cast-tools label{font-size:14px;color:var(--ink)}
 .cast-tools .ct-hint{margin-left:auto;font-size:12.5px;color:var(--ink-50)}
+  /* 需要判断的角色：角色名前一个红点，点开就是原文段落 */
+  .ev-tog{display:inline-block;width:14px;height:14px;line-height:13px;text-align:center;
+    font-size:11px;color:var(--ink-50);cursor:pointer;border-radius:3px;margin-right:4px;
+    user-select:none;vertical-align:1px}
+  .ev-tog:hover{background:rgba(0,0,0,.06);color:var(--ink)}
+  .ev-tog.on{background:var(--ink);color:#fff}
+  .ev-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#e03131;
+    margin-left:5px;vertical-align:2px}
+  .ev-row>td{padding:0!important;background:#fffdfc}
+  .ev-box{margin:2px 6px 8px;padding:9px 12px 10px;border:1px solid #f0b4ac;
+    border-left:3px solid #e03131;border-radius:4px;background:#fff7f6}
+  .ev-head{font-size:13px;color:#b32a1f;margin-bottom:6px}
+  .ev-head b{font-weight:600}
+  .ev-act{display:inline-flex;gap:6px;margin-left:8px;vertical-align:1px}
+  .ev-act button{font:inherit;font-size:12px;padding:1px 9px;border-radius:11px;
+    border:1px solid #f0b4ac;background:#fff;color:#b32a1f;cursor:pointer}
+  .ev-act button:hover{background:#e03131;color:#fff;border-color:#e03131}
+  .ev-p{margin:5px 0;padding-left:9px;border-left:2px solid #f3d3ce}
+  .ev-where{font-size:12px;color:var(--ink-50)}
+  .ev-line{font-size:13.5px;line-height:1.55;color:var(--ink);white-space:pre-wrap;
+    word-break:break-word}
+  .ev-foot{margin-top:6px;font-size:12px;color:var(--ink-50)}
+  .cell-bio{color:var(--ink)}
+  .cell-bio.miss{color:#b32a1f}
 /* 只在叙述里出现、全书 0 句台词的名字：不是角色，只报个数（点开能看到是哪些） */
 .role-silent{margin-left:14px;color:var(--ink-50);cursor:help;border-bottom:1px dotted var(--ink-30)}
 /* 性别没判出来：显示「未定」，值仍是空，双击可填 */
@@ -1900,11 +1924,14 @@ JS = """
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
     }else if(step==='render'){
-      var didG=!!res.genders;
-      jobEl('jobTitle').textContent=didG?'性别补上了':'文稿已同步';
-      jobEl('jobDesc').textContent=didG
-        ?('按原文判了 '+res.genders+' 人的性别，画本前缀、角色表都已重写；'
-          +(res.unknown?('另有 '+res.unknown+' 人原文没有线索，留空可手填。'):''))
+      var didG=!!res.genders,didB=!!res.bios,bs=[];
+      if(didG)bs.push('按原文判了 '+res.genders+' 人的性别');
+      if(didB)bs.push('给 '+res.bios+' 人写了小传');
+      var left=(res.unknown||0)+(res.bios_missing||0);
+      jobEl('jobTitle').textContent=(didG||didB)?'角色档案补上了':'文稿已同步';
+      jobEl('jobDesc').textContent=(didG||didB)
+        ?(bs.join('，')+'；画本前缀与角色表都已重写。'
+          +(left?('还有 '+left+' 项原文里没线索，表里留空可手填——点角色名前的 ▸ 看原文自己定。'):''))
         :'画本里的角色前缀、角色表 xlsx、演员录制清单都按最新角色表重写了。';
       jobEl('jobWait').textContent=(res.painted||'')+(res.table?'\\n'+res.table:'');
       jobEl('jobReveal').hidden=false;
@@ -2384,7 +2411,8 @@ JS = """
       readJson(actorPath()).catch(function(){return null;}),
       readJson(genderPath()).catch(function(){return null;}),
       readJson(colorPath()).catch(function(){return null;}),
-      readJson(rosterPath()).catch(function(){return null;})
+      readJson(rosterPath()).catch(function(){return null;}),
+      readJson(profilePath()).catch(function(){return null;})
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
@@ -2402,6 +2430,7 @@ JS = """
       GENDERS=GENRAW.genders||{};
       ROLE_COLORS=((all[6]||{}).colors)||{};
       ROSTER=all[7]&&all[7].verdict?all[7]:null;
+      PROFILE=(all[8]&&all[8].roles)?all[8]:{version:1,roles:{}};
       ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
@@ -2638,6 +2667,9 @@ JS = """
   var ROLE_COLORS={};    // 角色 → {fg,bg}，与画本里同一个颜色
   var ROLE_VIEW=[];      // 当前筛选后显示的行
   var ROLE_SILENT=[];    // 只在叙述里出现、全书 0 句台词的名字（不进角色表）
+  var BIO_AGES=['儿童','少年','青年','中年','老年','暮年'];
+  var PROFILE={version:1,roles:{}};  // 角色档案.json：小传 + 原文段落（引擎写，页面改）
+  var ROLE_EV={};        // 展开着原文描述区的角色名
   var ROLE_SEL=null;     // {r0,c0,r1,c1}：选区（含锚点与焦点）
   var ROLE_FILTER={};    // 列下标 → 只显示这个值
   var ROLE_DIRTY=false;  // 有改动没写盘
@@ -2645,12 +2677,19 @@ JS = """
     {k:'name',t:'角色名',w:142,lock:1},
     {k:'actor',t:'声音演员',w:118},
     {k:'gender',t:'性别',w:58},
-    {k:'desc',t:'角色描述',w:352},
+    {k:'bio',t:'角色小传（年龄 · 性格 · 身份）',w:340},
     {k:'lines',t:'台词数',w:70,num:1,ro:1},
     {k:'chapters',t:'出场章数',w:82,num:1,ro:1},
     {k:'alias',t:'别名',w:178,lock:1}
   ];
   function genderPath(){return PROJ?pjoin(PROJ.project_dir,'角色性别.json'):'';}
+  function profilePath(){return PROJ?pjoin(PROJ.project_dir,'角色档案.json'):'';}
+  // 小传显示成一行：青年 · 嘴上刻薄，下手却留三分 · 北境卫队队长
+  function bioText(row){
+    if(!row)return '';
+    return [row.age,row.trait,row.ident].filter(Boolean).join(' · ');
+  }
+  function profOf(n){return (PROFILE&&PROFILE.roles&&PROFILE.roles[n])||null;}
   function colorPath(){return PROJ?pjoin(PROJ.project_dir,'角色色表.json'):'';}
   // 配色必须与引擎算出来的一模一样（role_render.role_hue + hsl），否则画本是
   // 一个色、表格里是另一个色，用户对不上号。
@@ -2727,6 +2766,15 @@ JS = """
       r.gender=GENDERS[r.name]||r.gender||'';
       r.color=colorOf(r.name).bg;
       r.alias=aliasesOf(r.name).join('；');
+      var pa=profOf(r.name);
+      r.bio=bioText(pa);
+      r.samples=(pa&&pa.samples)||[];
+      // 需要用户判断的三种：性别没定、小传没写、这个角色在「称呼对应」里还是待定。
+      r.needG=!r.gender&&r.lines>0&&r.level!=='系统声部';
+      r.needB=!pa||!pa.trait||!pa.ident;
+      // 角色归属还没定（称呼对应里还是待定）：这类最该看原文，判错了整段都归错人。
+      r.needP=!!(ALIAS&&ALIAS.pending&&ALIAS.pending[r.name]);
+      r.need=r.needG||r.needB||r.needP;
     });
     list.sort(function(a,b){
       var oa=order[a.level],ob=order[b.level];
@@ -2760,18 +2808,79 @@ JS = """
   function paintRoleStat(all){
     var el=document.getElementById('roleStat');if(!el)return;
     var st=actorStats();
-    var noG=0;
-    all.forEach(function(r){if(!r.gender&&r.lines>0&&r.level!=='系统声部')noG++;});
+    var noG=0,noB=0,noP=0;
+    all.forEach(function(r){
+      if(!r.gender&&r.lines>0&&r.level!=='系统声部')noG++;
+      if(r.needB)noB++;
+      if(r.needP)noP++;
+    });
     var tip=ROLE_SILENT.length
       ?'<span class="role-silent" title="'+esc(ROLE_SILENT.slice(0,40).join('、'))+'">'
        +'另有 <b>'+ROLE_SILENT.length+'</b> 个名字只在叙述里出现，没算作角色</span>':'';
-    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员'+tip;
+    var need=noG+noB+noP;
+    var needTip=need?('<span class="role-need">待确认 <b>'+need+'</b> 项'+
+      (noG?'（性别 '+noG+'）':'')+(noB?'（小传 '+noB+'）':'')+
+      (noP?'（归属 '+noP+'）':'')+
+      '：点角色名前的 ▸ 看原文</span>'):'';
+    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员'+needTip+tip;
     // 纯文本原稿没有【角色-男】前缀，性别得靠模型判一次。没判全就把入口露出来。
     var gb=document.getElementById('roleGender');
     if(gb){
-      gb.hidden=!(noG>0&&PROJ&&PROJ.cast_all===true);
-      gb.textContent=noG?('补判性别（'+noG+' 人未定）'):'补判性别';
+      // 以前只在「性别没定」时露出来；现在小传缺也算缺口，两个都算。
+      var noB2=0;
+      (CAST?roleRowsAll():[]).forEach(function(r){if(r.needB)noB2++;});
+      gb.hidden=!((noG>0||noB2>0)&&PROJ&&PROJ.cast_all===true);
+      gb.textContent=(noG||noB2)
+        ?('补齐档案（性别 '+noG+' / 小传 '+noB2+'）')
+        :'补齐档案';
     }
+  }
+  // 原文描述区：只给「需要判断」的角色看原文，不改写、不概括——用户要的是原话。
+  function evRowHtml(r){
+    var cols=ROLE_COLS.length;
+    var pa=profOf(r.name)||{};
+    var ps=r.samples||[];
+    var h=['<tr class="ev-row"><td colspan="'+cols+'"><div class="ev-box">'];
+    if(r.needP){
+      h.push('<div class="ev-head">这个称呼还没确认指谁 —— 看几句原文，'+
+        '定下来到「称呼对应」合并</div>');
+    }
+    if(r.needG){
+      h.push('<div class="ev-head">性别还没定 —— 看几句原文再定'+
+        '<span class="ev-act">'+
+        '<button data-setg="男" data-name="'+escCast(r.name)+'">男</button>'+
+        '<button data-setg="女" data-name="'+escCast(r.name)+'">女</button>'+
+        '</span></div>');
+    }else if(r.needB){
+      h.push('<div class="ev-head">还没有小传 —— 按下面的原文写一句，或在表里双击「未写」</div>');
+    }else{
+      h.push('<div class="ev-head" style="color:var(--ink-50)">原文里的出场段落</div>');
+    }
+    if(!ps.length){
+      if(r.desc)h.push('<div class="ev-p"><span class="ev-where">判定时记下的一句</span>'+
+        '<div class="ev-line">'+escCast(r.desc)+'</div></div>');
+      else h.push('<div class="ev-foot">这个角色在原文里没找到段落（多半是称呼变体），'+
+        '去「称呼对应」看它并到了谁。</div>');
+    }
+    ps.forEach(function(p){
+      h.push('<div class="ev-p"><span class="ev-where">'+escCast(p.ch||'')+
+        (p.line?' · 第'+escCast(p.line)+'行':'')+'</span>'+
+        '<div class="ev-line">'+escCast(p.text||'')+'</div></div>');
+    });
+    h.push('<div class="ev-foot">全书 '+r.lines+' 句台词 · 出现在 '+r.chapters+' 章'+
+      (pa.src==='user'?' · 小传你改过，重跑不会覆盖':'')+'</div>');
+    h.push('</div></td></tr>');
+    return h.join('');
+  }
+  function toggleEv(name){
+    if(ROLE_EV[name])delete ROLE_EV[name];else ROLE_EV[name]=1;
+    renderRoleGrid();
+  }
+  // 展开区里直接点「男/女」：等于在性别格子里填，不用再双击找格子。
+  function setGenderQuick(name,g){
+    GENDERS[name]=g;ROLE_DIRTY=true;
+    renderRoleGrid();
+    stat('「'+name+'」按 '+g+' 记下了，记得保存','var(--ok)');
   }
   function paintRoleSel(){
     var grid=document.getElementById('roleGrid');if(!grid)return;
@@ -2823,15 +2932,29 @@ JS = """
         '</div></td></tr></tbody>';
     }else{
       h+='<tbody>'+ROLE_VIEW.map(function(r,ri){
-        return '<tr data-r="'+ri+'" style="background:#'+r.color+'">'+ROLE_COLS.map(function(c,ci){
+        var bg='background:#'+r.color;
+        var body=ROLE_COLS.map(function(c,ci){
           var v=r[c.k]==null?'':String(r[c.k]);
           var ph=(c.k==='gender'&&!v);
+          var missBio=(c.k==='bio'&&!v);
+          var inner='<span class="cell'+(ph?' cell-unset':'')+
+            (missBio?' cell-bio miss':'')+'" title="'+
+            escCast(ph?'性别还没判出来，双击填「男」或「女」'
+              :(missBio?'还没有小传：点角色名前的箭头看原文自己写，或点「补齐档案」让模型写':v))+'">'+
+            escCast(ph?'未定':(missBio?'未写':v))+'</span>';
+          if(c.k==='name'){
+            var on=!!ROLE_EV[r.name];
+            inner='<span class="ev-tog'+(on?' on':'')+'" data-ev="'+escCast(r.name)+'" title="'+
+              (r.need?'这个角色还需要你判断：点开看几句原文':'看原文段落')+'">'+
+              (on?'▾':'▸')+'</span>'+inner+
+              (r.need?'<span class="ev-dot" title="待你确认"></span>':'');
+          }
           return '<td data-r="'+ri+'" data-c="'+ci+'" class="'+
-            (c.num?'num ':'')+(c.ro?'ro ':'')+(c.lock?'lock':'')+
-            '"><span class="cell'+(ph?' cell-unset':'')+'" title="'+
-            escCast(ph?'性别还没判出来，双击填「男」或「女」':v)+'">'+
-            escCast(ph?'未定':v)+'</span></td>';
-        }).join('')+'</tr>';
+            (c.num?'num ':'')+(c.ro?'ro ':'')+(c.lock?'lock':'')+'">'+inner+'</td>';
+        }).join('');
+        var out='<tr data-r="'+ri+'" style="'+bg+'">'+body+'</tr>';
+        if(ROLE_EV[r.name])out+=evRowHtml(r);
+        return out;
       }).join('')+'</tbody>';
     }
     grid.innerHTML=h;
@@ -2943,6 +3066,24 @@ JS = """
     if(bad.length)stat('这些名字已经属于别的角色，没写进去：'+bad.join('、'),'var(--warn)');
     ROLE_DIRTY=true;
   }
+  // 小传在表里是一整行文字，存盘拆回三段：年龄档认得出就当年龄，剩下的
+  // 第一段性格、其余身份。用户改过就标 src=user，重跑不覆盖。
+  function setBio(role,val){
+    var parts=String(val||'').split(/[·|｜]/).map(function(x){return x.trim();})
+      .filter(Boolean);
+    var cur=profOf(role)||{};
+    var row={age:cur.age||'',trait:'',ident:'',src:'user',
+             samples:cur.samples||[]};
+    if(parts.length&&BIO_AGES.indexOf(parts[0])>=0){row.age=parts.shift();}
+    if(parts.length===1)row.trait=parts[0];
+    else if(parts.length>=2){row.trait=parts[0];row.ident=parts.slice(1).join(' · ');}
+    if(!row.age&&!row.trait&&!row.ident){
+      stat('小传别空着：写「青年 · 性格 · 身份」，段之间用「·」隔开','var(--warn)');
+      return;
+    }
+    PROFILE.roles[role]=row;
+    ROLE_DIRTY=true;
+  }
   function setDesc(role,val){
     Object.keys(CAST.chapters||{}).forEach(function(t){
       ((CAST.chapters[t]||{}).cast||[]).forEach(function(e){
@@ -2978,8 +3119,8 @@ JS = """
       }
       if(val)GENDERS[name]=val;else delete GENDERS[name];
       ROLE_DIRTY=true;
-    }else if(col.k==='desc'){
-      setDesc(name,val);
+    }else if(col.k==='bio'){
+      setBio(name,val);
     }
     if(!silent)renderRoleGrid();
   }
@@ -3102,6 +3243,11 @@ JS = """
     grid.addEventListener('mousedown',function(ev){
       var th=ev.target.closest?ev.target.closest('th'):null;
       if(th){openRoleFilter(+th.getAttribute('data-c'),th);ev.preventDefault();return;}
+      var tg=ev.target.closest?ev.target.closest('.ev-tog'):null;
+      if(tg){toggleEv(tg.getAttribute('data-ev'));ev.preventDefault();return;}
+      var gb=ev.target.closest?ev.target.closest('button[data-setg]'):null;
+      if(gb){setGenderQuick(gb.getAttribute('data-name'),gb.getAttribute('data-setg'));
+             ev.preventDefault();return;}
       var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
       if(!td)return;
       if(td.classList.contains('edit'))return;
@@ -3378,6 +3524,7 @@ JS = """
         Object.keys(ROLE_COLORS).forEach(function(k){cols[k]=ROLE_COLORS[k];});
         return writeJson(colorPath(),{version:1,colors:cols});
       })
+      .then(function(){return writeJson(profilePath(),PROFILE);})
       .then(function(){return saveActors();})
       .then(function(){ROLE_DIRTY=false;stat('已保存','var(--ok)');return true;})
       .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
@@ -3477,15 +3624,19 @@ JS = """
   if(roleGenderBtn)roleGenderBtn.onclick=function(){
     if(!CAST){stat('角色判定还没出，先跑一次','var(--warn)');return;}
     if(JOB.busy){stat('正在生成中，等这一步跑完再判性别','var(--warn)');return;}
-    var miss=[];
-    roleRowsAll().forEach(function(r){if(!r.gender&&r.lines>0)miss.push(r.name);});
-    if(!miss.length){stat('性别都齐了','var(--ok)');return;}
+    var missG=0,missB=0;
+    roleRowsAll().forEach(function(r){
+      if(!r.gender&&r.lines>0&&r.level!=='系统声部')missG++;
+      if(r.needB)missB++;
+    });
+    if(!missG&&!missB){stat('性别和小传都齐了','var(--ok)');return;}
     saveCast().then(function(ok){
       if(!ok)return;
-      stat('按原文给 '+miss.length+' 人判性别，云端/本地按设置走…','var(--ink-60)');
+      stat('补齐档案：'+(missG?'性别 '+missG+' 人 ':'')+(missB?'小传 '+missB+' 人 ':'')+
+        '，云端/本地按设置走…','var(--ink-60)');
       // 不单独开一步：外壳的 step 白名单编在 exe 里，加一步要重编整个外壳。
-      // 走「同步」通道——先落标记文件，引擎看到就先判性别再重写成品。
-      writeJson(pjoin(PROJ.project_dir,'补判性别.json'),{v:1}).then(function(){
+      // 走「同步」通道——先落标记文件，引擎看到就先判性别、取原文、写小传再重写成品。
+      writeJson(pjoin(PROJ.project_dir,'补全档案.json'),{v:1}).then(function(){
         runJob('render');
       }).catch(function(e){
         stat('没能启动：'+((e&&e.message)||e),'var(--bad)');
