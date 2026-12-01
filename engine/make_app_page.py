@@ -327,7 +327,7 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   .ev-tog:hover{background:rgba(0,0,0,.06);color:var(--ink)}
   .ev-tog.on{background:var(--ink);color:#fff}
   .ev-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#e03131;
-    margin-left:5px;vertical-align:2px}
+    margin-left:4px;flex:0 0 auto}
   .ev-row>td{padding:0!important;background:#fffdfc}
   .ev-box{margin:2px 6px 8px;padding:9px 12px 10px;border:1px solid #f0b4ac;
     border-left:3px solid #e03131;border-radius:4px;background:#fff7f6}
@@ -343,12 +343,22 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
     word-break:break-word}
   .ev-foot{margin-top:6px;font-size:12px;color:var(--ink-50)}
   .cell-bio{color:var(--ink)}
-  .cell-bio.miss{color:#b32a1f}
+  .cell-bio.miss{color:var(--ink-30)}
 /* 只在叙述里出现、全书 0 句台词的名字：不是角色，只报个数（点开能看到是哪些） */
 .role-silent{margin-left:14px;color:var(--ink-50);cursor:help;border-bottom:1px dotted var(--ink-30)}
 /* 性别没判出来：显示「未定」，值仍是空，双击可填 */
 .cell-unset{color:var(--ink-30)}
 .cast-tools .btn{flex:0 0 auto}
+/* 状态文字只占工具条右侧的余量：写长了会把「补齐档案 / 同步到文稿」挤出屏幕 */
+#roleStat{flex:1 1 auto;min-width:0;text-align:right;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+/* 角色名一行：[▸] 名字 [红点]。名字的 .cell 是块级（整格可点、可编辑），
+   红点直接跟在后面会被挤到第二行，所以统一放进一个 flex 里 */
+.role-name{display:flex;align-items:center}
+.role-name>.cell{flex:1 1 auto;min-width:0}
+.role-todo{color:var(--ink-60)}
+.role-quiet{margin-left:14px;color:var(--ink-50)}
+.role-need{color:var(--ink-60)}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
 .cast-tx{cursor:text;border-radius:3px}
 .cast-tx:hover{background:var(--fin-soft)}
@@ -1109,13 +1119,13 @@ MIDPANES = """  </div>
   </div>
 </section>
 <section id="pane-cast" class="pane">
-  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、描述。
+  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、小传。
     「保存」只存角色表；要让已生成的成品（画本、角色表、音效标注稿）跟着变，点「同步到文稿」。</div>
   <div class="cast-tools">
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
     <span class="ct-hint" id="roleStat"></span>
-    <button class="btn btn-outline" id="roleGender" hidden>补判性别</button>
+    <button class="btn btn-outline" id="roleGender" hidden>补齐档案</button>
     <button class="btn btn-outline" id="roleSync">同步到文稿</button>
     <button class="btn btn-primary" id="castSave">保存</button>
   </div>
@@ -1936,6 +1946,8 @@ JS = """
       jobEl('jobWait').textContent=(res.painted||'')+(res.table?'\\n'+res.table:'');
       jobEl('jobReveal').hidden=false;
       jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
+      // 重读一遍工程文件：补齐档案之后表里的性别、小传要立刻变，不能等重开窗口
+      loadCastForProject().then(function(){paintProject();});
       stat('已同步到文稿 → '+(res.painted||''),'var(--ok)');
     }else if(step==='cast'){
       var wasSilent=!!JOB.silent;
@@ -2428,6 +2440,7 @@ JS = """
         :{version:1,assign:{},unknown:[]};
       GENRAW=((all[5]&&typeof all[5]==='object')?all[5]:{});
       GENDERS=GENRAW.genders||{};
+      GENDERS_ASKED=(GENRAW.unknown&&typeof GENRAW.unknown==='object')?GENRAW.unknown:{};
       ROLE_COLORS=((all[6]||{}).colors)||{};
       ROSTER=all[7]&&all[7].verdict?all[7]:null;
       PROFILE=(all[8]&&all[8].roles)?all[8]:{version:1,roles:{}};
@@ -2663,6 +2676,7 @@ JS = """
   // 重判之后这两个数自己就变。
   var GENDERS={};        // 角色 → 男/女（原稿前缀扫出来的 + 模型判的 + 用户改的）
   var GENRAW={};         // 角色性别.json 原样保留：里面还有 auto（模型判的依据），
+  var GENDERS_ASKED={};  // 模型看过原文、判不出的人：留空手填，别再反复问
                          // 存盘时不能只写 genders，否则重判时会把用户改过的当成自动结果
   var ROLE_COLORS={};    // 角色 → {fg,bg}，与画本里同一个颜色
   var ROLE_VIEW=[];      // 当前筛选后显示的行
@@ -2770,8 +2784,11 @@ JS = """
       r.bio=bioText(pa);
       r.samples=(pa&&pa.samples)||[];
       // 需要用户判断的三种：性别没定、小传没写、这个角色在「称呼对应」里还是待定。
-      r.needG=!r.gender&&r.lines>0&&r.level!=='系统声部';
-      r.needB=!pa||!pa.trait||!pa.ident;
+      // 「还没判」和「问了也判不出」是两件事：后者不再算缺口，免得按钮一直亮着
+      r.askedG=!r.gender&&r.lines>0&&r.level!=='系统声部'&&!!GENDERS_ASKED[r.name];
+      r.needG=!r.gender&&r.lines>0&&r.level!=='系统声部'&&!r.askedG;
+      // 龙套（男/女）和「音效」是占位不是人，永远不会有小传，别让它一直算缺口
+      r.needB=!/^龙套/.test(r.name)&&r.name!=='音效'&&(!pa||!pa.trait||!pa.ident);
       // 角色归属还没定（称呼对应里还是待定）：这类最该看原文，判错了整段都归错人。
       r.needP=!!(ALIAS&&ALIAS.pending&&ALIAS.pending[r.name]);
       r.need=r.needG||r.needB||r.needP;
@@ -2808,31 +2825,48 @@ JS = """
   function paintRoleStat(all){
     var el=document.getElementById('roleStat');if(!el)return;
     var st=actorStats();
-    var noG=0,noB=0,noP=0;
+    // 工具条只留三个数：角色、已指派、演员。缺什么写在表下面一行——
+    // 挤在工具条里会把右边两个按钮顶出屏幕（用户 12-01 截图）。
+    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ '+
+      '<b>'+st.actors+'</b> 位演员';
+    var noG=0,noB=0,noP=0,noA=0;
     all.forEach(function(r){
-      if(!r.gender&&r.lines>0&&r.level!=='系统声部')noG++;
+      if(r.needG)noG++;
+      if(r.askedG)noA++;
       if(r.needB)noB++;
       if(r.needP)noP++;
     });
-    var tip=ROLE_SILENT.length
-      ?'<span class="role-silent" title="'+esc(ROLE_SILENT.slice(0,40).join('、'))+'">'
-       +'另有 <b>'+ROLE_SILENT.length+'</b> 个名字只在叙述里出现，没算作角色</span>':'';
-    var need=noG+noB+noP;
-    var needTip=need?('<span class="role-need">待确认 <b>'+need+'</b> 项'+
-      (noG?'（性别 '+noG+'）':'')+(noB?'（小传 '+noB+'）':'')+
-      (noP?'（归属 '+noP+'）':'')+
-      '：点角色名前的 ▸ 看原文</span>'):'';
-    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员'+needTip+tip;
-    // 纯文本原稿没有【角色-男】前缀，性别得靠模型判一次。没判全就把入口露出来。
+    var bits=[];
+    if(noG)bits.push('<b>'+noG+'</b> 人性别未定');
+    if(noB)bits.push('<b>'+noB+'</b> 人还没有小传');
+    if(noP)bits.push('<b>'+noP+'</b> 个称呼还没确认指谁');
+    var s='';
+    if(bits.length){
+      s+='<div class="role-todo"><span class="role-need">'+bits.join(' · ')+'</span>：'+
+         '点角色名前的 ▸ 看原文自己定'+(noB?'，或点「补齐档案」让模型一次写完':'')+'。</div>';
+    }
+    if(noA){
+      s+='<span class="role-quiet">另有 <b>'+noA+'</b> 人模型看过原文确实没线索，'+
+         '不会再问，双击「未定」直接填</span>';
+    }
+    if(ROLE_SILENT.length){
+      s+='<span class="role-silent" title="'+esc(ROLE_SILENT.slice(0,40).join('、'))+'">'+
+         '另有 <b>'+ROLE_SILENT.length+'</b> 个名字只在叙述里出现，没算作角色</span>';
+    }
+    var un=ACTORS.unknown||[];
+    if(un.length){
+      s+='<div>导入时这 '+un.length+' 个名字书里没有：<b>'+
+        un.slice(0,10).map(escCast).join('、')+(un.length>10?'…':'')+
+        '</b>。多半是写法不同（简称、全名），先在「称呼对应」里并成一个人再导。</div>';
+    }
+    var msg=document.getElementById('roleMsg');
+    if(msg)msg.innerHTML=s;
     var gb=document.getElementById('roleGender');
     if(gb){
-      // 以前只在「性别没定」时露出来；现在小传缺也算缺口，两个都算。
-      var noB2=0;
-      (CAST?roleRowsAll():[]).forEach(function(r){if(r.needB)noB2++;});
-      gb.hidden=!((noG>0||noB2>0)&&PROJ&&PROJ.cast_all===true);
-      gb.textContent=(noG||noB2)
-        ?('补齐档案（性别 '+noG+' / 小传 '+noB2+'）')
-        :'补齐档案';
+      gb.hidden=!((noG>0||noB>0)&&PROJ&&PROJ.cast_all===true);
+      gb.title=(noG||noB)
+        ?('按原文判 '+noG+' 人的性别、给 '+noB+' 人写小传，写完自动重写画本与角色表')
+        :'';
     }
   }
   // 原文描述区：只给「需要判断」的角色看原文，不改写、不概括——用户要的是原话。
@@ -2940,14 +2974,18 @@ JS = """
           var inner='<span class="cell'+(ph?' cell-unset':'')+
             (missBio?' cell-bio miss':'')+'" title="'+
             escCast(ph?'性别还没判出来，双击填「男」或「女」'
-              :(missBio?'还没有小传：点角色名前的箭头看原文自己写，或点「补齐档案」让模型写':v))+'">'+
+              :(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':v))+'">'+
             escCast(ph?'未定':(missBio?'未写':v))+'</span>';
           if(c.k==='name'){
             var on=!!ROLE_EV[r.name];
-            inner='<span class="ev-tog'+(on?' on':'')+'" data-ev="'+escCast(r.name)+'" title="'+
-              (r.need?'这个角色还需要你判断：点开看几句原文':'看原文段落')+'">'+
+            // 红点只给「这个称呼还没确认指谁」：那是真要人拍的一票。性别未定、小传
+            // 没写都能批量补，115 行全标红只会让人看不见重点（用户 12-01 截图）。
+            inner='<div class="role-name">'+
+              '<span class="ev-tog'+(on?' on':'')+'" data-ev="'+escCast(r.name)+'" title="'+
+              (r.need?'这个角色还有要你定的事：点开看几句原文':'看原文段落')+'">'+
               (on?'▾':'▸')+'</span>'+inner+
-              (r.need?'<span class="ev-dot" title="待你确认"></span>':'');
+              (r.needP?'<span class="ev-dot" title="这个称呼还没确认指谁"></span>':'')+
+              '</div>';
           }
           return '<td data-r="'+ri+'" data-c="'+ci+'" class="'+
             (c.num?'num ':'')+(c.ro?'ro ':'')+(c.lock?'lock':'')+'">'+inner+'</td>';
@@ -2959,15 +2997,8 @@ JS = """
     }
     grid.innerHTML=h;
     paintRoleSel();
-    paintRoleStat(all);
+    paintRoleStat(all);   // 状态行 + 缺什么 + 导入时认不出的名字，都在这里出
     paintRoleFill();
-    var msg=document.getElementById('roleMsg');
-    if(msg&&(ACTORS.unknown||[]).length){
-      var un=ACTORS.unknown;
-      msg.innerHTML='导入时这 '+un.length+' 个名字书里没有：<b>'+
-        un.slice(0,10).map(escCast).join('、')+(un.length>10?'…':'')+
-        '</b>。多半是写法不同（简称、全名），先在「称呼对应」里并成一个人再导。</b>';
-    }else if(msg){msg.innerHTML='';}
   }
   function paintRoleFill(){
     var old=document.querySelector('.role-fill');if(old)old.remove();
