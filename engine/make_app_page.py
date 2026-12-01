@@ -320,6 +320,10 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   background:var(--paper)}
 .cast-tools label{font-size:14px;color:var(--ink)}
 .cast-tools .ct-hint{margin-left:auto;font-size:12.5px;color:var(--ink-50)}
+/* 只在叙述里出现、全书 0 句台词的名字：不是角色，只报个数（点开能看到是哪些） */
+.role-silent{margin-left:14px;color:var(--ink-50);cursor:help;border-bottom:1px dotted var(--ink-30)}
+/* 性别没判出来：显示「未定」，值仍是空，双击可填 */
+.cell-unset{color:var(--ink-30)}
 .cast-tools .btn{flex:0 0 auto}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
 .cast-tx{cursor:text;border-radius:3px}
@@ -1087,6 +1091,7 @@ MIDPANES = """  </div>
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
     <span class="ct-hint" id="roleStat"></span>
+    <button class="btn btn-outline" id="roleGender" hidden>补判性别</button>
     <button class="btn btn-outline" id="roleSync">同步到文稿</button>
     <button class="btn btn-primary" id="castSave">保存</button>
   </div>
@@ -1895,8 +1900,12 @@ JS = """
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
     }else if(step==='render'){
-      jobEl('jobTitle').textContent='文稿已同步';
-      jobEl('jobDesc').textContent='画本里的角色前缀、角色表 xlsx、演员录制清单都按最新角色表重写了。';
+      var didG=!!res.genders;
+      jobEl('jobTitle').textContent=didG?'性别补上了':'文稿已同步';
+      jobEl('jobDesc').textContent=didG
+        ?('按原文判了 '+res.genders+' 人的性别，画本前缀、角色表都已重写；'
+          +(res.unknown?('另有 '+res.unknown+' 人原文没有线索，留空可手填。'):''))
+        :'画本里的角色前缀、角色表 xlsx、演员录制清单都按最新角色表重写了。';
       jobEl('jobWait').textContent=(res.painted||'')+(res.table?'\\n'+res.table:'');
       jobEl('jobReveal').hidden=false;
       jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
@@ -2389,7 +2398,8 @@ JS = """
       var _ac=all[4];
       ACTORS=(_ac&&_ac.assign)?{version:1,assign:_ac.assign,unknown:_ac.unknown||[]}
         :{version:1,assign:{},unknown:[]};
-      GENDERS=((all[5]||{}).genders)||{};
+      GENRAW=((all[5]&&typeof all[5]==='object')?all[5]:{});
+      GENDERS=GENRAW.genders||{};
       ROLE_COLORS=((all[6]||{}).colors)||{};
       ROSTER=all[7]&&all[7].verdict?all[7]:null;
       ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;
@@ -2622,9 +2632,12 @@ JS = """
   // ===== 角色表：一行一个角色，能选、能复制、能拖填 =====
   // 台词数与出场章数从判定缓存现算（和引擎 role_rows 同一个口径）：不另存，
   // 重判之后这两个数自己就变。
-  var GENDERS={};        // 角色 → 男/女（原稿前缀扫出来的 + 用户改的）
+  var GENDERS={};        // 角色 → 男/女（原稿前缀扫出来的 + 模型判的 + 用户改的）
+  var GENRAW={};         // 角色性别.json 原样保留：里面还有 auto（模型判的依据），
+                         // 存盘时不能只写 genders，否则重判时会把用户改过的当成自动结果
   var ROLE_COLORS={};    // 角色 → {fg,bg}，与画本里同一个颜色
   var ROLE_VIEW=[];      // 当前筛选后显示的行
+  var ROLE_SILENT=[];    // 只在叙述里出现、全书 0 句台词的名字（不进角色表）
   var ROLE_SEL=null;     // {r0,c0,r1,c1}：选区（含锚点与焦点）
   var ROLE_FILTER={};    // 列下标 → 只显示这个值
   var ROLE_DIRTY=false;  // 有改动没写盘
@@ -2722,6 +2735,16 @@ JS = """
       if(a.lines!==b.lines)return b.lines-a.lines;
       return a.name.localeCompare(b.name,'zh');
     });
+    // 角色＝说过话的人（用户 12-01 再确认）。模型逐句猜说话人时会报出一些只在
+    // 叙述里出现过的名字——它们被补进 cast 只是为了让下拉里选得到，但全书没有一句
+    // 最终落到他名下，那就不是角色（艾伦/报童/船长这类）。这些行不进角色表，
+    // 也不进 xlsx（xlsx 本来就按 pred 统计）；只报个数，不静默吞掉。
+    var silent=[];
+    list=list.filter(function(r){
+      if(r.lines>0||r.level==='系统声部')return true;
+      silent.push(r.name);return false;
+    });
+    ROLE_SILENT=silent;
     return list;
   }
   function roleVal(r,c){
@@ -2737,7 +2760,18 @@ JS = """
   function paintRoleStat(all){
     var el=document.getElementById('roleStat');if(!el)return;
     var st=actorStats();
-    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员';
+    var noG=0;
+    all.forEach(function(r){if(!r.gender&&r.lines>0&&r.level!=='系统声部')noG++;});
+    var tip=ROLE_SILENT.length
+      ?'<span class="role-silent" title="'+esc(ROLE_SILENT.slice(0,40).join('、'))+'">'
+       +'另有 <b>'+ROLE_SILENT.length+'</b> 个名字只在叙述里出现，没算作角色</span>':'';
+    el.innerHTML='<b>'+all.length+'</b> 个角色 ｜ 已指派 <b>'+st.assigned+'</b> ｜ <b>'+st.actors+'</b> 位演员'+tip;
+    // 纯文本原稿没有【角色-男】前缀，性别得靠模型判一次。没判全就把入口露出来。
+    var gb=document.getElementById('roleGender');
+    if(gb){
+      gb.hidden=!(noG>0&&PROJ&&PROJ.cast_all===true);
+      gb.textContent=noG?('补判性别（'+noG+' 人未定）'):'补判性别';
+    }
   }
   function paintRoleSel(){
     var grid=document.getElementById('roleGrid');if(!grid)return;
@@ -2791,9 +2825,12 @@ JS = """
       h+='<tbody>'+ROLE_VIEW.map(function(r,ri){
         return '<tr data-r="'+ri+'" style="background:#'+r.color+'">'+ROLE_COLS.map(function(c,ci){
           var v=r[c.k]==null?'':String(r[c.k]);
+          var ph=(c.k==='gender'&&!v);
           return '<td data-r="'+ri+'" data-c="'+ci+'" class="'+
             (c.num?'num ':'')+(c.ro?'ro ':'')+(c.lock?'lock':'')+
-            '"><span class="cell" title="'+escCast(v)+'">'+escCast(v)+'</span></td>';
+            '"><span class="cell'+(ph?' cell-unset':'')+'" title="'+
+            escCast(ph?'性别还没判出来，双击填「男」或「女」':v)+'">'+
+            escCast(ph?'未定':v)+'</span></td>';
         }).join('')+'</tr>';
       }).join('')+'</tbody>';
     }
@@ -3334,7 +3371,7 @@ JS = """
         return native('migao.fs.writeText',{path:aliasPath(),text:JSON.stringify(ALIAS,null,2)});
       })
       .then(function(){
-        return writeJson(genderPath(),{version:1,genders:GENDERS});
+        return writeJson(genderPath(),Object.assign({},GENRAW,{version:1,genders:GENDERS}));
       })
       .then(function(){
         var cols={};
@@ -3434,6 +3471,27 @@ JS = """
   };
   var castLineSaveBtn=document.getElementById('castLineSave');
   if(castLineSaveBtn)castLineSaveBtn.onclick=saveCast;
+  // 补判性别：纯文本原稿没有【角色-男】前缀，整列空白（用户 12-01 实测）。
+  // 判完顺手把成品重写成同一口径，用户不用再点「同步到文稿」。
+  var roleGenderBtn=document.getElementById('roleGender');
+  if(roleGenderBtn)roleGenderBtn.onclick=function(){
+    if(!CAST){stat('角色判定还没出，先跑一次','var(--warn)');return;}
+    if(JOB.busy){stat('正在生成中，等这一步跑完再判性别','var(--warn)');return;}
+    var miss=[];
+    roleRowsAll().forEach(function(r){if(!r.gender&&r.lines>0)miss.push(r.name);});
+    if(!miss.length){stat('性别都齐了','var(--ok)');return;}
+    saveCast().then(function(ok){
+      if(!ok)return;
+      stat('按原文给 '+miss.length+' 人判性别，云端/本地按设置走…','var(--ink-60)');
+      // 不单独开一步：外壳的 step 白名单编在 exe 里，加一步要重编整个外壳。
+      // 走「同步」通道——先落标记文件，引擎看到就先判性别再重写成品。
+      writeJson(pjoin(PROJ.project_dir,'补判性别.json'),{v:1}).then(function(){
+        runJob('render');
+      }).catch(function(e){
+        stat('没能启动：'+((e&&e.message)||e),'var(--bad)');
+      });
+    });
+  };
   // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
   var castNextBtn=document.getElementById('castNext');
   if(castNextBtn)castNextBtn.onclick=function(){
