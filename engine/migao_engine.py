@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -688,39 +689,126 @@ def _effective_mode(llm):
     return "remote" if (ep and has_key) else "local"
 
 
-def _ensure_llm(st, quiet=False):
-    """按用户 12-01 规则选后端：有 Key 优先云端，没 Key / 明确选本地走 4B，
-    本地起不来才返回 None（调用方退规则兜底）。
+def _probe_remote(endpoint, model, api_key, timeout=10.0):
+    """云端可用性探测：发一条 max_tokens=1 的极小请求，一次验证地址 / Key / 模型名。
 
-    ask/auto 用户选择档由页面在读入书稿后弹窗定，定完写回 remote/local；
-    没定就跑到这里时按同一规则兜底。真正「关掉模型」只有老的 off 档。
+    只判「能不能跑通」，不判「答得好不好」——2xx 即通过。这样在真正开跑前就能发现
+    Key 错、地址错、模型名不存在、限流或断网，而不是跑半小时才在日志尾巴看到成片失败。
+    返回 (ok, reason)，reason 直接给用户看。
+    """
+    url = (endpoint or "").rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model or "local",
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+        "temperature": 0,
+        "stream": False,
+    }
+    # DeepSeek 默认开思考会把仅有的 1 个 token 烧在思维链上；这里只要 2xx，关掉更省。
+    if "deepseek.com" in url.lower():
+        payload["thinking"] = {"type": "disabled"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    req = urllib.request.Request(
+        url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            code = int(getattr(r, "status", 0) or 0)
+            if 200 <= code < 300:
+                return True, ""
+            return False, "HTTP %d" % code
+    except urllib.error.HTTPError as e:
+        code = int(getattr(e, "code", 0) or 0)
+        if code in (401, 403):
+            return False, "Key 无效或无权限（HTTP %d）" % code
+        if code == 404:
+            return False, "地址或模型名不对（HTTP 404）"
+        if code == 429:
+            return False, "云端限流（HTTP 429）"
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:120]
+        except Exception:
+            pass
+        return False, ("HTTP %d %s" % (code, detail)).strip()
+    except Exception as e:
+        return False, "连不上（%s）" % e
+
+
+# 云端探测结果按进程缓存：同一步骤里 analyze / cast / judge 只探一次，
+# 不重复花网络往返；探测失败就整步用本地 4B，不会跑一半又切回云端。
+_REMOTE_PROBE = {}
+
+
+def _remote_probe_cached(endpoint, model, api_key, timeout=10.0):
+    key = (endpoint, model, hashlib.sha1((api_key or "").encode("utf-8")).hexdigest()[:8])
+    hit = _REMOTE_PROBE.get(key)
+    if hit is None:
+        hit = _probe_remote(endpoint, model, api_key, timeout=timeout)
+        _REMOTE_PROBE[key] = hit
+    return hit
+
+
+def _resolve_llm(st, quiet=False, force_local=False):
+    """解析本次真正用哪个后端：remote / local / off，并走完降级链。
+
+    用户 12-01 定：**云端探测失败 → 只要有本地 4B 就先走 4B → 4B 也没有才走规则。**
+    探测失败含 Key 错、地址错、模型名不存在、限流、断网——都在开跑前就发现，
+    不会跑半小时才在日志尾巴看到成片失败。
+
+    返回 (mode, endpoint, model, api_key, timeout)。force_local=True 用于
+    「云端跑到一半失败」的运行时重试：跳过探测直接起本地 4B。
     """
     global _LLM_PROC
 
     def say(msg):
-        if not quiet:
-            st.push(msg)
+        if not quiet and st is not None:
+            try:
+                st.push(msg)
+            except Exception:
+                pass
+
     llm, _S = _llm_cfg(st)
-    mode = _effective_mode(llm)
+    mode = "local" if force_local else _effective_mode(llm)
+    remote = llm.get("remote") or {}
+    cloud_why = ""
 
     if mode == "off":
         say("设置里关掉了模型分析，本次按规则模式出稿")
-        return None
+        return "off", None, "", "", 0
 
     if mode == "remote":
-        remote = llm.get("remote") or {}
         ep = _norm_endpoint(remote.get("endpoint"))
-        has_key = bool(remote.get("key_enc")) or bool(os.environ.get("MIGAO_API_KEY"))
-        say("使用云端大模型：%s%s" % (ep, "（已带 Key）" if has_key else "（未填 Key）"))
-        return ep
+        rmodel = remote.get("model") or "local"
+        try:
+            rtimeout = int(remote.get("timeout") or 400)
+        except Exception:
+            rtimeout = 400
+        key = ""
+        if _S is not None:
+            try:
+                key = _S.api_key()
+            except Exception:
+                key = ""
+        if not key:
+            key = os.environ.get("MIGAO_API_KEY", "")
+        say("云端大模型：%s（先探一下能不能连上）" % ep)
+        ok, cloud_why = _remote_probe_cached(ep, rmodel, key, timeout=10.0)
+        if ok:
+            say("云端可用，按云端大模型跑")
+            return "remote", ep, rmodel, key, rtimeout
+        say("【云端不可用】%s；改用本地 4B（准确率会下降；想用云端请到「设置」核对 Key / 地址 / 模型名）"
+            % cloud_why)
+        mode = "local"
 
-    # local：没 Key，或用户明确选了本地 4B。必须讲清准确率代价。
+    # local：没 Key、用户明确选本地、或云端探测失败降级——三条都汇到这里。
     say("使用本地 4B：没填 API Key 或你选了本地模型；准确率低于云端大模型"
-            "（身份词这类要看上下文的，实测约八成）。想更准可到「设置」填 API Key 改用云端。")
+        "（身份词这类要看上下文的，实测约八成）。想更准可到「设置」填 API Key 改用云端。")
     endpoint = os.environ.get("MIGAO_LLM_ENDPOINT") or "http://127.0.0.1:8080/v1"
     if _llm_alive(endpoint):
         say("本地模型服务已在运行：%s" % endpoint)
-        return endpoint
+        return "local", endpoint, "local", "", 400
 
     local = llm.get("local") or {}
     exe, gguf = _find_llm_assets(local)
@@ -729,13 +817,16 @@ def _ensure_llm(st, quiet=False):
     if not exe:
         # 只支持 4B：找不到就明确告警 + 转规则模式，绝不静默回退到 0.6B 等弃用档位。
         # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
-        say("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
+        if cloud_why:
+            say("【云端不可用，本机也没有 4B】%s；本次按规则模式出稿（判断层不运行、质量会下降）"
+                % cloud_why)
+        else:
+            say("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
                 "本次按规则模式出稿（判断层不运行、质量会下降）；"
                 "请在「设置 → 本地模型」选下载源安装（默认国内代理），或在设置里指定模型路径")
-        return None
+        return "off", None, "", "", 0
 
     try:
-
         port = int(urllib.parse.urlparse(endpoint).port or 8080)
     except Exception:
         port = 8080
@@ -752,17 +843,23 @@ def _ensure_llm(st, quiet=False):
             cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT)
     except Exception as e:
         say("启动模型服务失败（%s），改用规则模式" % e)
-        return None
+        return "off", None, "", "", 0
     for _ in range(180):
         time.sleep(1)
         if _llm_alive(endpoint, timeout=1.0):
             say("模型服务已就绪")
-            return endpoint
+            return "local", endpoint, "local", "", 400
         if _LLM_PROC.poll() is not None:
             say("模型服务启动后退出，改用规则模式（详见 _llm_server.log）")
-            return None
+            return "off", None, "", "", 0
     say("等待模型服务超时，改用规则模式")
-    return None
+    return "off", None, "", "", 0
+
+
+def _ensure_llm(st, quiet=False):
+    """兼容旧调用：只要端点。降级链统一在 `_resolve_llm` 里。"""
+    _mode, endpoint, _m, _k, _t = _resolve_llm(st, quiet=quiet)
+    return endpoint
 
 
 def _stop_llm():
@@ -887,13 +984,14 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
     if int(limit_lines or 0) > 0:
         base += ["--limit-lines", str(int(limit_lines))]
     rule_argv = base + ["--mode", "rule"]
-    endpoint = _ensure_llm(st)
+    # 与判断层/角色判定同一条降级链：云端探测不通 → 本地 4B → 都没有才规则。
     llm, _S = _llm_cfg(st)
-    remote = llm.get("remote") or {}
+    mode, endpoint, _tmodel, _tkey, _ttimeout = _resolve_llm(st)
     if endpoint:
         server_argv = base + ["--mode", "server", "--endpoint", endpoint]
         server_argv += ["--narrow"] if llm.get("narrow", True) else []
-        if _effective_mode(llm) == "remote":
+        if mode == "remote":
+            remote = llm.get("remote") or {}
             if remote.get("model"):
                 server_argv += ["--model-name", remote["model"]]
             if remote.get("timeout"):
@@ -901,9 +999,10 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
     else:
         server_argv = base + ["--mode", "server", "--endpoint", "", "--narrow"]
 
-    # 密钥只进环境变量（命令行参数在任务管理器里可见）
+    # 密钥只进环境变量（命令行参数在任务管理器里可见）。
+    # 只有实际走云端才带 Key；降级到本地 4B 时绝不能把云端 Key 递过去。
     child_env = {}
-    if endpoint and _effective_mode(llm) == "remote" and _S is not None:
+    if endpoint and mode == "remote" and _S is not None:
         try:
             child_env["MIGAO_API_KEY"] = _S.api_key()
         except Exception:
@@ -927,14 +1026,40 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
                 run_stage(server_argv, st, _stage_deep,
                           *SPAN["analyze"], extra_env=child_env)
             except Exception as e:
-                st.push("模型分析失败（%s），回退规则模式重跑" % e)
+                st.push("模型分析失败（%s）" % e)
+                # 云端跑到一半失败：先试本地 4B，有就继续跑完，不直接掉到规则。
+                # 这正是「云端失败只要有 4B 就先走 4B」对运行时失败的处理。
+                retry_argv = None
+                if mode == "remote":
+                    lm, lep, _lm, _lk, _lt = _resolve_llm(st, force_local=True)
+                    if lep:
+                        st.push("云端中断，改用本地 4B 重跑这一步（准确率会下降）")
+                        server_argv = base + ["--mode", "server", "--endpoint", lep]
+                        server_argv += ["--narrow"] if llm.get("narrow", True) else []
+                        retry_argv = server_argv
                 if os.path.exists(md):
                     try:
                         os.remove(md)
                     except OSError:
                         pass
-                st.flush(force=True, stage=_stage_rule, pct=SPAN["analyze"][0])
-                run_stage(rule_argv, st, _stage_rule, *SPAN["analyze"])
+                ok = False
+                if retry_argv:
+                    st.flush(force=True, stage=_stage_deep, pct=SPAN["analyze"][0])
+                    try:
+                        run_stage(retry_argv, st, _stage_deep,
+                                  *SPAN["analyze"], extra_env={})
+                        ok = True
+                    except Exception as e2:
+                        st.push("本地 4B 也没跑通（%s）" % e2)
+                        if os.path.exists(md):
+                            try:
+                                os.remove(md)
+                            except OSError:
+                                pass
+                if not ok:
+                    st.push("回退规则模式重跑")
+                    st.flush(force=True, stage=_stage_rule, pct=SPAN["analyze"][0])
+                    run_stage(rule_argv, st, _stage_rule, *SPAN["analyze"])
         else:
             st.flush(force=True, stage=_stage_rule, pct=SPAN["analyze"][0])
             st.push("本次按规则模式出稿；要按正文做深度判断，可在「设置」里指定模型或填云端接口")
@@ -969,31 +1094,13 @@ def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
 def _llm_target(st, quiet=False):
     """解析当前设置该连哪个模型：返回 (endpoint, model, api_key, timeout)。
 
-    判断层与角色判定共用这一处口径。判断层过去自己用 `_llm_alive()` 探默认的
-    本机 8080：云端模式下必然探不到，于是「音效/配乐判断」在云端永远被跳过，
-    用户填了 Key 也只拿到规则结果。现在统一走这里——云端取设置里的地址、模型名、
-    Key 与超时；本地由 `_ensure_llm` 拉起自己的服务。
+    判断层与角色判定共用这一处口径，且与 `_resolve_llm` 同一条降级链：
+    云端探测不通 → 本地 4B → 都没有才退回 (None, ...) 走规则。所以这里拿到的
+    三元组永远与实际端点自洽——不会出现「本地端点 + 云端模型名」这种错配。
     """
-    endpoint = _ensure_llm(st, quiet=quiet)
-    if not endpoint:
+    mode, endpoint, model, api_key, timeout = _resolve_llm(st, quiet=quiet)
+    if mode == "off" or not endpoint:
         return None, "", "", 0
-    llm, vault = _llm_cfg(st)
-    remote = llm.get("remote") or {}
-    model, timeout, api_key = "local", 400, ""
-    if _effective_mode(llm) == "remote":
-        model = remote.get("model") or "local"
-        try:
-            timeout = int(remote.get("timeout") or 400)
-        except Exception:
-            timeout = 400
-        if vault is not None:
-            try:
-                api_key = vault.api_key()
-            except Exception:
-                api_key = ""
-        if not api_key:
-            # 开发/自测常把 Key 放在环境变量里：设置里没存也要能用上。
-            api_key = os.environ.get("MIGAO_API_KEY", "")
     return endpoint, model, api_key, timeout
 
 
@@ -1287,7 +1394,8 @@ def step_cast(ctx, st):
     else:
         # 角色判定也要能用模型：应用自己把本地模型拉起来，用户不需要先开终端。
         # 找不到模型就退回规则 + 回合推断，流程照走，只是预选少一些。
-        server = _ensure_llm(st)
+        # 与判断层同一条降级链：云端探测不通 → 本地 4B → 都没有才规则。
+        cast_mode, server, _cm, _ck, _ct = _resolve_llm(st, quiet=True)
         if not server:
             st.push("本地模型不可用：本次只跑规则与回合推断，其余留给你在复核界面改")
         # 云端模式必须走统一后端：它带 Authorization 与设置里的模型名。
@@ -1312,6 +1420,27 @@ def step_cast(ctx, st):
                            alias_path=os.path.join(pdir, "角色别名.json"),
                            roster_path=pdir)
         _st = result.get("stats") or {}
+        # 云端整步失败（不是个别批）：只要本机有 4B，就改用 4B 再跑一遍，
+        # 而不是把角色预选直接退回规则（用户 12-01 定）。个别批失败不动，
+        # 那种情况云端仍然可用，重跑整本不划算。
+        if _st.get("model_fail") and not _st.get("model") and cast_mode == "remote":
+            _lm, lep, _lmm, _lk, _lt = _resolve_llm(st, force_local=True)
+            if lep:
+                st.push("云端角色判定没跑通，改用本地 4B 重跑一遍（准确率会下降）")
+                try:
+                    import local_analyze as L
+                    _lb = L.LocalServerBackend(base_url=lep, model="local", api_key="",
+                                               timeout=400, max_tokens=600)
+                    result = RA.assign(data, server=lep, backend=_lb, chapters=scope,
+                                       progress=progress,
+                                       alias_path=os.path.join(pdir, "角色别名.json"),
+                                       roster_path=pdir)
+                    _st = result.get("stats") or {}
+                    cast_mode = "local"
+                except Exception as _e2:
+                    st.push("本地 4B 也没跑通（%s）" % _e2)
+            else:
+                st.push("云端没跑通，本机也没有可用的 4B，本次按规则结果继续")
         if _st.get("model_fail"):
             if not _st.get("model"):
                 # 一次都没成功：这基本就是鉴权/地址/模型名错了，必须让用户看见。
@@ -1541,7 +1670,7 @@ def step_deliver(ctx, st):
     # 11-30：这里过去用 `_llm_alive()` 探默认的本机 8080，云端模式永远探不到，
     # 于是「音效 / 配乐判断」在云端从不运行、只出规则结果。现在与角色判定同一
     # 口径（_llm_target）：云端带地址、模型名、Key 与超时；本地由引擎自己拉服务。
-    jserver, jmodel, jkey, jtimeout = _llm_target(st)
+    jmode, jserver, jmodel, jkey, jtimeout = _resolve_llm(st)
     if jserver:
         st.push("判断层：在规则候选上做取舍（基调 + 评审补丁 + 原文）")
         try:
@@ -1557,6 +1686,25 @@ def step_deliver(ctx, st):
             jr = judge.run_project(pdir, None, server=jserver, model=jmodel,
                                    api_key=jkey, timeout=jtimeout,
                                    log=st.push, progress=judge_progress)
+            # 云端判断层整本没跑通：只要本机有 4B，就改用 4B 重判一遍
+            # （用户 12-01 定：云端失败 → 有 4B 就走 4B → 没有才规则）。
+            # 只在 **一章都没判成、也没有缓存可用** 时重判：这种情况下云端没有
+            # 任何结果可保留，切到 4B 不会丢东西；若已判出一部分，则保留云端成果，
+            # 失败章按规则出，不推翻重来（否则会把云端好结果也冲掉）。
+            if (jr.get("failed") and not jr.get("judged")
+                    and not jr.get("cached") and jmode == "remote"):
+                _lm, lep, _lmm, _lk, _lt = _resolve_llm(st, force_local=True)
+                if lep:
+                    st.push("【云端判断层没跑通】改用本地 4B 重判一遍（准确率会下降）")
+                    try:
+                        jr = judge.run_project(pdir, None, server=lep, model="local",
+                                               api_key="", timeout=400,
+                                               log=st.push, progress=judge_progress)
+                        jmode = "local"
+                    except Exception as _e2:
+                        st.push("本地 4B 判断也没跑通（%s）" % _e2)
+                else:
+                    st.push("云端判断层没跑通，本机也没有可用的 4B，按规则结果出")
             # 判断层的成败必须传到界面上：以前无论成败都只打「完成」，
             # Key 错 / 地址错 / 模型名不存在时，用户以为判了，成品其实全是规则结果。
             if jr.get("failed") and not jr.get("judged"):
