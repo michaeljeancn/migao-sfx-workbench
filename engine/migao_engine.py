@@ -1281,8 +1281,15 @@ def write_deliverables(ctx, data, result, tab, st):
         # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
         n = RR.write_painted_flat_docx(data, result, painted, comments=notes,
                                        actors=actor_map, colors=colors, genders=genders)
+    # 小传：角色表是给配音看的，「青年 · 嘴上刻薄下手留三分 · 北境卫队队长」
+    # 比一句原文摘录好找感觉。判完角色时写进「角色档案.json」，这里只读。
+    try:
+        import role_profile as RP
+        profiles = RP.load(pdir).get("roles") or {}
+    except Exception:
+        profiles = {}
     m = RR.write_role_xlsx(result, table, tab, actors=actor_map, colors=colors,
-                           genders=genders)
+                           genders=genders, profiles=profiles)
     # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
     # 这一步在命中缓存时也会跑：用户改过标注、没改原文，照样能重新导出清单。
     texts = {}
@@ -1360,60 +1367,124 @@ def step_render(ctx, st):
         tab = RAL.Table(os.path.join(pdir, "角色别名.json"))
     except Exception:
         tab = None
-    # 「补判性别」通道：页面写了标记文件才判，判完照常重写成品。平时同步不走这里，
-    # 所以「同步到文稿」仍然是秒级、不连模型。
+    # 「补全档案」通道：页面写了标记文件才判（性别/小传），判完照常重写成品。
+    # 平时同步不走这里，所以「同步到文稿」仍然是秒级、不连模型。
+    # 旧的「补判性别.json」继续认，免得还在跑的旧页面失效。
     gres = {}
-    marker = os.path.join(pdir, "补判性别.json")
-    if os.path.exists(marker):
+    for _mk in ("补全档案.json", "补判性别.json", "补写小传.json"):
+        marker = os.path.join(pdir, _mk)
+        if not os.path.exists(marker):
+            continue
         try:
             os.remove(marker)
         except OSError:
             pass
-        gres = gender_pass(ctx, data, result, st) or {}
+        want = {"补写小传.json": ("samples", "bio")}.get(_mk, ("gender", "samples", "bio"))
+        gres = profile_pass(ctx, data, result, st, want=want) or {}
     out = write_deliverables(ctx, data, result, tab, st)
     _stop_llm()
     st.done(data=os.path.join(pdir, RA.CACHE_NAME), **gres, **out)
 
 
-def gender_pass(ctx, data, result, st):
-    """补判性别（不重判角色、不写成品）。由 step_render 的「补判性别」通道调用。
+def profile_pass(ctx, data, result, st, pct=None, want=None):
+    """角色档案：判性别 + 取原文段落 + 写小传。
 
-    老项目判完角色才想起来性别整列是空的，重跑全书不值当；走这里只跑模型判性别
-    这一小段，随后照常重写成品。
+    这三样角色判定都不管，但角色表和配音要用：
+      · 性别——纯文本工程没有【角色-男】前缀，cast.gender 一直是空串；
+      · 原文段落——用户判断「这人到底是谁」要看原话，不是模型转述的一句；
+      · 小传——年龄段/性格一句话/身份一句话，配音照着找感觉。
 
-    为什么不单独开一个 --step：外壳的 step 白名单编在 exe 里，加一步就得重编整个
-    外壳（zig 全量重编，实测 25 分钟都跑不完）。这条通道只动引擎脚本，用户拿到包
-    就能用；等下次完整构建再考虑独立成步。
+    为什么合成一趟：三样都要遍历全书、都要模型（小传要），分开跑就是三次调用。
+    为什么不单开 --step：外壳的 step 白名单编在 exe 里，加一步就要重编整个外壳
+    （zig 全量重编，实测 25 分钟跑不完）。走 render 的标记通道只动引擎脚本。
+
+    want 可只做其中几样：("gender",), ("samples","bio") 等，默认全做。
+    返回 {'genders':n,'unknown':k,'bios':n,'bios_missing':k,'samples':n}
     """
     import role_gender as RG
     import role_ledger as RL
+    import role_profile as RP
     import role_render as RR
 
     proj, src, src_path, pdir = ctx
+    lo, hi = pct or SPAN.get("render", (4, 96))
+    want = tuple(want or ("gender", "samples", "bio"))
+    out = {"genders": 0, "unknown": 0, "bios": 0, "bios_missing": 0, "samples": 0}
+
+    # 原稿前缀是确定事实，先并进来：模型就不会去猜它，也不会盖掉它。
     _pre = RR.scan_genders(data)
     if not _pre and src_path.lower().endswith((".docx", ".odt")):
         _pre = RR.scan_genders_docx(src_path)
     if _pre:
         RL.merge_genders(pdir, _pre)
         st.push("原稿前缀里读到 %d 人的性别" % len(_pre))
+
     names = RG.cast_names(result)
-    known = RL.load_genders(pdir)
-    todo = [n for n in names if n not in known]
-    if not todo:
-        st.push("性别已经齐了，不用再判")
-        return {"genders": 0, "unknown": 0}
-    st.push("要判 %d 人的性别（已有 %d 人），云端/本地按设置走" % (len(todo), len(known)))
-    backend = _llm_backend(st, max_tokens=400, quiet=True)
+    if not names:
+        return out
 
-    def progress(done, total, who):
-        st.stage = "补判性别 %d/%d（%s）" % (done, total, who)
-        st.flush(force=True, pct=SPAN["render"][0]
-                 + (SPAN["render"][1] - SPAN["render"][0]) * 0.5 * done / max(1, total))
+    # 原文段落本地取，几秒；每次重取（书改过，样本就该跟着变）。
+    smap = RP.samples(data, names)
+    if "samples" in want:
+        RP.attach_samples(pdir, smap)
+        out["samples"] = len([n for n in smap if smap[n]])
 
-    n, unk = RG.run(pdir, data, todo, backend, progress=progress, log=st.push)
+    _be = [None]
+
+    def backend():
+        if _be[0] is None:
+            _be[0] = _llm_backend(st, max_tokens=600, quiet=True)
+        return _be[0]
+
+    if "gender" in want:
+        known = RL.load_genders(pdir)
+        todo = [n for n in names if n not in known]
+        if not todo:
+            st.push("性别已经齐了，不用再判")
+        else:
+            st.push("判 %d 人的性别（已有 %d 人），云端/本地按设置走" % (len(todo), len(known)))
+
+            def gprog(done, total, who):
+                st.stage = "判性别 %d/%d（%s）" % (done, total, who)
+                st.flush(force=True, pct=lo + (hi - lo) * 0.4 * done / max(1, total))
+
+            n, unk = RG.run(pdir, data, todo, backend(), progress=gprog, log=st.push)
+            out["genders"], out["unknown"] = n, len(unk)
+
+    if "bio" in want:
+        miss = RP.missing(pdir, names)
+        if not miss:
+            st.push("小传已经齐了，不用再写")
+        else:
+            st.push("给 %d 人写小传（年龄 / 性格 / 身份）" % len(miss))
+            smiss = {n: (smap.get(n) or []) for n in miss}
+            need = [n for n in miss if smiss.get(n)]
+
+            def bprog(done, total, who):
+                st.stage = "写小传 %d/%d（%s）" % (done, total, who)
+                st.flush(force=True,
+                         pct=lo + (hi - lo) * (0.4 + 0.6 * done / max(1, total)))
+
+            res = {"bios": {}, "failed": 0}
+            if need:
+                res = RP.judge({n: smiss[n] for n in need}, backend(), progress=bprog)
+            got = dict(res.get("bios") or {})
+            # 名字自带的年龄（老者/少年/长老）兜底；性格与身份不猜。
+            for n, b in RP.rules(miss).items():
+                got.setdefault(n, b)
+            RP.apply(pdir, got, smiss, src="model")
+            out["bios"] = len(got)
+            out["bios_missing"] = len(RP.missing(pdir, names))
+            if res.get("failed"):
+                st.push("小传有 %d 批没连上模型，这些人先留空，可在角色表里手填"
+                        % res["failed"])
     _stop_llm()
-    st.push("性别判出 %d 人，%d 人原文无线索、留空可手填" % (n, len(unk)))
-    return {"genders": n, "unknown": len(unk)}
+    return out
+
+
+def gender_pass(ctx, data, result, st):
+    """兼容旧调用：只判性别。"""
+    return profile_pass(ctx, data, result, st, want=("gender",))
 
 
 def _load_tab(pdir):
@@ -1593,35 +1664,13 @@ def step_cast(ctx, st):
     # 用户改过的也不动；剩下的交模型判——实测这个题云端 97%（36 人）。模型连不上
     # 才退回规则，规则只认「X 是个少女」这种写死的称谓（覆盖 13%、准确 89%）。
     # 放在这里：模型还被本步骤占用着，判完正好写成品；_stop_llm 之后就没后端了。
+    # 角色档案：性别 + 原文段落 + 小传。角色判定不管这三样，但角色表和配音要用
+    # （12-01 用户：183 人性别整列空白；判断角色时只给一句模型转述不够）。
+    # 放在这里：模型还被本步骤占用着，判完正好写成品；_stop_llm 之后就没有后端了。
     try:
-        import role_gender as RG
-        import role_ledger as RL
-        import role_render as RR
-        # 原稿前缀是确定事实，先并进来，模型就不会去猜它、也不会覆盖它。
-        _pre = RR.scan_genders(data)
-        if not _pre and src_path.lower().endswith((".docx", ".odt")):
-            _pre = RR.scan_genders_docx(src_path)
-        if _pre:
-            RL.merge_genders(pdir, _pre)
-            st.push("性别：原稿前缀里读到 %d 人" % len(_pre))
-        _names = RG.cast_names(result)
-        _known = RL.load_genders(pdir)
-        _todo = [n for n in _names if n not in _known]
-        if _todo:
-            _gb = _llm_backend(st, max_tokens=400, quiet=True)
-            _tot = max(1, len(_todo))
-            _gd = [0]
-
-            def _gprog(done, total, who):
-                _gd[0] = done
-                st.stage = "角色确认：判性别 %d/%d（%s）" % (done, total, who)
-                st.flush(force=True, pct=SPAN["cast"][1])
-
-            RG.run(pdir, data, _todo, _gb, progress=_gprog, log=st.push)
-        else:
-            st.push("性别：角色都已经有性别（原稿前缀或你改过的），不重复判")
+        profile_pass(ctx, data, result, st, pct=(SPAN["cast"][0], SPAN["cast"][1]))
     except Exception as e:
-        st.push("性别：这一步没跑成（%s），可在角色表里手填" % e)
+        st.push("角色档案（性别/小传）：这一步没跑成（%s），可在角色表里手填" % e)
 
     if scope is not None:
         # 只判了样章：画本按全书逐章写前缀，缺 250 章就是残稿，所以这一步不写成品。
