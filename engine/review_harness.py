@@ -552,6 +552,12 @@ function onMod(uid){{
 function onDisp(uid){{
   clearAuto(uid);   // 离开「修改」时别把预填内容当成用户写的备注交上去
   const val=(document.querySelector('input[name=d'+uid+']:checked')||{{}}).value||'keep';
+  // 选「保留」＝这一条不改，备注里还留着字会自相矛盾（用户 12-01 提的）。
+  // 这时连预填内容一起清掉：保留状态下的备注不会被采用，留着只会让人以为改了。
+  if(val==='keep'){{
+    const ta0=document.querySelector('textarea[data-note="'+uid+'"]');
+    if(ta0){{ta0.value='';ta0.removeAttribute('data-auto');ta0.removeAttribute('data-autoval');}}
+  }}
   const sub=document.getElementById('sub'+uid);
   if(!sub)return;
   if(val==='modify'){{
