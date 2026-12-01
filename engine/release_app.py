@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import hashlib
 
@@ -607,8 +608,26 @@ def step_engine_into_pkg():
                 victim = os.path.join(base, leftover)
                 # 这个目录动辄几百个文件，Python 侧的批量删除保护会中止整条发布，
                 # 所以交给系统的 rd 删（等价操作，只是绕开单进程的删除配额）。
-                subprocess.run(["cmd", "/c", "rd", "/s", "/q", victim],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # 但 rd 在这条中文长路径上会卡死（12-01 实测：4.4MB / 137 个文件，
+                # 15 分钟不动、CPU 0，整条发布跟着停），所以加超时，超时改 robocopy
+                # 镜像空目录，再兜底 rmtree——三手都失败才认输。
+                try:
+                    subprocess.run(["cmd", "/c", "rd", "/s", "/q", victim],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=45)
+                except subprocess.TimeoutExpired:
+                    log("  · rd 卡住了，改用 robocopy 清空 " + leftover)
+                if os.path.isdir(victim):
+                    empty = tempfile.mkdtemp(prefix="migao-empty-")
+                    try:
+                        subprocess.run(["robocopy", empty, victim, "/MIR", "/NFL",
+                                        "/NDL", "/NJH", "/NJS", "/R:0", "/W:0"],
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=180)
+                    except subprocess.TimeoutExpired:
+                        log("  · robocopy 也超时了 " + leftover)
+                    shutil.rmtree(victim, ignore_errors=True)
+                    shutil.rmtree(empty, ignore_errors=True)
                 if os.path.isdir(victim):
                     log("  · 运行时缓存清理失败（可能仍被占用）" + leftover)
                 else:

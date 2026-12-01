@@ -318,6 +318,57 @@ def apply(pdir, genders, why=None, src="model"):
     return fresh, d["genders"]
 
 
+def _dump(pdir, d):
+    """整份写回：只有一处写盘点，免得各分支各写一遍、多一个字段就漏。"""
+    d["version"] = VERSION
+    p = _path(pdir)
+    tmp = "%s.%d.tmp" % (p, os.getpid())
+    try:
+        with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        try:
+            with io.open(p, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            return True
+        except OSError:
+            return False
+
+
+def asked(pdir):
+    """模型看过原文、确实判不出的人（`角色性别.json` 的 unknown 段）。
+
+    不记下来，每次「补齐档案」都会把他们重问一遍——实测 15 人烧两分钟，答案
+    永远是「未知」。用户 12-01：留空可以，但别反复问同一批人。
+    """
+    u = load_raw(pdir).get("unknown") or {}
+    if isinstance(u, dict):
+        return set(k for k in u)
+    return set(u)
+
+
+def mark_unknown(pdir, names):
+    if not names:
+        return 0
+    d = load_raw(pdir)
+    u = d.get("unknown")
+    if not isinstance(u, dict):
+        u = {}
+    n = 0
+    for k in names:
+        if k and k not in u:
+            u[k] = 1
+            n += 1
+    if n:
+        d["unknown"] = u
+        _dump(pdir, d)
+    return n
+
+
 def run(pdir, data, names, backend=None, progress=None, log=None):
     """判一轮性别：名字自带证据 → 模型两遍 → 规则兜底。返回 (新增条数, 未知名单)。"""
     names = [n for n in (names or []) if n]
@@ -339,6 +390,9 @@ def run(pdir, data, names, backend=None, progress=None, log=None):
     res = judge(data, rest, backend, progress=progress)
     n1 = apply(pdir, res["genders"], res["why"], src="model")[0]
     left = res.get("unknown") or []
+    # 调用失败（断网、超时）和「看过确实判不出」要分开：失败的人下一次还得再问，
+    # 不能因为一次断网就把他们记成「没线索」。
+    fail = res.get("failed") or 0
     # 3) 第一遍拿不准的，换几个位置再看一眼（同一批句子重问答案不会变）
     if left:
         try:
@@ -350,6 +404,7 @@ def run(pdir, data, names, backend=None, progress=None, log=None):
             res2 = judge(data, again, backend, progress=None, mode=2)
             n2 = apply(pdir, res2["genders"], res2["why"], src="model2")[0]
             n1 += n2
+            fail += res2.get("failed") or 0
             left = [n for n in left if n not in res2["genders"]]
     # 4) 还没有的，退回「X 是个少女」这类写死的称谓
     got = rules(data, left) if left else {}
@@ -358,6 +413,8 @@ def run(pdir, data, names, backend=None, progress=None, log=None):
     if log:
         log("性别：判出 %d 人（名字自带 %d、模型 %d、原文称谓 %d），%d 人留空"
             % (n0 + n1 + n3, n0, n1, n3, len(left)))
+    if not fail:
+        mark_unknown(pdir, left)   # 问过、确实判不出的记下来，下次不再烧一遍
     return n0 + n1 + n3, left
 
 
@@ -388,6 +445,12 @@ def selftest():
     # 自动结果相同 → 不重复计数
     n3, _ = apply(d, {"玛雅": "女"})
     assert n3 == 0
+    # 「问过、确实判不出」要记住：否则每次补齐档案都把这批人重问一遍（实测 15 人 2 分钟）
+    assert asked(d) == set()
+    assert mark_unknown(d, ["红龙", "绿龙"]) == 2
+    assert asked(d) == {"红龙", "绿龙"}
+    assert mark_unknown(d, ["红龙"]) == 0
+    assert load_raw(d)["genders"].get("雷恩") == "女"   # 记 unknown 不能碰生效表
     for f in os.listdir(d):
         os.remove(os.path.join(d, f))
     os.rmdir(d)

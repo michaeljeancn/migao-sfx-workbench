@@ -1438,7 +1438,11 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
 
     if "gender" in want:
         known = RL.load_genders(pdir)
-        todo = [n for n in names if n not in known]
+        asked = RG.asked(pdir)
+        todo = [n for n in names if n not in known and n not in asked]
+        if asked:
+            st.push("另有 %d 人模型看过原文确实没线索（不重复问，表里直接填）"
+                    % len([n for n in names if n in asked and n not in known]))
         if not todo:
             st.push("性别已经齐了，不用再判")
         else:
