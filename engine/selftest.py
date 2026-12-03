@@ -168,9 +168,11 @@ def run_book_config():
 
 def run_book_snapshots():
     print("=== ③ 真实书规则层快照（人工比对版本回归）===")
+    # 书稿不入库：要跑真实快照就把样本路径放进环境变量，没有就跳过。
+    # 这条只作人工回归对照，本就不计入通过率。
     books = [
-        ("西幻长篇", _up("我就是大灾变！.txt")),
-        ("都市悬疑", os.path.join(HERE, "超忆神探_有声书口语版.txt")),
+        ("西幻长篇", os.environ.get("MIGAO_SAMPLE_BOOK", "")),
+        ("都市悬疑", os.environ.get("MIGAO_SAMPLE_BOOK_2", "")),
     ]
     for name, path in books:
         if not os.path.exists(path):
