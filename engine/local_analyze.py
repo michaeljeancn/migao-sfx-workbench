@@ -488,7 +488,15 @@ class LocalServerBackend:
         # 思维链在 reasoning_content。不关这个开关时 content 为空、
         # max_tokens 全烧在思维链上——判断层拿到空串，整章按规则出（实测）。
         # 官方开关 thinking.type=disabled 只对 DeepSeek 发；llama.cpp 不认。
-        self.deepseek = "deepseek.com" in self.url.lower()
+        _m = (model or "").lower()
+        self.deepseek = ("deepseek.com" in self.url.lower()
+                         or _m.startswith("deepseek"))
+        # Hy4 flash（腾讯 TokenHub）默认 reasoning_effort=high 开思考，答案在
+        # content、思维链在 reasoning_content。TokenHub 是聚合平台（同一地址
+        # 还能调 DeepSeek/GLM/Kimi），必须按模型名认，不能按地址认。
+        # 关思考发顶层 reasoning_effort=no_think；本地 vLLM 走的是
+        # chat_template_kwargs.reasoning_effort，具体以 TokenHub 实测为准。
+        self.hy4 = _m.startswith("hy4") or _m.startswith("hunyuan")
 
     def _headers(self):
         h = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -512,6 +520,13 @@ class LocalServerBackend:
             payload["grammar"] = grammar
         if self.deepseek:
             payload["thinking"] = {"type": "disabled"}
+        elif self.hy4:
+            payload["reasoning_effort"] = "no_think"
+        else:
+            # 本地 Qwen3.5 默认也开思考（12-02 实测：content 为空、答案全在
+            # reasoning_content 里，判定一律失败）。llama.cpp 认的是模板参数，
+            # 传 enable_thinking=false 后 1.9s→0.3s 且直接出 JSON。
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(self.url, data=data, headers=self._headers())
         try:

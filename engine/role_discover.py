@@ -43,6 +43,7 @@ _BOUND_OR = re.compile(r"[，。；！？：、 　“”\"'（）()《》\n\t]"
 
 # 虚词：名字片段在这里切开，只取最后一段（「一旁的卡米尔」→「卡米尔」）
 _CUT = re.compile(r"[的了着在和与对向被把给让使而却便就也都又还只才正刚已曾将从往朝跟同替为因但可是有没不]")
+_CUT_CHARS = set(_CUT.pattern[1:-1])
 
 # 受话介词 + 短名：片段以这种尾巴结尾时，抽到的是听话的人，不是说话的人。
 _ADDR_TAIL = re.compile(
@@ -168,6 +169,72 @@ def generic_names(names):
 
 _TITLE = re.compile(r"(少爷|小姐|大人|先生|女士|阁下|殿下|陛下|老师|师父|将军|队长|公主|王子)$")
 
+# ── 专名 + 封号 ────────────────────────────────────────────────────
+# 「帕林子爵」「裴迪南大公」「卡文迪许伯爵」：中文里贵族一律带封号出场，
+# 而且往往**从不单独露名字**——本书「帕林」25 处全部带着封号/职务。于是第一遍
+# 回退 14 字时窗口里粘着「这时提醒」「弯了弯腰」「小心翼翼的」，按虚词切只剩
+# 「弯腰」「这时」这类残体，人被整条丢掉；第二遍又只认已有名册（永不新增），
+# 补不回来。结果是一个每逢朝会都开口的首相在角色表里根本不存在，身份词「首相」
+# 也就无处可指——云端同样留空，因为候选池里没有这个人，模型只能弃权。
+#
+# 封号和敬称不同：`_TITLE` 里的「大人/陛下」是称呼，剥掉不影响指认；爵位/职务
+# 是这个名字的一部分（角色表一直这么收：卡文迪许伯爵、哈德逊公爵、禁卫军团长）。
+_PEER = ("大公|公爵|侯爵|伯爵|子爵|男爵|首相|大臣|将军|元帅|统领|执政官|议长|"
+         "主教|大主教|教宗|族长|酋长|长老|军团长|团长")
+_P_PEER_WORDS = tuple(_PEER.split("|"))
+_P_TITLED = re.compile(r"[\u4e00-\u9fa5]{2,4}(?:" + _PEER + ")")
+# 数字/量词/指示词开头的「专名」是短语残体（一位大公、那位伯爵），不是名字
+_QUANT_HEAD = set("一二三四五六七八九十百千万几两每各半众某这那哪")
+
+
+def _titled(s):
+    """从一段脏片段里抠出「专名+封号」，认不出返回 ""。
+
+    「首相帕林子爵小心翼翼」→ 帕林子爵：封号前面的「首相」是职务，真名在中间。
+    连写的两个人称取后面那个，和 role_rules 里「半精灵卡米尔」是同一条汉语规则
+    （定语在前、中心语在后）。
+    「裴迪南大公爵的陪伴」→ 裴迪南大公：多出来的「爵」是噪声。
+    判据只看结构（2–4 字专名 + 封号），不认识任何一本具体书。
+    """
+    for m in _P_TITLED.finditer(s or ""):
+        name = m.group(0)
+        # 抠出来先撞上封号的（「首相帕林」+「子爵」）：剥掉前面的职务，
+        # 但要求剩下的部分**自己也以封号结尾**，否则「公爵夫人」会被剥成「夫人」。
+        changed = True
+        while changed:
+            changed = False
+            for w in _P_PEER_WORDS:
+                if not name.startswith(w) or name == w:
+                    continue
+                rest = name[len(w):]
+                if len(rest) >= 4 and any(rest.endswith(x) for x in _P_PEER_WORDS):
+                    name, changed = rest, True
+                    break
+        # 「裴迪南大公爵」：封号后面多带一个「爵」，归一成「大公」，
+        # 否则切出来的专名会是「裴迪南大」——尾字「大」还被尾字黑名单拦掉。
+        name = re.sub(r"大公爵$", "大公", name)
+        head = name
+        for w in _P_PEER_WORDS:
+            if head.endswith(w):
+                head = head[:-len(w)]
+                break
+        # 专名那截得像专名：长度 2–4、不带虚词、不是我你他那这、尾字不是动作/身体
+        if not 2 <= len(head) <= 4:
+            continue
+        if head[0] in _BAD_HEAD or head[0] in _QUANT_HEAD or head in _STOP:
+            continue
+        if any(c in _CUT_CHARS for c in head):
+            continue
+        if head[-1] in _BAD_TAIL:
+            continue
+        return name
+    return ""
+
+
+def _has_peer(name):
+    """这个名字是不是「专名+封号」形式（帕林子爵 / 卡文迪许伯爵）。"""
+    return bool(_P_TITLED.fullmatch(name or ""))
+
 # 「一脸兴奋」「满眼笑意」「一身狼狈」：神态短语被当成说话人。
 # 这类结构固定（一/满 + 器官 + 情绪词），与书无关。
 _HEAD_NOISE = re.compile(r"^[一满](?:脸|眼|身|头|嘴|手|副|片|阵|声)")
@@ -236,7 +303,11 @@ def _name_before_ex(text, pos):
     if m:
         frag = frag[:m.start()]
     frag = frag.lstrip(" 　")
-    s = _clean(frag)
+    # 回退是被 14 字上限截断的（不是撞到标点）：片段开头可能是名字被切了一半。
+    # 这时候不认「专名+封号」——否则「…迪许伯爵目光凝视着面前的乌鸦」会抠出
+    # 残体「迪许伯爵」，把这一处真正被写到的名字挤掉。
+    trunc = j > 0 and text[j - 1] not in _BOUND
+    s = _clean(frag, peer=not trunc)
     if not s:
         return "", False
     idx = frag.find(s)
@@ -248,6 +319,13 @@ def _name_before_ex(text, pos):
     rest = frag[frag.find(s) + len(s):] if s in frag else ""
     if rest.strip() in ("的", "地"):
         ok = False
+    # 「首相帕林子爵小心翼翼」：前缀是职务，和封号是同一个名词短语，不是被切掉的
+    # 尾巴。封号结构（专名+爵位）本身就能定人，所以这里放行——但只放行「前缀
+    # 全是职务词或的」的那种；带地名/定语的（「苏赛塔尼的首相帕林子爵」）仍旧
+    # 不算干净，交给第二遍和上下文层去认。
+    if not ok and _has_peer(s) and re.fullmatch(
+            r"(?:" + "|".join(_P_PEER_WORDS) + r"|的)+", frag[:frag.find(s)] or ""):
+        ok = True
     return s, ok
 
 
@@ -312,10 +390,18 @@ def _clause_name(text, pos, pat):
     return best
 
 
-def _clean(who):
+def _clean(who, peer=True):
     s = (who or "").strip(" 　，,。；;：:！!？?“”\"'、")
     if not s:
         return ""
+    # 「首相帕林子爵小心翼翼」「帕林子爵这时提醒」：先把专名+封号抠出来，
+    # 后面粘的状语/动作当噪声。抠不出来再走下面原有的切分。
+    # `peer=False` 是给「窗口被 14 字截断」的情形用的：那时候片段开头可能是
+    # 名字被切了一半（「…迪许伯爵目光凝视着面前的乌鸦」），抠出来的「迪许伯爵」
+    # 是残体，还不如按虚词切到片段末尾那个词——虽然也不准，但那是原来的口径。
+    t = _titled(s) if peer else ""
+    if t:
+        return t
     # 「刘明宇的妈妈说道」：`_CUT` 按「的」切只剩「妈妈」，全书所有人的母亲
     # 会被合并成同一个「妈妈」。关系称谓本身就是一个角色的名字，把限定词带上。
     # 限定词要像名字：长度 2–4、不是代词/指示词开头（否则「那个人的妈妈」会
@@ -593,6 +679,12 @@ def _select_names(speak, clean, colon, blob, min_speak):
     for n, c in speak.items():
         if c >= min_speak:
             ranked.append((n, c))
+        # 「专名+封号」是结构证据：状语短语不可能以爵位/职务结尾，所以说话次数
+        # 被长引导语压到 2–3 次时也收——否则「帕林子爵」全书 8 处引导语只抽干净
+        # 3 处，就被 4 次的门槛挡在外面。
+        elif _has_peer(n) and c >= 1 and colon.get(n, 0) >= 1 \
+                and blob.count(n) >= 6:
+            ranked.append((n, c))
         elif c >= 2 and colon.get(n, 0) >= 1:
             w = blob.count(n)
             if w >= 20 and w >= 10 * c:
@@ -624,7 +716,10 @@ def _select_names(speak, clean, colon, blob, min_speak):
         # 说得少的人不查足迹比：样本太少，比值没有意义，靠「抽干净过一次」+
         # 叙述里出现过就行（泰丽莎这类全书只 2 处干净引导语）。这类里的状语
         # 由停用词表兜住——它们是封闭集合，不像人名那样无穷。
-        if c >= 3 and total < 3 * c:
+        # 足迹比不适用于「专名+封号」：贵族的叙述里也常写职务/封号（「首相」
+        # 「子爵」），带封号的全名几乎只出现在引导语前——帕林子爵全书 13 次、
+        # 说话 6 次，比值 2.2 就被这条当状语删掉。结构上状语不可能以爵位结尾。
+        if c >= 3 and total < 3 * c and not _has_peer(n):
             continue
         kept.append((n, c))
     kept.sort(key=lambda kv: -kv[1])
@@ -646,13 +741,20 @@ def _select_names(speak, clean, colon, blob, min_speak):
         """
         return blob.count(n) - blob.count(o)
 
+    # 残体判据要跳过「光秃秃的类名」：「洛朗伯爵」独立出现 5 次，而「伯爵」全书
+    # 五百多次，_free 永远是负数，于是被当成残体删掉——可类名本身不是一个人，
+    # 它是不是角色由最后 `generic_names` 按「有没有两个以上具体称呼」判。
+    def _bare_title(x):
+        return x in _GENERIC_TITLE or x in _P_PEER_WORDS
     final = [(n, c) for n, c in kept
              if not any(n != o and n.startswith(o) and speak.get(o, 0) >= c
+                        and not _bare_title(o)
                         and _free(n, o, c) < max(2, c)
                         for o in names)
              and not any(n != o and (o.endswith(n)
                                      or (n.endswith(o) and len(n) - len(o) >= 2))
                          and speak.get(o, 0) >= c
+                         and not _bare_title(o)
                          and _free(n, o, c) < max(2, c) for o in names)]
     # 泛称：名册里已有两个以上具体称呼时，「伯爵」「魔女」不再作为独立角色。
     g = generic_names([n for n, _ in final])
@@ -1025,6 +1127,33 @@ def selftest():
     assert st["recovered"] >= 1, st
     assert st["recovered"] < st["holes"], st
     assert "李四" not in nm_two, "第二遍不该造出新名字：%s" % nm_two
+
+    # ⑬ 「专名+封号」：贵族一律带着封号出场，全书从不单独露名字
+    #    （本书「帕林」25 处全写作「帕林子爵」「首相帕林」「帕林首相」）。
+    #    引导语又常常很长——「首相帕林子爵小心翼翼的」「帕林子爵这时提醒」——
+    #    14 字窗口里粘着状语/动作，按虚词切只剩「这时」「弯腰」这类残体，人被
+    #    整条丢掉；第二遍只认已有名册也补不回来。结果是一个每逢朝会都开口的
+    #    首相在角色表里根本不存在，身份词「首相」无处可指，云端也只能留空。
+    assert _titled("首相帕林子爵小心翼翼") == "帕林子爵"
+    assert _titled("帕林子爵这时提醒") == "帕林子爵"
+    assert _titled("裴迪南大公爵的陪伴") == "裴迪南大公"   # 多一个「爵」是噪声
+    assert _titled("卡文迪许伯爵并没有点评") == "卡文迪许伯爵"
+    # 短语不是人名：一位大公 / 年轻的伯爵 / 那位子爵
+    assert _titled("一位大公") == "" and _titled("年轻的伯爵") == ""
+    assert _titled("那位子爵") == ""
+    peer = [
+        {"line": 1, "clean": "　　帕林子爵这时提醒道：“陛下，您要留意公主的名声。”"},
+        {"line": 2, "clean": "　　首相帕林子爵小心翼翼的问道：“陛下，这样好么？”"},
+        {"line": 3, "clean": "　　首相帕林子爵弯了弯腰道：“臣这就去办。”"},
+        {"line": 4, "clean": "　　被国王提拔为首相的帕林子爵弯着腰，恭声道：“谢陛下。”"},
+        {"line": 5, "clean": "　　帕林子爵唯唯诺诺，连忙赔笑。"},
+        {"line": 6, "clean": "　　帕林子爵站在一旁，不敢出声。"},
+        {"line": 7, "clean": "　　国王点了点头，帕林子爵这才退下。"},
+    ] * 3
+    nm_peer = {e["name"] for e in discover({"chapters": [{"paragraphs": peer}]},
+                                          min_speak=2)}
+    assert "帕林子爵" in nm_peer, nm_peer
+    assert "大公爵" not in nm_peer, nm_peer
 
     cat = discover({"chapters": [{"paragraphs": paras * 4, "title": "a"}]}, min_speak=2)
     names = [e["name"] for e in cat]

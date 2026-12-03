@@ -8,7 +8,10 @@
 
 所以第一次算出来就写进项目的「角色色表.json」，以后一律认这份：
 
-    {"version": 1, "colors": {"德亚": {"fg": "842A6D", "bg": "F6DFF0"}}}
+    {"version": 2, "colors": {"德亚": {"fg": "951818", "bg": "F8EAEA"}}}
+
+version 2：配色从「按名字取连续色相」换成「36 色相 × 4 明度档的槽位」，
+详见 role_render._slots()。老表照样能读（只认 fg/bg 两个值）。
 
 页面改名时把旧名的颜色挪给新名（页面自己搬，避免引擎为了一个色值被叫起来）。
 判定重跑出现的新名字，引擎这边补算并写回。
@@ -17,7 +20,7 @@ import io
 import json
 import os
 
-VERSION = 1
+VERSION = 2
 COLOR_FILE = "角色色表.json"
 GENDER_FILE = "角色性别.json"
 

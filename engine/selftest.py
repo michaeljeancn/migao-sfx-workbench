@@ -625,6 +625,46 @@ def run_human_review_learn():
     return ok, 7
 
 
+def run_role_colors():
+    """角色配色：槽位够不够、前 40 名是否一人一色、字够不够清楚。"""
+    import role_render as rr
+    ok = n = 0
+
+    def check(name, cond, detail=""):
+        nonlocal ok, n
+        n += 1
+        if cond:
+            ok += 1
+        print(("[PASS] " if cond else "[FAIL] ") + name + (("  " + str(detail)) if detail else ""))
+
+    slots = rr._slots()
+    check("配色槽位 ≥120（%d 个）" % len(slots), len(slots) >= 120, len(slots))
+    worst = min(rr.contrast_ratio(x[2], x[3]) for x in slots)
+    check("每个槽对比度 ≥4.5:1（最低 %.2f）" % worst, worst >= 4.5, round(worst, 2))
+
+    big = {"chapters": {"第%d章" % i: {"blocks": {
+        "1": {"line": 1, "pred": "甲%02d" % i},
+        "2": {"line": 2, "pred": "甲%02d" % ((i + 1) % 40)}}}
+        for i in range(40)}}
+    cc = rr.assign_colors(big)
+    top = list(cc)[:40]
+    hues = {round(rr._hex_hue(cc[x][0])) for x in top}
+    check("前 40 名一人一个色相（%d 种）" % len(hues), len(hues) == 40, len(hues))
+    check("前 40 名字色互不相同",
+          len({cc[x][0] for x in top}) == 40, len({cc[x][0] for x in top}))
+    def _gap(i):
+        d = abs(rr._hex_hue(cc["甲%02d" % i][0])
+                - rr._hex_hue(cc["甲%02d" % ((i + 1) % 40)][0])) % 360
+        return min(d, 360 - d)
+
+    check("前 40 名同章两人色相差 ≥8°",
+          all(_gap(i) >= 8 for i in range(40)),
+          min(_gap(i) for i in range(40)))
+
+    print(f"小计：{ok}/{n} 通过\n")
+    return ok, n
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -634,8 +674,10 @@ def main():
     m, n = run_music_layers()
     o, p = run_bgm_env_boundary()
     q, r = run_human_review_learn()
+    s1, s2 = run_role_colors()
     run_book_snapshots()
-    passed, total = a + c + e + g + i + m + o + q, b + d + f + h + k + n + p + r
+    passed, total = (a + c + e + g + i + m + o + q + s1,
+                     b + d + f + h + k + n + p + r + s2)
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

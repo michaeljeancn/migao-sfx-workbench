@@ -1,0 +1,22 @@
+# 构建产物与本机依赖（bootstrap 拉取，不入库）
+.build/
+.local/
+.toolchain/
+models/
+runtime/
+shell/zig-out/
+shell/frontend/node_modules/
+shell/frontend/dist/
+engine/_engine_dist/
+engine/frontend/dist/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本机发布记录（含绝对路径与机器状态）
+VERSION.json
+*.local.json
+
+# 临时对照表与一次性脚本
+对照_*.xlsx

@@ -691,6 +691,22 @@ def choose_music(chapter, inv, g):
     if best is None:
         best = _clamp_segments(pool, start, end)
     best = _adjust_coverage(best, start, end, lo_c, hi_c)
+    # 去掉「无依据兜底段」（2026-12-03 用户口径：音乐本身不该太频繁出现）。
+    # synthetic_segments 按 target 均分整章造段，段首扫不到情绪词时落默认
+    # 「氛围·空旷」——那不是「这段该配乐」，只是「没词可判」的占位。
+    # 这类段若照常交给模型判，模型没有「这段根本不该有音乐」的选项，
+    # 只能在留/删里选，于是空旷段被当成真候选（第 6 章 5 段里 4 段是这种）。
+    # 只剔除「规则补位 + 兜底空旷 + 无环境乐源」的段；正文自带/md 给的段
+    # 即使叫空旷也保留（那是分析阶段的产物，不是机械均分）。
+    # 至少留 1 段：章首要有个配乐起点，不能因为全书无情绪词就整章无音乐。
+    kept = [s for s in best
+            if not (s.get("source") == "rule"
+                    and (s.get("role_word") or "") == "空旷"
+                    and (s.get("role") or "") != "环境")]
+    if not kept:
+        kept = best[:1]
+    if kept is not best:
+        best = _clamp_segments(kept, start, end)
     return best, _covered(best) / span
 
 

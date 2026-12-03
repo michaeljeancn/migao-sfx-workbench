@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import tempfile
 
 import keyvault
@@ -30,7 +31,11 @@ DEFAULTS = {
         # auto 旧兼容：语义同 ask。
         "mode": "ask",                      # ask=读入书稿后问（默认）；remote=云端；local=本地 4B；off=纯规则；auto=旧兼容
         "local": {"runtime": "", "model": ""},   # 空 = 自动扫描（runtime 指 llama-server.exe）
-        "remote": {"endpoint": "", "model": "", "key_enc": "", "timeout": 60},
+        # keys：**按服务商分开存**，键是归一化后的接口地址，值是 DPAPI 密文。
+        # 以前只有一个 key_enc，换服务商就覆盖上一家的 Key；现在各存各的，
+        # 换回哪家自动用回哪把。key_enc 保留作旧设置迁移用（见 normalize）。
+        "remote": {"endpoint": "", "model": "", "keys": {}, "key_enc": "",
+                   "timeout": 60},
         "narrow": True,
         "temperature": 0.2,
     },
@@ -62,6 +67,20 @@ def _merge(base, over):
     return out
 
 
+def _ep_key(ep):
+    """接口地址 → 存 Key 用的稳定键。与引擎 `_norm_endpoint` 同口径：
+    去尾部 `/`、去 `/chat/completions`、缺 /vN 补 /v1。这样同一服务商
+    不管用户填 `api.x.com` 还是 `api.x.com/v1`，认的是同一把 Key。"""
+    ep = str(ep or "").strip().rstrip("/")
+    if not ep:
+        return ""
+    if ep.endswith("/chat/completions"):
+        ep = ep[: -len("/chat/completions")]
+    if not re.search(r"/v\d+[a-z0-9]*$", ep):
+        ep += "/v1"
+    return ep
+
+
 def normalize(d):
     """把任意来源（界面 / 手改 / 老版本）的设置收成合法形态，不静默改用户的路径。"""
     d = _merge(DEFAULTS, d if isinstance(d, dict) else {})
@@ -76,6 +95,25 @@ def normalize(d):
         llm["local"][k] = str(llm["local"].get(k) or "").strip()
     for k in ("endpoint", "model", "key_enc"):
         llm["remote"][k] = str(llm["remote"].get(k) or "").strip()
+    # 按服务商分开的 Key：键统一成归一化地址，丢掉空值。
+    raw_keys = llm["remote"].get("keys")
+    keys = {}
+    if isinstance(raw_keys, dict):
+        for k, v in raw_keys.items():
+            nk, nv = _ep_key(k), str(v or "").strip()
+            if nk and nv:
+                keys[nk] = nv
+    epk = _ep_key(llm["remote"]["endpoint"])
+    # 旧设置只有一个 key_enc：**只有在完全没有 keys 表时**才归到当前那家名下。
+    # 一旦 keys 里已按服务商存过（新格式），就绝不能再拿 key_enc 去补——
+    # 否则用户切到一家没填 Key 的服务商，会把上一家的 Key 迁过去、误用它调云端。
+    if not keys and llm["remote"]["key_enc"] and epk:
+        keys[epk] = llm["remote"]["key_enc"]
+    llm["remote"]["keys"] = keys
+    # key_enc 留作「当前服务商那把」的镜像：老代码（含页面直接读磁盘）仍按它判有无。
+    # 端点为空时不动它——那种状态下没有「当前服务商」，清了等于丢 Key。
+    if epk:
+        llm["remote"]["key_enc"] = keys.get(epk, "")
     try:
         llm["remote"]["timeout"] = max(10, min(600, int(llm["remote"].get("timeout") or 60)))
     except (TypeError, ValueError):
@@ -100,9 +138,15 @@ def load():
 
 
 def api_key(cfg=None):
-    """取远程模型的明文 Key（仅内存）。没设置或不是本机加密的返回空串。"""
+    """取当前服务商的明文 Key（仅内存）。没设置或不是本机加密的返回空串。
+
+    按接口地址分开取：填了 Hy4 的 Key 不会再顶掉 DeepSeek 的，换回哪家用哪把。
+    """
     cfg = cfg or load()
-    return keyvault.unseal((cfg.get("llm", {}).get("remote") or {}).get("key_enc"))
+    r = (cfg.get("llm", {}).get("remote") or {})
+    keys = r.get("keys") if isinstance(r.get("keys"), dict) else {}
+    token = keys.get(_ep_key(r.get("endpoint"))) or r.get("key_enc") or ""
+    return keyvault.unseal(token)
 
 
 def _write(cfg):
@@ -139,7 +183,7 @@ def save(payload):
         for k in ("local", "remote"):
             if isinstance(llm.get(k), dict):
                 for kk, vv in llm[k].items():
-                    if kk in ("key_enc", "key"):     # 密钥单独处理
+                    if kk in ("key_enc", "key", "keys"):   # 密钥单独处理
                         continue
                     cur["llm"][k][kk] = vv
         for kk in ("narrow", "temperature"):
@@ -148,16 +192,29 @@ def save(payload):
 
     remote_inc = (llm.get("remote") if isinstance(llm, dict) else {}) or {}
     new_key = remote_inc.get("key")
+    # 端点可能在这同一次保存里刚改过（换服务商），Key 要落到**改后的**那家名下。
+    epk = _ep_key((cur["llm"]["remote"] or {}).get("endpoint"))
+    keys = cur["llm"]["remote"].get("keys")
+    if not isinstance(keys, dict):
+        keys = {}
     if remote_inc.get("clear_key"):
+        if epk:
+            keys.pop(epk, None)
         cur["llm"]["remote"]["key_enc"] = ""
-        note.append("已删除保存的 API Key")
+        note.append("已删除这个服务商保存的 API Key")
     elif isinstance(new_key, str) and new_key.strip():
         try:
-            cur["llm"]["remote"]["key_enc"] = keyvault.seal(new_key.strip())
-            note.append("API Key 已本机加密保存")
+            sealed = keyvault.seal(new_key.strip())
+            if epk:
+                keys[epk] = sealed
+            cur["llm"]["remote"]["key_enc"] = sealed
+            note.append("API Key 已本机加密保存（只对这一家生效）")
         except keyvault.Unavailable as e:
+            if epk:
+                keys.pop(epk, None)
             cur["llm"]["remote"]["key_enc"] = ""
             note.append("这台机器无法加密存储（%s），Key 未保存" % e)
+    cur["llm"]["remote"]["keys"] = keys
 
     cfg = normalize(cur)
     _write(cfg)
@@ -165,11 +222,18 @@ def save(payload):
 
 
 def public(cfg=None):
-    """给界面看的一份：永远不含明文，只告诉「有没有存过」。"""
+    """给界面看的一份：永远不含明文，只告诉「有没有存过」。
+
+    keys_saved 是「哪些服务商已经存过 Key」的布尔表（键是归一化地址），
+    页面切到某一家时据此提示「已保存／未设置」，不会因为换一家就以为丢了。
+    """
     cfg = copy.deepcopy(normalize(cfg or load()))
     r = cfg["llm"]["remote"]
+    keys = r.get("keys") if isinstance(r.get("keys"), dict) else {}
+    r["keys_saved"] = {k: True for k, v in keys.items() if v}
     r["key_saved"] = bool(r.get("key_enc"))
     r["key_enc"] = ""
+    r["keys"] = {}
     return cfg
 
 
