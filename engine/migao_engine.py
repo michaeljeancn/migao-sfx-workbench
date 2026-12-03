@@ -106,6 +106,61 @@ def write_json(path, data, retries=5):
             pass
 
 
+CAST_SHARD_DIR = "角色判定.分片"
+CAST_SHARD_INDEX = "角色判定.分片.json"
+
+
+def merge_cast_shards(pdir):
+    """把页面分片写出的「角色判定.json」拼回整份。
+
+    为什么要有这条路：桥接层单条消息上限 1MB（native-sdk bridge.max_message_bytes），
+    而角色判定.json 在这本书上已经 4.7MB。页面从前整份写，必然被拒
+    「Bridge request is too large」——用户看到的就是点了保存/补齐档案毫无反应。
+    页面改成每 900KB 写一片、最后写索引；这里在引擎入口拼回并原子替换。
+
+    引擎自己写磁盘，不受桥接限制，所以拼接放在这一侧。
+    返回 1 拼好了 / 0 没有分片 / -1 分片不全（保持原文件不动）。
+    """
+    idx_path = os.path.join(pdir, CAST_SHARD_INDEX)
+    if not os.path.exists(idx_path):
+        return 0
+    idx = read_json(idx_path, {}) or {}
+    try:
+        n = int(idx.get("n") or 0)
+        total = int(idx.get("bytes") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if n <= 0:
+        return 0
+    parts = []
+    for i in range(n):
+        p = os.path.join(pdir, CAST_SHARD_DIR, "%03d.json" % i)
+        if not os.path.exists(p):
+            return -1      # 还没写完：留给下一次引擎启动，别写半份
+        with open(p, encoding="utf-8") as f:
+            parts.append(f.read())
+    text = "".join(parts)
+    # total 是页面按 UTF-8 字节算的；Python 的 len() 是字符数，必须换算后再比，
+    # 否则中文档永远「长度对不上」，分片永远拼不回去。
+    if total and len(text.encode("utf-8")) != total:
+        return -1
+    try:
+        json.loads(text)   # 拼接后必须还是合法 JSON，否则宁可不要
+    except ValueError:
+        return -1
+    dst = os.path.join(pdir, "角色判定.json")
+    tmp = "%s.%d.shard.tmp" % (dst, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, dst)
+    shutil.rmtree(os.path.join(pdir, CAST_SHARD_DIR), ignore_errors=True)
+    try:
+        os.remove(idx_path)
+    except OSError:
+        pass
+    return 1
+
+
 class StepLock:
     """同一项目、同一步骤只跑一个引擎进程。
 
@@ -685,7 +740,11 @@ def _effective_mode(llm):
         return "local"
     remote = (llm or {}).get("remote") or {}
     ep = _norm_endpoint(remote.get("endpoint"))
-    has_key = bool(remote.get("key_enc")) or bool(os.environ.get("MIGAO_API_KEY"))
+    # Key 按服务商分开存：只看**当前这家**有没有。key_enc 是 settings.normalize
+    # 维护的镜像，设置读失败走兜底时可能为空，所以 keys 表也查一遍。
+    keys = remote.get("keys") if isinstance(remote.get("keys"), dict) else {}
+    has_key = (bool(keys.get(ep)) or bool(remote.get("key_enc"))
+               or bool(os.environ.get("MIGAO_API_KEY")))
     return "remote" if (ep and has_key) else "local"
 
 
@@ -705,8 +764,13 @@ def _probe_remote(endpoint, model, api_key, timeout=10.0):
         "stream": False,
     }
     # DeepSeek 默认开思考会把仅有的 1 个 token 烧在思维链上；这里只要 2xx，关掉更省。
-    if "deepseek.com" in url.lower():
+    _m = (model or "").lower()
+    if "deepseek.com" in url.lower() or _m.startswith("deepseek"):
         payload["thinking"] = {"type": "disabled"}
+    # Hy4 flash 默认开思考：探活只要 2xx，但关掉可省 token、避免
+    # 把 max_tokens=1 烧在思维链上（判断层同样按模型名认）。
+    if _m.startswith("hy4") or _m.startswith("hunyuan"):
+        payload["reasoning_effort"] = "no_think"
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -1228,8 +1292,46 @@ def write_deliverables(ctx, data, result, tab, st):
     import voice_ann as VA
     import actor_cast as AC
     import role_ledger as RL
+    import role_assign as RA
 
     proj, src, src_path, pdir = ctx
+
+    # 出稿兜底：判定期拿不准的行留在「未定」，但给了 suggest（规则或交替推断
+    # 给出的人）。配音拿到一句没有前缀的对白等于漏句，比给一个可能不准的名字
+    # 严重得多（用户 12-01：「对白是不能漏掉的，漏掉就会产生严重误判」）。
+    # 这里只补空位，已经判好的一个字不动。
+    filled_by_suggest = 0
+    # 身份词不是人名：suggest 里残留的「魔女/国王」不能补回 pred，补上去就是把
+    # 类名当成一个角色写进画本（用户 12-02 定的口径：优先人名）。
+    _idw = RA._ident_words()
+    for _ch in (result.get("chapters") or {}).values():
+        for _b in (_ch.get("blocks") or {}).values():
+            if not isinstance(_b, dict):
+                continue
+            _p = str(_b.get("pred") or "").strip()
+            if _p and _p != "未定":
+                continue
+            _s = str(_b.get("suggest") or "").strip()
+            if not _s or _s == "未定" or _s in _idw:
+                continue
+            _b["pred"] = _s
+            _b["pred_src"] = "suggest"      # 角色表据此打星号，别当成判定过的
+            _b["source"] = _b.get("source") or "建议"
+            filled_by_suggest += 1
+    if filled_by_suggest:
+        st.push("对白补位：%d 句原来没有明确归属，按上下文建议补上了说话人"
+                "（要改到「样章对白检查」里逐句看）" % filled_by_suggest)
+    # 爵位泛称归一：「伯爵」和「卡文迪许伯爵」是同一个人的两种叫法。判定期按
+    # 「说过话就是角色」的口径把两者都留了，出稿前必须并掉，否则角色表里挂着
+    # 一个身份词、配音还以为是另一个人（用户 12-01）。
+    try:
+        merged_ranks = RR.merge_rank_generic(result)
+        if merged_ranks:
+            st.push("身份词归一：" + "、".join("%s → %s" % (a, b)
+                    for a, b in merged_ranks[:8]) + "（画本与角色表已按这个出）")
+    except Exception as _e:
+        st.push("身份词归一没跑成（%s），这次先按原样出" % _e)
+
     out_dir = os.path.dirname(src_path)
     base = source_label(proj, src)
     painted = os.path.join(out_dir, base + "_画本.docx")
@@ -1274,20 +1376,23 @@ def write_deliverables(ctx, data, result, tab, st):
             forms = sorted({r.get("form") for v in bad.values() for r in v})
     except Exception:
         notes, forms = [], []
-    if RR.can_preserve_docx(src_path):
-        n = RR.write_painted_docx(src_path, result, painted, comments=notes,
-                                  actors=actor_map, colors=colors, genders=genders)
-    else:
-        # txt/md/doc/odt 没有可保真的 OOXML 底本，按同一套角色前缀重排成画本。
-        n = RR.write_painted_flat_docx(data, result, painted, comments=notes,
-                                       actors=actor_map, colors=colors, genders=genders)
     # 小传：角色表是给配音看的，「青年 · 嘴上刻薄下手留三分 · 北境卫队队长」
     # 比一句原文摘录好找感觉。判完角色时写进「角色档案.json」，这里只读。
+    # 画本的角色清单表也要用它当「角色描述」，所以要先读、再出画本。
     try:
         import role_profile as RP
         profiles = RP.load(pdir).get("roles") or {}
     except Exception:
         profiles = {}
+    if RR.can_preserve_docx(src_path):
+        n = RR.write_painted_docx(src_path, result, painted, comments=notes,
+                                  actors=actor_map, colors=colors, genders=genders)
+    else:
+        # txt/md/doc/odt 没有可保真的 OOXML 底本，按画本格式重排（章标题 +
+        # 角色清单表 + 对白整体上色 + 微软雅黑）。
+        n = RR.write_painted_flat_docx(data, result, painted, comments=notes,
+                                       actors=actor_map, colors=colors,
+                                       genders=genders, profiles=profiles)
     m = RR.write_role_xlsx(result, table, tab, actors=actor_map, colors=colors,
                            genders=genders, profiles=profiles)
     # 界面做字符级选段要用完整行文本；角色判定缓存里的 text 只留了前 160 字。
@@ -1367,6 +1472,15 @@ def step_render(ctx, st):
         tab = RAL.Table(os.path.join(pdir, "角色别名.json"))
     except Exception:
         tab = None
+    # 建议人选随同步刷新：老项目没重判过也有（不给建议就得 275 处逐行点下拉）。
+    # 只补台账，不改任何归属，也不连模型。
+    if tab is not None and getattr(tab, "generic", None):
+        try:
+            import generic_spot as GS
+            if GS.suggest(tab.generic, result, data):
+                tab.save()
+        except Exception as e:
+            st.push("身份称呼建议没算成：%s" % e)
     # 「补全档案」通道：页面写了标记文件才判（性别/小传），判完照常重写成品。
     # 平时同步不走这里，所以「同步到文稿」仍然是秒级、不连模型。
     # 旧的「补判性别.json」继续认，免得还在跑的旧页面失效。
@@ -1439,7 +1553,10 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
     if "gender" in want:
         known = RL.load_genders(pdir)
         asked = RG.asked(pdir)
-        todo = [n for n in names if n not in known and n not in asked]
+        # 「问过但没线索」的不再烧调用，但名字本身就写着性别的（女侍者 / 修女）
+        # 例外：这类走本地规则，一次调用都不用，早该补上（12-01 实测被漏掉）。
+        todo = [n for n in names if n not in known
+                and (n not in asked or RG.name_rule(n))]
         if asked:
             st.push("另有 %d 人模型看过原文确实没线索（不重复问，表里直接填）"
                     % len([n for n in names if n in asked and n not in known]))
@@ -1612,11 +1729,21 @@ def step_cast(ctx, st):
     try:
         import role_alias as RAL
         tab = RAL.Table(os.path.join(pdir, "角色别名.json"))
+        # 跨章特征合并要用模型比对两段原文，所以这里要拿后端；拿不到就只做规则档。
+        _fm_be = None
+        try:
+            _fm_be = _llm_backend(st, max_tokens=40, quiet=True)
+        except Exception:
+            _fm_be = None
         ast = RAL.resolve({"chapters": result.get("chapters") or {}}, data, tab,
-                          save=True, structural=False)
+                          save=True, structural=False, backend=_fm_be,
+                          feat_log=st.push)
         if ast.get("variant"):
             st.push("原文有 %d 种名字写法与全书不一致（同字换位／同音），已并到正名，"
                     "正文未改" % ast["variant"])
+        if ast.get("feat_merged"):
+            st.push("跨章同特征合并：%d 个只有代称的角色，后面出现真名后并了过来"
+                    % ast["feat_merged"])
         if tab.unresolved:
             st.push("有 %d 个称呼还不能确定是谁（%s），已记下；"
                     "后续出现自我介绍等证据会自动合并，也可以在页面上指定"
@@ -1635,9 +1762,20 @@ def step_cast(ctx, st):
             n_spot = sum(v["total"] for v in GS.stats(tab.generic).values())
             if n_spot and scope is None:
                 backend = _llm_backend(st, max_tokens=48, quiet=True)
-                if backend is None:
+                # 本地 4B 判身份称呼不可信，12-02 实测两轮：把这 400 处里「原文
+                # 没写名字」的 16 处判成主角德亚.卡文迪许（只对 2 处），因为它
+                # 不知道「这一章德亚在牢里挨抽」。所以本地档**根本不问模型**，
+                # 只落原文证据：写明名字的、等同声明的、词级/章内唯一的。
+                # 判不准就不判——留未定是能看见的，搬错人是悄悄错的。
+                _u0 = (getattr(backend, "url", "") or "").lower() if backend else ""
+                _local0 = bool(backend) and ("127.0.0.1" in _u0 or "localhost" in _u0)
+                if backend is None or _local0:
                     GS.judge(result, data, tab.generic, None)
-                    st.push("身份称呼：%d 处没连上模型，只填了原文带专名的；其余可在角色确认页逐处指定" % n_spot)
+                    _rule_n = sum(1 for it in (tab.generic or {}).values()
+                                  for r in (it or {}).values()
+                                  if r.get("src") == "rule")
+                    st.push("身份称呼：本地档只用原文证据（%d 处写明名字），"
+                            "判不准的留空给你在角色确认页指定" % _rule_n)
                 else:
                     def _spot_progress(done, failed, who, _rec):
                         if done % 10 == 0:
@@ -1654,6 +1792,41 @@ def step_cast(ctx, st):
             ap = GS.apply(result, data, tab.generic)
             if ap["filled"]:
                 st.push("身份称呼：写回 %d 行对白归属（只补原本没定的行）" % ap["filled"])
+            # 纯对白行没有叙述可采，台账登记不到，只能靠「整词只指一人」这一
+            # 事实改名（12-02：身份词不当角色名，显示用角色名字）。这是规则，
+            # 与模型档位无关，本地档也跑。
+            _bu = GS.bind_unique(result, tab.generic)
+            if _bu:
+                st.push("身份称呼：%s 全书只指一人，共 %d 行台词改用角色名字"
+                        % ("、".join("「%s」" % k for k in sorted(_bu)),
+                           sum(_bu.values())))
+            # 等同声明是原文的确定性事实（「国王是典狱长大人」），与模型能力无关，
+            # 本地档也照跑：这一处能收掉「典狱长」19 句类名条目。
+            _eq = GS.ident_equiv(data)
+            if _eq:
+                _em, _eb = GS.bind_equiv(result, tab.generic, _eq)
+                if _em:
+                    st.push("身份称呼：原文写明 %s，%d 个称呼改用角色名字"
+                            % ("、".join("「%s」就是「%s」" % (_eb[w], w)
+                                        for w in sorted(_em)), len(_em)))
+                # 没有真名可用（本地档常见：模型不判就不知道「国王」是谁），
+                # 但这条等同关系本身是原文写的，直接告诉用户去合并两个称呼。
+                _hint = [(w, _eb[w]) for w in sorted(_eb or {})
+                         if w not in (_em or {}) and _eb[w] not in (_em or {})
+                         and w < _eb[w]]
+                if _hint:
+                    st.push("身份称呼：原文写明 %s；本机没判出它们的真名，"
+                            "可在角色确认页把这两个称呼合并成一个角色"
+                            % "、".join("「%s」就是「%s」" % (p, w) for w, p in _hint))
+            # 判不准留空的，页面要给「可能是谁」：同章同称呼 > 全书同称呼 >
+            # 本章出场。本地档尤其需要——它一个人名都判不出，全章名单是唯一线索。
+            _left = sum(1 for it in (tab.generic or {}).values()
+                        for r0 in (it or {}).values()
+                        if not r0.get("who") or r0.get("who") == "未定")
+            GS.suggest(tab.generic, result, data)
+            if _left:
+                st.push("身份称呼：还有 %d 处没定，角色确认页的下拉已按「同章同称呼／"
+                        "全书同称呼／本章出场」列出建议人选" % _left)
             tab.save()
             RA.save(pdir, result)
         except Exception as e:
@@ -2160,6 +2333,13 @@ def main():
             if a.step == "settings":
                 step_settings(pdir, st)
             else:
+                # 页面写不动几 MB 的角色判定（桥接单条 1MB），改成写分片；
+                # 引擎在入口拼回，再往下一切照旧。
+                _shard = merge_cast_shards(pdir)
+                if _shard == 1:
+                    st.push("角色判定：把页面写的分片拼回整份（单次写盘上限 1MB）")
+                elif _shard == -1:
+                    st.push("角色判定分片不完整，这次仍按上一份整档跑")
                 proj, src, src_path = load_project(pdir)
                 ctx = (proj, src, src_path, pdir)
                 {"analyze": step_analyze, "cast": step_cast, "review": step_review,

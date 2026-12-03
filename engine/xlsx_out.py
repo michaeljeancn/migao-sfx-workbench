@@ -37,7 +37,13 @@ def _c(ref, s, v=None, num=False):
     if v is None or v == "":
         return '<c r="%s" s="%d"/>' % (ref, s)
     if num:
-        return '<c r="%s" s="%d"><v>%s</v></c>' % (ref, s, v)
+        # 数字列也允许放文本：角色表里「4*」表示有推断补的句子，写进 <v> 会让
+        # Excel 当非法数字，整格显示空白。数字才走 <v>，其余按文本写。
+        try:
+            float(str(v))
+            return '<c r="%s" s="%d"><v>%s</v></c>' % (ref, s, v)
+        except (TypeError, ValueError):
+            pass
     return ('<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
             % (ref, s, escape(_t(v))))
 

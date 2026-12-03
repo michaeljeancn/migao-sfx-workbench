@@ -83,11 +83,13 @@ def name_rule(name):
     if m:
         return m.group(1)
     n = re.sub(r"[（(][^）)]*[）)]\s*$", "", n)
+    # 前缀也算：「女侍者」「女仆长」不以「女侍」「女仆」结尾，从前漏掉，模型
+    # 又看不出来（12-01 实测 女侍者 进了「没线索」名单，其实名字就写着）。
     for w in _NAME_F:
-        if n == w or n.endswith(w):
+        if n == w or n.endswith(w) or (n.startswith(w) and len(n) <= len(w) + 2):
             return "女"
     for w in _NAME_M:
-        if n == w or n.endswith(w):
+        if n == w or n.endswith(w) or (n.startswith(w) and len(n) <= len(w) + 2):
             return "男"
     return ""
 
@@ -248,7 +250,11 @@ def cast_names(result, only_spoken=True):
     spoke, out = set(), []
     for ch in ((result or {}).get("chapters") or {}).values():
         for b in (ch.get("blocks") or {}).values():
-            n = str(b.get("pred") or "").strip()
+            # pred 未定但给了 suggest 的也要判：这些人在角色表里占一行（台词数是
+            # 按有效归属算的），留空性别/小传等于表里挂着一排半成品。
+            n = str((b or {}).get("pred") or "").strip()
+            if not n or n == "未定":
+                n = str((b or {}).get("suggest") or "").strip()
             if n and n != "未定":
                 spoke.add(n)
                 if n not in out:

@@ -249,6 +249,9 @@ button{font-family:inherit;cursor:pointer}
 .nav:hover{background:var(--hover)}
 .nav.active{background:var(--ink);color:var(--on-ink)}
 .nav .n{margin-left:auto;font-family:var(--mono);font-size:12.5px;color:var(--ink-50)}
+/* 「已完成」是字不是数字，别用等宽字体那套 */
+.nav .n.done{font-family:inherit;font-size:11px;letter-spacing:.02em;color:var(--ok)}
+.nav.active .n.done{color:rgba(255,255,255,.75)}
 .nav i{font-style:normal;font-family:var(--mono);font-size:12px;color:var(--ink-50);
   width:14px;flex:0 0 14px;text-align:center}
 .nav.active i{color:rgba(255,255,255,.55)}
@@ -358,6 +361,8 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .role-name>.cell{flex:1 1 auto;min-width:0}
 .role-todo{color:var(--ink-60)}
 .role-quiet{margin-left:14px;color:var(--ink-50)}
+.role-sug{color:var(--ink-60)}
+.role-sug a{color:var(--fin);cursor:pointer;margin-left:6px;text-decoration:underline}
 .role-need{color:var(--ink-60)}
 .cast-hint{font-size:13px;color:var(--ink-50);margin-bottom:14px}
 .cast-tx{cursor:text;border-radius:3px}
@@ -439,6 +444,7 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .role-filterpop .rf-item{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:5px;
   font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
 .role-filterpop .rf-item:hover{background:var(--fin-soft)}
+.role-filterpop .rf-item.on{background:var(--oat)}
 .role-filterpop .rf-all{font-weight:600;border-bottom:1px solid var(--oat);margin-bottom:4px;
   border-radius:0}
 .role-filterpop .rf-n{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--ink-50)}
@@ -484,6 +490,11 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .gen-where{font-size:12px;color:var(--ink-50);min-width:78px}
 .gen-ctx{font-size:13px;color:var(--ink);flex:1 1 220px;word-break:break-word}
 .gen-row select{font-size:13px;padding:4px 6px;max-width:170px}
+.gen-ch{margin:6px 0 10px}
+.gen-ch-head{display:flex;gap:10px;align-items:center;padding:5px 0 3px;border-top:1px dashed var(--oat)}
+.gen-ch-name{font-size:12px;color:var(--ink-50);flex:1}
+.gen-ch-head select{font-size:12px;padding:3px 5px;max-width:180px}
+.gen-ch .gen-row{padding-left:10px}
 .cast-anns{max-width:860px;margin:14px 0 22px}
 .cast-ann{display:flex;gap:10px;align-items:baseline;padding:7px 10px;margin-bottom:6px;
   border:1px solid var(--oat);border-radius:8px;background:var(--paper);font-size:14px}
@@ -1947,7 +1958,17 @@ JS = """
       jobEl('jobReveal').hidden=false;
       jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
       // 重读一遍工程文件：补齐档案之后表里的性别、小传要立刻变，不能等重开窗口
-      loadCastForProject().then(function(){paintProject();});
+      loadCastForProject().then(function(){
+        paintProject();
+        var gi=document.getElementById('roleGender');
+        if(gi){gi.disabled=false;gi.textContent='补齐档案';}
+        if(didG||didB){
+          var m=document.getElementById('roleMsg');
+          if(m)m.innerHTML='<span style="color:var(--ok)">已补齐：'+bs.join('，')+'。'
+            +(left?('还有 <b>'+left+'</b> 人原文里没线索，双击「未定 / 未写」自己填'):'')
+            +'</span>';
+        }
+      });
       stat('已同步到文稿 → '+(res.painted||''),'var(--ok)');
     }else if(step==='cast'){
       var wasSilent=!!JOB.silent;
@@ -2008,6 +2029,11 @@ JS = """
     setJobPct(100);
     jobEl('jobBar').style.background='var(--warn)';
     stat(msg,'var(--warn)');
+    // 「补齐档案」点下去会把按钮锁成「正在补…」，失败也要还原，不然用户以为它死了
+    var gb=document.getElementById('roleGender');
+    if(gb){gb.disabled=false;gb.textContent='补齐档案';}
+    var rm=document.getElementById('roleMsg');
+    if(rm&&badStep==='render')rm.innerHTML='<span style="color:var(--bad)">补齐档案没跑完：'+esc(msg)+'</span>';
     // 引擎是子进程，它报的错页面 error 事件根本捕不到 → 「报告问题」里只剩
     // 「没有捕获到异常」，用户看到的正是「点了没带上出错信息」。这里主动记一笔。
     if(typeof pushErr==='function')pushErr('engine',msg,String((s&&s.log)||'').slice(-1600));
@@ -2016,7 +2042,8 @@ JS = """
   // 页面重载 / 切回来：上一次还在跑就接着看，别让进度凭空消失
   function resumeJob(onNone){
     if(!PROJ||!NATIVE||JOB.busy){if(onNone)onNone();return;}
-    var steps=['review','deliver','analyze','cast'];
+    // render 也要认：补齐档案走的就是这一步，重开窗口得能看到它还在跑
+    var steps=['render','review','deliver','analyze','cast'];
     (function next(i){
       if(i>=steps.length){if(onNone)onNone();return;}
       var p=pjoin(PROJ.project_dir,'评审/_运行状态_'+steps[i]+'.json');
@@ -2230,35 +2257,82 @@ JS = """
   }
   // 身份称呼按位置列出：同一个词在不同章可能是不同的人。
   // 默认折叠，只报「全书 N 处、已定 X、待定 Y」；点开才看上下文。
+  // 身份称呼按位置列出：同一个词在不同章可能是不同的人。
+  // 默认折叠，只报「全书 N 处、已定 X、待定 Y」；点开先按章分组——
+  // 一章通常只有一个该身份的人在说话，所以每章给一个「本章全部设为」。
+  function genTitle(r,k){
+    return (r&&r.chapter)||('第'+String(k).split('|')[0]+'章');
+  }
+  function genOpts(who,sug){
+    var opts=aliasTargets(),used={},rest=[],h='';
+    (sug||[]).forEach(function(n){
+      if(used[n]||opts.indexOf(n)<0)return;used[n]=1;
+      h+='<option value="'+escCast(n)+'"'+(n===who?' selected':'')+'>'+escCast(n)+' ★</option>';
+    });
+    if(h)h='<optgroup label="建议">'+h+'</optgroup>';
+    rest=opts.filter(function(n){return !used[n];});
+    if(rest.length){
+      h+='<optgroup label="其他角色">'+rest.map(function(n){
+        return '<option value="'+escCast(n)+'"'+(n===who?' selected':'')+'>'+escCast(n)+'</option>';
+      }).join('')+'</optgroup>';
+    }
+    return h;
+  }
   function renderGenericAlias(){
     var g=ALIAS.generic||{},words=Object.keys(g);
     if(!words.length)return '';
     words.sort(function(a,b){
       return Object.keys(g[b]||{}).length-Object.keys(g[a]||{}).length;});
-    var opts=aliasTargets(),h=['<h4 class="gen-h">身份称呼 · 逐处归属</h4>',
-      '<p class="ca-tip">同一个称呼在书里可能指不同的人；只改你看错的那一处，别的地方不动。</p>'];
+    var h=['<h4 class="gen-h">身份称呼 · 逐处归属</h4>',
+      '<p class="ca-tip">同一个称呼在书里可能指不同的人；只改你看的那一处，别的地方不动。'+
+      '下拉里带 ★ 的是按「同章同称呼、全书同称呼、本章出场」推的建议，可以改成任何角色。</p>'];
     words.forEach(function(w){
       var items=g[w]||{},ks=Object.keys(items);
       ks.sort(function(a,b){
         var x=Number(String(a).split('|')[0]),y=Number(String(b).split('|')[0]);
-        return x-y||(a<b?-1:(a>b?1:0));});
+        if(x!==y)return x-y;
+        // 行号要按数字比：「12|15」排在「12|3」后面，不能按字符串
+        return Number(String(a).split('|')[1]||0)-Number(String(b).split('|')[1]||0);});
       var done=0;
       ks.forEach(function(k){var v=(items[k]||{}).who;if(v&&v!=='未定')done++;});
-      var rows=ks.map(function(k){
-        var r=items[k]||{},who=r.who||'未定',ctx=r.text||'';
-        if(r.speech)ctx+=' ／ '+r.speech;
-        var mark=(r.src==='user'?'<span class="ar-why">你改过</span>'
-                 :(r.src==='rule'?'<span class="ar-why">原文带专名</span>':''));
-        return '<div class="gen-row"><span class="gen-where">第'+escCast(String(k).split('|')[0])+
-          '章 · 行'+escCast(r.line||String(k).split('|')[1])+'</span>'+
-          '<span class="gen-ctx">'+escCast(ctx)+'</span>'+
-          '<select data-gen-word="'+escCast(w)+'" data-gen-key="'+escCast(k)+'">'+
-          '<option value="未定"'+(who==='未定'?' selected':'')+'>（未定）</option>'+
-          opts.map(function(n){return '<option value="'+escCast(n)+'"'+(n===who?' selected':'')+
-            '>'+escCast(n)+'</option>';}).join('')+'</select>'+mark+'</div>';
+      // 按章分组：key 的章号能对上，但正文标题更直观，两处都留着
+      var groups=[],gidx={};
+      ks.forEach(function(k){
+        var t=genTitle(items[k]||{},k);
+        if(!gidx[t]){gidx[t]={title:t,keys:[]};groups.push(gidx[t]);}
+        gidx[t].keys.push(k);
       });
+      var body=groups.map(function(gr){
+        var rows=gr.keys.map(function(k){
+          var r=items[k]||{},who=r.who||'未定',ctx=r.text||'';
+          if(r.speech)ctx+=' ／ '+r.speech;
+          var mark=(r.src==='user'?'<span class="ar-why">你改过</span>'
+                   :(r.src==='rule'?'<span class="ar-why">原文带专名</span>'
+                   :(r.src==='等同声明'?'<span class="ar-why">原文写明</span>'
+                   :((who==='未定'&&r.sug&&r.sug.length)
+                     ?'<span class="ar-why">建议 '+escCast(r.sug.slice(0,2).join('／'))+'</span>':''))));
+          return '<div class="gen-row"><span class="gen-where">第'+escCast(String(k).split('|')[0])+
+            '章 · 行'+escCast(r.line||String(k).split('|')[1])+'</span>'+
+            '<span class="gen-ctx">'+escCast(ctx)+'</span>'+
+            '<select data-gen-word="'+escCast(w)+'" data-gen-key="'+escCast(k)+'">'+
+            '<option value="未定"'+(who==='未定'?' selected':'')+'>（未定）</option>'+
+            genOpts(who,r.sug)+'</select>'+mark+'</div>';
+        });
+        // 「本章全部设为」的建议取本章所有处的并集：只取第一处会漏掉
+        // 第一处没建议、后面才有的情况。
+        var sug0=[];
+        gr.keys.forEach(function(k){
+          ((items[k]||{}).sug||[]).forEach(function(n){
+            if(sug0.indexOf(n)<0)sug0.push(n);});
+        });
+        return '<div class="gen-ch"><div class="gen-ch-head">'+
+          '<span class="gen-ch-name">'+escCast(gr.title)+' · '+gr.keys.length+' 处</span>'+
+          '<select data-gen-all="'+escCast(w)+'" data-gen-chapter="'+escCast(gr.title)+'">'+
+          '<option value="">本章全部设为…</option>'+genOpts('',sug0)+'</select>'+
+          '</div>'+rows.join('')+'</div>';
+      }).join('');
       h.push('<details class="alias-done gen-group"><summary>'+escCast(w)+' · 全书 '+ks.length+
-        ' 处，已定 '+done+'，待定 '+(ks.length-done)+'</summary>'+rows.join('')+'</details>');
+        ' 处，已定 '+done+'，待定 '+(ks.length-done)+'</summary>'+body+'</details>');
     });
     return h.join('');
   }
@@ -2290,7 +2364,9 @@ JS = """
       var p=ALIAS.pending[n]||{};
       rows.push({from:n,to:p.may||'',why:'待定',pend:p});
     });
-    if(!rows.length){
+    // 「称呼对应」全为空但身份称呼台账有内容时，这一段仍要显示。
+    var genHtml=renderGenericAlias();
+    if(!rows.length&&!genHtml){
       box.innerHTML='';
       var s0=document.getElementById('castAliasSum');
       if(s0)s0.textContent='角色表 · 称呼对应（都已对齐）';
@@ -2342,8 +2418,8 @@ JS = """
       h.push('<details class="alias-done"><summary>已自动对齐 '+doneRows.length+
         ' 条（点开可查、可改）</summary>'+doneRows.map(function(r){return aliasRowHtml(r);}).join('')+
         '</details>');
-    h.push(renderGenericAlias());
     }
+    h.push(genHtml);
     box.innerHTML=h.join('');
     var sum=document.getElementById('castAliasSum');
     if(sum)sum.textContent='角色表 · 称呼对应'+
@@ -2372,26 +2448,51 @@ JS = """
       };
     });
     // 身份称呼：只改这一处的归属，写回台账并同步这一行对白，别处不动。
+    function setGenOne(w,k,v){
+      if(!ALIAS.generic)ALIAS.generic={};
+      if(!ALIAS.generic[w])ALIAS.generic[w]={};
+      var r=ALIAS.generic[w][k]||{};
+      r.who=v;r.src='user';ALIAS.generic[w][k]=r;
+      var ln=String(r.line||String(k).split('|')[1]),title=r.chapter||'';
+      var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
+      var b=ch&&ch.blocks?ch.blocks[ln]:null;
+      if(b){b.pred=(v==='未定'?'未定':v);b.source='人工';b.auto=(v!=='未定');b.why='你改的身份称呼';}
+      return b;
+    }
     Array.prototype.forEach.call(box.querySelectorAll('select[data-gen-key]'),function(sel){
       sel.onchange=function(){
         var w=sel.getAttribute('data-gen-word'),k=sel.getAttribute('data-gen-key'),v=sel.value;
-        if(!ALIAS.generic)ALIAS.generic={};
-        if(!ALIAS.generic[w])ALIAS.generic[w]={};
-        var r=ALIAS.generic[w][k]||{};
-        r.who=v;r.src='user';ALIAS.generic[w][k]=r;
-        var ln=String(r.line||String(k).split('|')[1]),title=r.chapter||'';
-        var ch=(CAST&&CAST.chapters)?CAST.chapters[title]:null;
-        var b=ch&&ch.blocks?ch.blocks[ln]:null;
-        if(b){b.pred=(v==='未定'?'未定':v);b.source='人工';b.auto=(v!=='未定');b.why='你改的身份称呼';}
+        setGenOne(w,k,v);
         writeJson(aliasPath(),ALIAS).catch(function(){});
         renderAlias();renderCast();renderCastAnns();
         stat('这一处已改成 '+(v||'未定')+'；点保存写盘','var(--ok)');
       };
     });
+    // 一章里同一个称呼通常只有一个人在说：「伯爵」出现 7 次，选一次全部归位。
+    // 你手改过、且改成了别的名字的那几处不覆盖——批量是省事，不是橡皮擦。
+    Array.prototype.forEach.call(box.querySelectorAll('select[data-gen-all]'),function(sel){
+      sel.onchange=function(){
+        var w=sel.getAttribute('data-gen-all'),t=sel.getAttribute('data-gen-chapter'),v=sel.value;
+        if(!v)return;
+        var items=(ALIAS.generic&&ALIAS.generic[w])||{},n=0,skip=0;
+        Object.keys(items).forEach(function(k){
+          var r=items[k]||{};
+          if(genTitle(r,k)!==t)return;
+          var old=r.who||'未定';
+          if(r.src==='user'&&old!==v){skip++;return;}
+          setGenOne(w,k,v);n++;
+        });
+        writeJson(aliasPath(),ALIAS).catch(function(){});
+        renderAlias();renderCast();renderCastAnns();
+        stat(t+' 的「'+w+'」'+(v==='未定'?'清空':'设为 '+v)+' '+n+' 处'+
+          (skip?('，跳过你手改过的 '+skip+' 处'):'')+'；点保存写盘','var(--ok)');
+      };
+    });
   }
   function castColor(n){
-    var h=0,i;for(i=0;i<String(n).length;i++)h=(h*31+String(n).charCodeAt(i))>>>0;
-    return 'hsl('+(h%360)+' 45% 34%)';
+    // 一律走色表：画本是浅底深字，页面只有字色，取同一个 fg 才对得上号。
+    // 色表里没有的名字（刚判出来的新角色）按引擎同一套量化色相现算一个。
+    return colorOf(n).fg;
   }
   function escCast(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -2424,7 +2525,9 @@ JS = """
       readJson(genderPath()).catch(function(){return null;}),
       readJson(colorPath()).catch(function(){return null;}),
       readJson(rosterPath()).catch(function(){return null;}),
-      readJson(profilePath()).catch(function(){return null;})
+      readJson(profilePath()).catch(function(){return null;}),
+      // 分片索引：说明上一次保存还没被引擎拼回整档（几 MB 的文件只能切开写）
+      readJson(pjoin(PROJ.project_dir,'角色判定.分片.json')).catch(function(){return null;})
     ]).then(function(all){
       var d=all[0];
       if(!d||!d.chapters){
@@ -2444,7 +2547,7 @@ JS = """
       ROLE_COLORS=((all[6]||{}).colors)||{};
       ROSTER=all[7]&&all[7].verdict?all[7]:null;
       PROFILE=(all[8]&&all[8].roles)?all[8]:{version:1,roles:{}};
-      ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;
+      ROLE_FILTER={};ROLE_SEL=null;ROLE_DIRTY=false;CAST_DIRTY=false;
       applyAliasToCast();
       var sel=document.getElementById('castChapter');
       if(sel){
@@ -2455,7 +2558,13 @@ JS = """
         sel.onchange=function(){fillCastRoles();renderCast();renderCastAnns();};
       }
       fillCastRoles();renderAlias();renderCast();renderCastAnns();
-      renderRoleGrid();roleGridEvents();return true;
+      renderRoleGrid();roleGridEvents();
+      // 分片还没合并：表里显示的是旧档，别让用户以为改动丢了
+      if(all[9]&&all[9].n){
+        roleNote('上次保存的「角色判定」还是分片状态（'+(all[9].n|0)+' 片），还没拼回整档：'
+          +'点「同步到文稿」就会写回，再打开才是新数据','var(--warn)');
+      }
+      return true;
     }).catch(function(){
       castEmpty('角色判定数据读不出来。到「角色确认」页点底部「现在判完」重跑一次；一直失败就把项目目录发我。');
       return false;
@@ -2685,8 +2794,17 @@ JS = """
   var PROFILE={version:1,roles:{}};  // 角色档案.json：小传 + 原文段落（引擎写，页面改）
   var ROLE_EV={};        // 展开着原文描述区的角色名
   var ROLE_SEL=null;     // {r0,c0,r1,c1}：选区（含锚点与焦点）
+  var ROLE_FILL_DRAG=false;  // 正在拖填充柄：拖的时候别重画，否则红点会被替换掉
   var ROLE_FILTER={};    // 列下标 → 只显示这个值
   var ROLE_DIRTY=false;  // 有改动没写盘
+  // CAST 本体（角色判定.json）动没动过。它 4.7MB，而桥接层单条消息上限 1MB
+  // （native-sdk bridge.max_message_bytes），整份写必然被拒；所以只有真改了
+  // cast/blocks（改名、描述、对白归属）才尝试写，纯改演员/性别/小传不碰它。
+  var CAST_DIRTY=false;
+  // 只看「台词全靠推断」的角色。用户 12-01 问「能不能把有对白但没识别出来的
+  // 角色列出来」——他们不是没进表，是判定期停在未定、只给了 suggest，以前按
+  // pred 统计就查无此人。现在进表了，但得能一眼圈出来逐个核对。
+  var ROLE_ONLY_SUG=false;
   var ROLE_COLS=[
     {k:'name',t:'角色名',w:142,lock:1},
     {k:'actor',t:'声音演员',w:118},
@@ -2723,8 +2841,9 @@ JS = """
   }
   function colorOf(n){
     if(!ROLE_COLORS[n]){
-      var h=roleHue(n);
-      ROLE_COLORS[n]={fg:hslHex(h,52,34),bg:hslHex(h,55,92)};
+      // 与引擎 role_render._slots() 对齐：色相量化到 10°，字色压深保证可读
+      var h=(Math.round(roleHue(n)/10)*10)%360;
+      ROLE_COLORS[n]={fg:hslHex(h,72,26),bg:hslHex(h,50,94)};
     }
     return ROLE_COLORS[n];
   }
@@ -2764,11 +2883,17 @@ JS = """
       });
       var bl=ch.blocks||{};
       Object.keys(bl).forEach(function(ln){
-        var p=(bl[ln]||{}).pred;
+        // 有效归属：pred 优先，判定期未定但给了 suggest 的也算这个人。
+        // 只认 pred 会让 68 个「台词全在未定档」的角色变成 0 句被筛掉——用户
+        // 在画本里明明看到【艾伦-男】说了 4 句，表里却查无此人（12-01）。
+        var bb=bl[ln]||{},p=bb.pred;
+        if(!p||p==='未定')p=bb.suggest;
         if(!p||p==='未定')return;
+        var sure=!!(bb.pred&&bb.pred!=='未定');
         p=rosterName(p);if(rosterDropped(p))return;
-        var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,chapters:0});
+        var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0});
         r.lines++;
+        if(!sure)r.sug=(r.sug||0)+1;
         if(!seen[p])seen[p]={};
         if(!seen[p][t]){seen[p][t]=1;r.chapters++;}
       });
@@ -2849,6 +2974,14 @@ JS = """
       s+='<span class="role-quiet">另有 <b>'+noA+'</b> 人模型看过原文确实没线索，'+
          '不会再问，双击「未定」直接填</span>';
     }
+    var sugN=0;
+    all.forEach(function(r){if(r.sug&&r.sug>=r.lines)sugN++;});
+    if(sugN){
+      s+='<div class="role-sug"><b>'+sugN+'</b> 个角色的台词全部来自上下文推断（判定期停在「未定」，'+
+        '只给了建议）：'+
+        (ROLE_ONLY_SUG?'<a id="roleSugTog">显示全部角色</a>'
+                      :'<a id="roleSugTog">只看这些</a>')+'</div>';
+    }
     if(ROLE_SILENT.length){
       s+='<span class="role-silent" title="'+esc(ROLE_SILENT.slice(0,40).join('、'))+'">'+
          '另有 <b>'+ROLE_SILENT.length+'</b> 个名字只在叙述里出现，没算作角色</span>';
@@ -2861,12 +2994,19 @@ JS = """
     }
     var msg=document.getElementById('roleMsg');
     if(msg)msg.innerHTML=s;
+    var tog=document.getElementById('roleSugTog');
+    if(tog)tog.onclick=function(){ROLE_ONLY_SUG=!ROLE_ONLY_SUG;renderRoleGrid();};
     var gb=document.getElementById('roleGender');
     if(gb){
       gb.hidden=!((noG>0||noB>0)&&PROJ&&PROJ.cast_all===true);
       gb.title=(noG||noB)
         ?('按原文判 '+noG+' 人的性别、给 '+noB+' 人写小传，写完自动重写画本与角色表')
         :'';
+      // 补档案要跑一分钟：跑完（或失败）把按钮还原，否则一直停「正在补…」
+      if(!(JOB.busy&&JOB.step==='render')){gb.disabled=false;gb.textContent='补齐档案';}
+      // 兜底绑定：这段函数每次画表都会跑（表都出来了，说明它跑到了），
+      // 比初始化时那一次绑定可靠——12-01 用户点了没反应就是那一处没接上。
+      if(!gb.dataset.wired){gb.dataset.wired='1';gb.onclick=fillProfiles;}
     }
   }
   // 原文描述区：只给「需要判断」的角色看原文，不改写、不概括——用户要的是原话。
@@ -2941,6 +3081,9 @@ JS = """
     var grid=document.getElementById('roleGrid');
     if(!grid)return;
     var all=CAST?roleRowsAll():[];
+    if(ROLE_ONLY_SUG){
+      all=all.filter(function(r){return r.sug&&r.sug>=r.lines;});
+    }
     ROLE_VIEW=all.filter(function(r){
       var ok=true;
       Object.keys(ROLE_FILTER).forEach(function(ci){
@@ -2954,7 +3097,9 @@ JS = """
       return '<col style="width:'+c.w+'px">';}).join('')+'</colgroup>';
     h+='<thead><tr>'+ROLE_COLS.map(function(c,i){
       var on=ROLE_FILTER[i]!=null;
-      return '<th data-c="'+i+'" class="'+(on?'on':'')+'"><div class="th-in">'+c.t+
+      return '<th data-c="'+i+'" class="'+(on?'on':'')+'" title="'+
+        (on?('正在只看「'+(ROLE_FILTER[i]||'空')+'」，点开可以改或取消'):'点开按这一列筛选')+
+        '"><div class="th-in">'+c.t+
         '<span class="th-f">'+(on?'筛选':'▾')+'</span></div></th>';
     }).join('')+'</tr></thead>';
     if(!ROLE_VIEW.length){
@@ -2971,10 +3116,14 @@ JS = """
           var v=r[c.k]==null?'':String(r[c.k]);
           var ph=(c.k==='gender'&&!v);
           var missBio=(c.k==='bio'&&!v);
+          // 台词数带星号 = 其中有靠上下文推断补的句子。不带标记的话，配音会
+          // 把「1460 句」全当成逐句判过的（用户 12-01 要的是不漏人，也别骗人）。
+          var tip=v;
+          if(c.k==='lines'&&r.sug){v+='*';tip=v+'：其中 '+r.sug+' 句是按上下文推断的，可在「样章对白检查」里逐句核对';}
           var inner='<span class="cell'+(ph?' cell-unset':'')+
             (missBio?' cell-bio miss':'')+'" title="'+
             escCast(ph?'性别还没判出来，双击填「男」或「女」'
-              :(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':v))+'">'+
+              :(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':tip))+'">'+
             escCast(ph?'未定':(missBio?'未写':v))+'</span>';
           if(c.k==='name'){
             var on=!!ROLE_EV[r.name];
@@ -3000,6 +3149,14 @@ JS = """
     paintRoleStat(all);   // 状态行 + 缺什么 + 导入时认不出的名字，都在这里出
     paintRoleFill();
   }
+  // 取消选中：红点（填充柄）跟着一起消失。从前只有重新渲染整张表才会去掉，
+  // 点空白、按 Esc 都不动，红点就一直挂在屏幕上（用户 12-01）。
+  function clearRoleSel(){
+    var d=document.querySelector('.role-fill');if(d)d.remove();
+    if(!ROLE_SEL)return;
+    ROLE_SEL=null;ROLE_FILL_DRAG=false;
+    paintRoleSel();
+  }
   function paintRoleFill(){
     var old=document.querySelector('.role-fill');if(old)old.remove();
     var b=selBox(),grid=document.getElementById('roleGrid');
@@ -3007,6 +3164,13 @@ JS = """
     var td=grid.querySelector('td[data-r="'+b.r1+'"][data-c="'+b.c1+'"]');
     if(!td||ROLE_COLS[b.c1].ro)return;
     var tr=td.getBoundingClientRect();
+    // 单元格滚出可视区就不再挂红点：它是 fixed 定位，留在屏幕上会像悬在半空，
+    // 看着像「红点跟着屏幕走、不跟表格走」（用户 12-01）。
+    var wrap=document.getElementById('roleGridWrap');
+    if(wrap){
+      var wr=wrap.getBoundingClientRect();
+      if(tr.bottom<wr.top+2||tr.top>wr.bottom-2)return;
+    }
     var d=document.createElement('div');
     d.className='role-fill';
     d.style.left=(tr.right-6)+'px';
@@ -3014,24 +3178,28 @@ JS = """
     document.body.appendChild(d);
     d.onmousedown=function(ev){
       ev.preventDefault();ev.stopPropagation();
-      var srcRows=[],srcN=b.r1-b.r0+1,i,to=-1;
+      var srcRows=[],srcN=b.r1-b.r0+1,i,toR=-1;
       for(i=b.r0;i<=b.r1;i++)srcRows.push(ROLE_VIEW[i]);
+      ROLE_FILL_DRAG=true;
       function move(e2){
         var el=document.elementFromPoint(e2.clientX,e2.clientY);
         var cell=el&&el.closest?el.closest('td[data-r]'):null;
         if(!cell)return;
-        to=+cell.getAttribute('data-r');
-        d.style.top=(Math.max(tr.bottom-6,
-          cell.getBoundingClientRect().bottom-6))+'px';
+        toR=+cell.getAttribute('data-r');
+        var cr=cell.getBoundingClientRect();
+        // 往上拖时红点贴目标行的上边、往下贴上边之外的下边。
+        // 从前一律取 max(tr.bottom, cell.bottom)，红点只会往下走（用户 12-01）。
+        d.style.top=((toR<b.r0?cr.top:cr.bottom)-6)+'px';
       }
       function up(){
         document.removeEventListener('mousemove',move);
         document.removeEventListener('mouseup',up);
-        paintRoleFill();
-        if(to<=b.r1)return;
-        var filled=0,skipped=0;
-        for(var r=b.r1+1;r<=to;r++){
-          var src=srcRows[(r-b.r0)%srcN],tgt=ROLE_VIEW[r];
+        ROLE_FILL_DRAG=false;
+        if(toR<0||(toR>=b.r0&&toR<=b.r1)){paintRoleFill();return;}
+        var down=toR>b.r1,filled=0,skipped=0;
+        var from=down?b.r1+1:b.r0-1,step=down?1:-1;
+        for(var r=from;down?r<=toR:r>=toR;r+=step){
+          var src=srcRows[((r-b.r0)%srcN+srcN)%srcN],tgt=ROLE_VIEW[r];
           if(!src||!tgt)continue;
           for(var c=b.c0;c<=b.c1;c++){
             var col=ROLE_COLS[c];
@@ -3041,7 +3209,8 @@ JS = """
         }
         if(filled)ROLE_DIRTY=true;
         renderRoleGrid();
-        stat(filled?('向下填充 '+filled+' 格'+(skipped?'（角色名与别名不参与）':'')):'没有可填的列',
+        stat(filled?((down?'向下':'向上')+'填充 '+filled+' 格'+
+                    (skipped?'（角色名与别名不参与）':'')):'没有可填的列',
              filled?'var(--ok)':'var(--warn)');
       }
       document.addEventListener('mousemove',move);
@@ -3054,6 +3223,43 @@ JS = """
     var al=(ALIAS&&ALIAS.aliases)||{};
     for(var k in al)if(k===n&&((al[k]||{}).to||k)!==self)return true;
     return false;
+  }
+  // 同一章里出现两条同名 cast（合并之后必然出现）：留一条，缺的字段从被丢的那条补。
+  function dedupeCast(){
+    Object.keys(CAST&&CAST.chapters||{}).forEach(function(t){
+      var ch=CAST.chapters[t]||{};
+      if(!ch.cast||!ch.cast.length)return;
+      var seen={},out=[];
+      ch.cast.forEach(function(e){
+        if(!e||!e.name){out.push(e);return;}
+        var k=seen[e.name];
+        if(k){
+          if(!k.cv&&e.cv)k.cv=e.cv;
+          if(!k.gender&&e.gender)k.gender=e.gender;
+          if(!k.desc&&e.desc)k.desc=e.desc;
+          return;
+        }
+        seen[e.name]=e;out.push(e);
+      });
+      ch.cast=out;
+    });
+  }
+  function mergeRole(old,nw){
+    if(!CAST||!old||!nw||old===nw)return;
+    renameRole(old,nw);
+    dedupeCast();
+    // 小传：被并掉的那份如果不是空的、而留下的那份缺，就顶上去
+    var pr=(PROFILE&&PROFILE.roles)||{};
+    if(pr[old]){
+      var a=pr[old],b=pr[nw]||(pr[nw]={});
+      ['age','trait','ident'].forEach(function(k){if(!b[k]&&a[k])b[k]=a[k];});
+      if(!b.samples&&a.samples)b.samples=a.samples;
+      delete pr[old];
+    }
+    ROLE_EV[old]=false;
+    CAST_DIRTY=true;ROLE_DIRTY=true;
+    stat('已把「'+old+'」并进「'+nw+'」：对白归属、演员、性别、小传都合过来了，记得点保存',
+         'var(--ok)');
   }
   function renameRole(old,nw){
     if(!CAST)return;
@@ -3081,6 +3287,7 @@ JS = """
     if(asg[old]!==undefined){asg[nw]=asg[old];delete asg[old];}
     if(GENDERS[old]){GENDERS[nw]=GENDERS[old];delete GENDERS[old];}
     if(ROLE_COLORS[old]){ROLE_COLORS[nw]=ROLE_COLORS[old];delete ROLE_COLORS[old];}
+    CAST_DIRTY=true;
     ROLE_DIRTY=true;
   }
   function setAliases(role,text){
@@ -3121,6 +3328,7 @@ JS = """
         if(e&&e.name===role)e.desc=val;
       });
     });
+    CAST_DIRTY=true;
     ROLE_DIRTY=true;
   }
   function setCell(r,c,val,silent){
@@ -3130,12 +3338,10 @@ JS = """
     if(col.ro)return;
     if(col.k==='name'){
       if(!val||val===name){if(!silent)renderRoleGrid();return;}
-      if(roleNameTaken(val,name)){
-        stat('「'+val+'」已经有人用了，角色名不能重复','var(--warn)');
-        if(!silent)renderRoleGrid();
-        return;
-      }
-      renameRole(name,val);
+      // 改成已有的名字 = 把这两个人并成一个。从前一律按「角色名不能重复」拦掉，
+      // 用户想把「伯爵」并进「卡文迪许伯爵」根本改不动（用户 12-01）。
+      if(roleNameTaken(val,name))mergeRole(name,val);
+      else renameRole(name,val);
     }else if(col.k==='alias'){
       setAliases(name,val);
     }else if(col.k==='actor'){
@@ -3217,8 +3423,21 @@ JS = """
     stat('填入 '+filled+' 格'+(blocked?('；角色名与别名只能一格一格改，跳过 '+blocked+' 格'):''),
          blocked?'var(--warn)':'var(--ok)');
   }
+  // 关闭筛选菜单：连同那条「点别处就关」的监听一起摘掉。
+  // 从前只在关的时候删、每次打开又加一条，点几次菜单就挂几条监听。
+  var ROLE_FILTER_CLOSE=null;
+  function hideRoleFilterPop(){
+    var pop=document.getElementById('roleFilterPop');
+    if(pop){pop.hidden=true;pop.removeAttribute('data-c');}
+    if(ROLE_FILTER_CLOSE){
+      document.removeEventListener('mousedown',ROLE_FILTER_CLOSE);
+      ROLE_FILTER_CLOSE=null;
+    }
+  }
   function openRoleFilter(ci,th){
     var pop=document.getElementById('roleFilterPop');if(!pop)return;
+    // 点的是刚打开的那一列 → 收起（同一处开关，不用去别处点一下）
+    if(!pop.hidden&&pop.getAttribute('data-c')===String(ci)){hideRoleFilterPop();return;}
     var all=roleRowsAll(),cnt={},total=0;
     all.forEach(function(r){
       var v=String(r[ROLE_COLS[ci].k]==null?'':r[ROLE_COLS[ci].k]);
@@ -3228,32 +3447,43 @@ JS = """
       if(ROLE_COLS[ci].num)return (parseFloat(b)||0)-(parseFloat(a)||0);
       return a.localeCompare(b,'zh');
     });
-    var h='<div class="rf-item rf-all" data-v="">显示全部 <span class="rf-n">'+total+'</span></div>';
+    // 「显示全部」和「（空）」不能都靠空值 data-v 表达：空值那一项也是空串，
+    // 点「（空）」会走进「取消筛选」的分支，表格纹丝不动（12-01 用户实测）。
+    // 这里给「显示全部」一个独立标记 data-all，空值项照样走 data-v=""。
+    // 未筛选时全部空心、「显示全部」高亮；筛起来之后只有命中的那一项实心。
+    // 从前未筛选也把每一项画成实心点，看着像「同时在筛很多值」。
+    var cur=ROLE_FILTER[ci];
+    var h='<div class="rf-item rf-all'+(cur==null?' on':'')+'" data-all="1">显示全部 '+
+      '<span class="rf-n">'+total+'</span></div>';
     keys.slice(0,80).forEach(function(k){
-      var on=ROLE_FILTER[ci]==null||ROLE_FILTER[ci]===k;
-      h+='<div class="rf-item" data-v="'+escCast(k)+'"><span>'+(on?'●':'○')+'</span>'+
+      var on=(cur!=null&&cur===k);
+      h+='<div class="rf-item'+(on?' on':'')+'" data-v="'+escCast(k)+'">'+
+        '<span>'+(on?'●':'○')+'</span>'+
         '<span>'+(k||'（空）')+'</span><span class="rf-n">'+cnt[k]+'</span></div>';
     });
     pop.innerHTML=h;
+    pop.setAttribute('data-c',ci);
     var r=th.getBoundingClientRect();
     pop.style.left=Math.max(8,Math.min(r.left,innerWidth-196))+'px';
     pop.style.top=(r.bottom+4)+'px';
     pop.hidden=false;
     pop.querySelectorAll('.rf-item').forEach(function(it){
       it.onclick=function(){
-        var v=it.getAttribute('data-v');
-        if(v==='')delete ROLE_FILTER[ci];
-        else ROLE_FILTER[ci]=v;
-        pop.hidden=true;renderRoleGrid();
+        if(it.getAttribute('data-all'))delete ROLE_FILTER[ci];
+        else ROLE_FILTER[ci]=it.getAttribute('data-v')||'';
+        hideRoleFilterPop();renderRoleGrid();
       };
     });
-    setTimeout(function(){
-      document.addEventListener('mousedown',function close(ev){
-        if(!pop.contains(ev.target)&&ev.target!==th){
-          pop.hidden=true;document.removeEventListener('mousedown',close);
-        }
-      });
-    },0);
+    // 点别处关闭；但点表头不关——表头自己的 mousedown 会开/收，
+    // 这里再关一次就等于「刚打开就被关掉」（用户 12-01：筛完想再筛一次，点表头没反应）。
+    if(ROLE_FILTER_CLOSE)document.removeEventListener('mousedown',ROLE_FILTER_CLOSE);
+    ROLE_FILTER_CLOSE=function(ev){
+      if(pop.contains(ev.target))return;
+      var t2=ev.target&&ev.target.closest?ev.target.closest('th'):null;
+      if(t2&&t2.getAttribute('data-c')!=null)return;
+      hideRoleFilterPop();
+    };
+    document.addEventListener('mousedown',ROLE_FILTER_CLOSE);
   }
   // 无引擎通道时也能把表格渲染出来对版式（与 __loadReview 同类，不影响正常使用）
   window.__rolePreview=function(o){
@@ -3303,6 +3533,23 @@ JS = """
       paintRoleSel();
     });
     document.addEventListener('mouseup',function(){dragging=false;anchor=null;paintRoleFill();});
+    // 点表格以外的地方、按 Esc 都取消选中：红点不该一直挂在屏幕上（用户 12-01）
+    document.addEventListener('mousedown',function(ev){
+      if(!ROLE_SEL||ROLE_FILL_DRAG)return;
+      var el=ev.target;
+      if(el&&el.closest&&(el.closest('#roleGrid')||el.closest('#roleFilterPop')))return;
+      clearRoleSel();
+    },true);
+    document.addEventListener('keydown',function(ev){
+      if(ev.key!=='Escape'||!ROLE_SEL)return;
+      if(ev.target&&ev.target.tagName==='INPUT')return;
+      clearRoleSel();
+    });
+    // 表格自己滚（.role-grid-wrap）不冒泡到 window，只能在捕获阶段接；
+    // 滚动后重画红点，它才会跟着单元格走（用户 12-01：红点浮在原地）。
+    document.addEventListener('scroll',function(){
+      if(ROLE_SEL&&!ROLE_FILL_DRAG)paintRoleFill();
+    },true);
     grid.addEventListener('dblclick',function(ev){
       var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
       if(!td)return;
@@ -3352,7 +3599,16 @@ JS = """
     var inferred=Math.max(0,(s.filled||0)-(s.rule||0));
     if(box)box.innerHTML='对白块 <b>'+(s.dialogue||s.blocks||0)+'</b> ｜ 规则自动 <b>'+(s.rule||0)+
       '</b> ｜ 交替推断 <b>'+inferred+'</b> ｜ 待你改 <b>'+manual+'</b>';
-    var nv=document.getElementById('navLine');if(nv)nv.textContent=manual||'';
+    var nv=document.getElementById('navLine');
+    if(nv){
+      // 一句都不用改 = 这一关过了。成品已经出过（stage=delivered）也算过了——
+      // 用户重开项目看到「395」会以为还要再逐句过一遍（用户 12-01）。
+      // 真有没定的，把条数放进 title，点进去照样能看到。
+      var okLine=!!(CAST&&PROJ&&PROJ.cast_all===true&&(!manual||PROJ.stage==='delivered'));
+      nv.textContent=okLine?'已完成':(CAST?(manual||''):'');
+      nv.className='n'+(okLine?' done':'');
+      nv.title=(manual&&okLine)?('还有 '+manual+' 句没定，点进来可以逐句改'):'';
+    }
     paintCastFoot();
     renderRoleGrid();roleGridEvents();
     var sel=document.getElementById('castChapter');
@@ -3420,7 +3676,7 @@ JS = """
       var was=(b.pred&&b.pred!=='未定')?b.pred:
               ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
       b.pred=now;
-      if(now!==was)b.source='人工';
+      if(now!==was){b.source='人工';CAST_DIRTY=true;}
       syncLineRole(ln,who);
     });
   }
@@ -3532,7 +3788,71 @@ JS = """
       stat('已标注这段：'+kind+(role?' · '+role:''),'var(--ok)');
     };
   })();
-  function saveCast(){
+  // 桥接层单条消息上限 1MB（native-sdk bridge.max_message_bytes）：超过就整条被拒
+  // 「Bridge request is too large」。角色判定.json 4.7MB，从前每次保存都整份写，
+  // 必然失败——而失败只写进底部状态栏，用户看到的就是「点了没反应」（12-01）。
+  // 桥接层单条消息上限 1MB，而且是**UTF-8 字节**（native-sdk bridge.max_message_bytes）。
+  // 注意不能拿 text.length 当大小：一个汉字 3 字节，4.7MB 的文件按字符算只有 1.6M，
+  // 看着没超，实际早就超了。所有判断都走 byteLen。
+  var WRITE_LIMIT=900*1024;   // 保守阈值，留出 JSON 转义与 path 的余量
+  var SHARD_BYTES=640*1024;   // 每片实际字节数
+  function byteLen(s){
+    try{return new TextEncoder().encode(s).length;}
+    catch(e){var n=0;for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);
+      n+=c<0x80?1:(c<0x800?2:3);}return n;}
+  }
+  // 超过桥接上限就别写：被拒的提示是英文错误码，用户看不懂；这里给中文原因。
+  // 传 {path,text} 而不是两个位置参数：发布闸门按 path:xxxPath(),text:JSON.stringify(XXX
+  // 认「台账/角色表确实写回」，写法变了闸门就误报缺失。
+  function writeCapped(req,label){
+    var text=req&&req.text;
+    if(text&&byteLen(text)>WRITE_LIMIT){
+      stat((label||'这份数据')+'太大（'+(byteLen(text)/1048576).toFixed(1)
+        +'MB），超出单次写盘上限，这次没写回','var(--warn)');
+      return Promise.resolve(false);
+    }
+    return native('migao.fs.writeText',{path:req.path,text:text});
+  }
+  // 按 UTF-8 字节切片，切点回退到字符边界（续字节形如 10xxxxxx），
+  // 否则会把一个汉字切两半，拼回来是乱码。
+  function splitByBytes(text,maxBytes){
+    var enc=new TextEncoder(),dec=new TextDecoder(),buf=enc.encode(text);
+    var out=[],i=0;
+    while(i<buf.length){
+      var end=Math.min(i+maxBytes,buf.length);
+      while(end<buf.length&&(buf[end]&0xC0)===0x80)end--;
+      if(end<=i)end=Math.min(i+maxBytes,buf.length);
+      out.push(dec.decode(buf.subarray(i,end)));
+      i=end;
+    }
+    return out;
+  }
+  // 几 MB 的角色判定只能切开写：桥接层单条消息 1MB 上限，整份必被拒。
+  // 引擎入口会把分片拼回（migao_engine.merge_cast_shards）；索引最后写，
+  // 引擎只认索引齐的那一次，写一半不会把原档弄坏。
+  function writeCastShards(text){
+    var dir=pjoin(PROJ.project_dir,'角色判定.分片');
+    var parts=splitByBytes(text,SHARD_BYTES),chain=Promise.resolve();
+    for(var i=0;i<parts.length;i++){
+      (function(i){
+        chain=chain.then(function(){
+          return native('migao.fs.ensureDir',{path:dir});
+        }).then(function(){
+          return native('migao.fs.writeText',{
+            path:pjoin(dir,('00'+i).slice(-3)+'.json'),text:parts[i]});
+        });
+      })(i);
+    }
+    return chain.then(function(){
+      return writeJson(pjoin(PROJ.project_dir,'角色判定.分片.json'),
+        {v:1,n:parts.length,bytes:byteLen(text)});
+    });
+  }
+  // light=true：只写小文件，不写几 MB 的「角色判定.json」。
+  // 角色页能改的是演员/性别/小传/别名，分别落在各自的小文件里；只有改名、描述、
+  // 对白归属会动 cast 本体，靠 CAST_DIRTY 兜住，不会因为省一次写盘把改动丢掉。
+  function saveCast(opts){
+    opts=opts||{};
     if(!CAST||!PROJ){
       stat((JOB.busy&&JOB.step==='cast')
         ? '全书角色正在后台判，判完这里自动变成全书角色，不用再点'
@@ -3540,12 +3860,20 @@ JS = """
       return Promise.resolve(false);
     }
     syncRoleInputs();
-    return native('migao.fs.writeText',{path:castPath(),text:JSON.stringify(CAST,null,2)})
+    var txt=null;
+    if(CAST_DIRTY||!opts.light){
+      try{txt=JSON.stringify(CAST,null,2);}catch(e){txt=null;}
+    }
+    var castBig=!!(txt&&byteLen(txt)>WRITE_LIMIT);
+    var castWrite=!txt?Promise.resolve()
+      :(castBig?writeCastShards(txt)
+               :native('migao.fs.writeText',{path:castPath(),text:txt}));
+    return castWrite
       .then(function(){
-        return native('migao.fs.writeText',{path:castAnnPath(),text:JSON.stringify(CASTANN,null,2)});
+        return writeCapped({path:castAnnPath(),text:JSON.stringify(CASTANN,null,2)},'对白标注');
       })
       .then(function(){
-        return native('migao.fs.writeText',{path:aliasPath(),text:JSON.stringify(ALIAS,null,2)});
+        return writeCapped({path:aliasPath(),text:JSON.stringify(ALIAS,null,2)},'称呼对应表');
       })
       .then(function(){
         return writeJson(genderPath(),Object.assign({},GENRAW,{version:1,genders:GENDERS}));
@@ -3555,9 +3883,16 @@ JS = """
         Object.keys(ROLE_COLORS).forEach(function(k){cols[k]=ROLE_COLORS[k];});
         return writeJson(colorPath(),{version:1,colors:cols});
       })
-      .then(function(){return writeJson(profilePath(),PROFILE);})
+      .then(function(){
+        return writeCapped({path:profilePath(),text:JSON.stringify(PROFILE,null,2)},'角色档案');
+      })
       .then(function(){return saveActors();})
-      .then(function(){ROLE_DIRTY=false;stat('已保存','var(--ok)');return true;})
+      .then(function(){
+        ROLE_DIRTY=false;CAST_DIRTY=false;
+        stat(castBig?('已保存（角色判定 '+(byteLen(txt)/1048576).toFixed(1)
+          +'MB，分片写，下次生成时由引擎拼回）'):'已保存','var(--ok)');
+        return true;
+      })
       .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
   }
   // 页脚说明：只在「全书还没判」时露出判全书的入口，平时它是一行小字。
@@ -3596,7 +3931,10 @@ JS = """
   var _csp=document.getElementById('castSelPop');
   if(_csp)_csp.onclick=function(ev){if(ev.target===_csp)closeCastSel();};
   var castSaveBtn=document.getElementById('castSave');
-  if(castSaveBtn)castSaveBtn.onclick=saveCast;
+  if(castSaveBtn)castSaveBtn.onclick=function(){
+    // 只有对白检查页会改 pred（角色判定.json），角色页不必陪它写一遍 4.7MB。
+    return saveCast({light:activePane()!=='castline'});
+  };
   // 整张角色表就是编辑面：导入分配表只是批量填「声音演员」这一列。
   var rolePickBtn=document.getElementById('roleActorPick');
   if(rolePickBtn)rolePickBtn.onclick=function(){
@@ -3639,41 +3977,63 @@ JS = """
   // 同步：先落盘再让引擎重写画本。改了的格子在「同步」之前只存在内存里。
   var roleSyncBtn=document.getElementById('roleSync');
   if(roleSyncBtn)roleSyncBtn.onclick=function(){
-    if(!PROJ||!CAST){stat('角色判定还没出，先跑一次','var(--warn)');return;}
-    if(JOB.busy){stat('正在生成中，等这一步跑完再同步','var(--warn)');return;}
-    stat('先把角色表存下来…','var(--ink-60)');
-    saveCast().then(function(ok){
-      if(!ok)return;
+    if(!PROJ||!CAST){roleNote('角色判定还没出，先跑一次','var(--warn)');return;}
+    if(JOB.busy){roleNote('正在生成中，等这一步跑完再同步','var(--warn)');return;}
+    roleNote('正在同步到文稿：先存角色表，再重写画本与角色表（约 10 秒）…','var(--ink-60)');
+    saveCast({light:true}).then(function(){
+      // 存不下来也要继续同步：引擎读的是磁盘上已有的档案，账号级别的改动不该
+      // 因为一次写盘失败就整条链路停住。真正的写盘错误已经落在状态栏。
       runJob('render');
     });
   };
   var castLineSaveBtn=document.getElementById('castLineSave');
-  if(castLineSaveBtn)castLineSaveBtn.onclick=saveCast;
-  // 补判性别：纯文本原稿没有【角色-男】前缀，整列空白（用户 12-01 实测）。
-  // 判完顺手把成品重写成同一口径，用户不用再点「同步到文稿」。
-  var roleGenderBtn=document.getElementById('roleGender');
-  if(roleGenderBtn)roleGenderBtn.onclick=function(){
-    if(!CAST){stat('角色判定还没出，先跑一次','var(--warn)');return;}
-    if(JOB.busy){stat('正在生成中，等这一步跑完再判性别','var(--warn)');return;}
+  if(castLineSaveBtn)castLineSaveBtn.onclick=function(){return saveCast();};
+  // 「补齐档案」= 判性别 + 取原文段落 + 写小传，写完顺手重写成品。
+  // 12-01 用户点了没反应：一是前面 saveCast 先写 4.7MB「角色判定.json」，几秒里界面
+  // 一点变化都没有；二是失败提示只写进底部状态栏，人在表格这里看不到。现在：
+  // 点下去立刻回一句、只写小文件、任何一步出错都把原因写到表格正上方。
+  function roleNote(html,color){
+    var m=document.getElementById('roleMsg');
+    if(m)m.innerHTML='<span style="color:'+(color||'var(--ink-60)')+'">'+html+'</span>';
+    var s=document.getElementById('stat');
+    if(s)s.textContent=String(m?m.textContent:html||'').slice(0,80);
+  }
+  function fillProfiles(){
+    if(!PROJ){roleNote('先打开一个项目','var(--warn)');return;}
+    if(!CAST){roleNote('角色判定还没出，先跑一次','var(--warn)');return;}
+    if(JOB.busy){roleNote('正在生成中（'+((JOBDEF[JOB.step]||{}).t||JOB.step)+'），等这一步跑完再补齐','var(--warn)');return;}
     var missG=0,missB=0;
     roleRowsAll().forEach(function(r){
-      if(!r.gender&&r.lines>0&&r.level!=='系统声部')missG++;
+      if(r.needG)missG++;
       if(r.needB)missB++;
     });
-    if(!missG&&!missB){stat('性别和小传都齐了','var(--ok)');return;}
-    saveCast().then(function(ok){
-      if(!ok)return;
-      stat('补齐档案：'+(missG?'性别 '+missG+' 人 ':'')+(missB?'小传 '+missB+' 人 ':'')+
-        '，云端/本地按设置走…','var(--ink-60)');
+    if(!missG&&!missB){roleNote('性别和小传都齐了','var(--ok)');return;}
+    var btn=document.getElementById('roleGender');
+    if(btn){btn.disabled=true;btn.textContent='正在补…';}
+    roleNote('正在补齐：性别 '+(missG||0)+' 人、小传 '+(missB||0)+' 人（按设置走云端/本地，'
+      +'一个书名下约 1 分钟，进度看弹窗）…','var(--ink-60)');
+    saveCast({light:true}).then(function(){
       // 不单独开一步：外壳的 step 白名单编在 exe 里，加一步要重编整个外壳。
       // 走「同步」通道——先落标记文件，引擎看到就先判性别、取原文、写小传再重写成品。
-      writeJson(pjoin(PROJ.project_dir,'补全档案.json'),{v:1}).then(function(){
-        runJob('render');
-      }).catch(function(e){
-        stat('没能启动：'+((e&&e.message)||e),'var(--bad)');
-      });
+      return writeJson(pjoin(PROJ.project_dir,'补全档案.json'),{v:1});
+    }).then(function(){
+      return runJob('render');
+    }).then(function(started){
+      if(started===false){
+        roleNote('引擎没启动：看窗口底部那行提示（正在跑别的步骤/安装包不完整会这样）','var(--bad)');
+        if(btn){btn.disabled=false;btn.textContent='补齐档案';}
+      }
+    }).catch(function(e){
+      roleNote('补齐档案没跑起来：'+((e&&e.message)||e),'var(--bad)');
+      if(btn){btn.disabled=false;btn.textContent='补齐档案';}
     });
-  };
+  }
+  // 用事件委托：这个按钮藏在工具条里，前面任何一段绑定抛错都会让 onclick 根本没挂上
+  // （表现就是「点了完全没反应」）。委托不依赖绑定顺序，按钮在不在都能接住。
+  document.addEventListener('click',function(ev){
+    var t=ev.target;
+    if(t&&t.id==='roleGender'&&!t.dataset.wired){ev.preventDefault();fillProfiles();}
+  },true);
   // 底部主按钮：一个动作同时完成「保存 + 进下一步」，不用先存再切页（用户 11-28）。
   var castNextBtn=document.getElementById('castNext');
   if(castNextBtn)castNextBtn.onclick=function(){
@@ -3792,7 +4152,7 @@ JS = """
     var nf=document.getElementById('navFiles');
     if(nf)nf.textContent=(PROJ&&PROJ.sources)?PROJ.sources.length:0;
     var nc=document.getElementById('navCount');
-    if(nc)nc.textContent=(PROJ&&REVIEW.ready)?REVIEW.count:0;
+    if(nc)paintNavCount((PROJ&&REVIEW.ready)?REVIEW.count:0);
   }
 
   // ===== 最近项目索引（放在应用数据目录，跨项目）=====
@@ -3820,6 +4180,27 @@ JS = """
     PROJ.updated_at=nowSec();
     return writeJson(PROJ_PATH,PROJ);
   }
+  // 音效检查这一关过没过：出过成品 + 有评审数据。过了就显示「已完成」，
+  // 不再挂一个「50 条」让人以为还有 50 条没看（用户 12-01）。
+  function paintNavCount(n){
+    var nc=document.getElementById('navCount');
+    if(!nc)return;
+    if(n==null)n=(PROJ&&REVIEW.ready)?REVIEW.count:0;
+    var done=!!(PROJ&&PROJ.stage==='delivered'&&REVIEW&&REVIEW.ready&&REVIEW.count);
+    nc.textContent=done?'已完成':n;
+    nc.className='n'+(done?' done':'');
+  }
+  // 打开项目时该落在哪一页：按「第一个还没做完的事」走。
+  // 从前一律跳「样章音效检查」，用户明明刚出完成品、重开还回到那一页（12-01）。
+  function progressPane(){
+    if(!PROJ)return 'welcome';
+    var f=PROJ.files||{};
+    if(PROJ.stage==='delivered'||f['画本.docx'])return 'tone';   // 成品已出：回去调基调
+    if((PROJ.stage||'opened')==='opened')return 'tone';          // 基调还没定
+    if(PROJ.cast_all!==true)return 'cast';                       // 全书角色没判完
+    if(REVIEW&&REVIEW.ready&&REVIEW.count)return 'review';       // 有评审数据：音效检查
+    return 'castline';                                           // 剩下的：逐句对白
+  }
   function openProjectAt(path){
     return readJson(path).then(function(p){
       if(p.schema!==SCHEMA)throw new Error('不是本项目格式');
@@ -3845,8 +4226,12 @@ JS = """
     }).then(function(ok){
       paintProject();
       paintReviewMeta();
-      showPane(ok?'review':'tone');
-      if(ok)stat('已打开项目 '+PROJ.name+'，载入本项目样章评审 '+REVIEW.count+' 条','var(--ok)');
+      var pane=progressPane();
+      showPane(pane);
+      if(pane==='tone')stat('已打开项目 '+PROJ.name+'：成品已经出过，接下来是风格基调',
+                           'var(--ink-60)');
+      else if(pane==='cast')stat('已打开项目 '+PROJ.name+'：全书角色还没判完','var(--ink-60)');
+      else if(ok)stat('已打开项目 '+PROJ.name+'，载入本项目样章评审 '+REVIEW.count+' 条','var(--ok)');
       else stat('已打开项目 '+PROJ.name+'：还没有本项目的样章评审，先定风格与基调','var(--ink-60)');
       resumeJob();   // 上次生成还没跑完就接着显示，别让进度凭空消失
     });
@@ -5006,7 +5391,7 @@ JS = """
     var M=REVIEW.meta||{},n=REVIEW.ready?REVIEW.count:0;
     var chap=M.chapter||'';
     document.title='米糕声音坊 · 文稿工作台'+(chap?(' · '+chap):'');
-    var nc=document.getElementById('navCount');if(nc)nc.textContent=n;
+    var nc=document.getElementById('navCount');if(nc)paintNavCount(n);
     var ci=document.getElementById('chapinfo');
     if(ci)ci.textContent=chap?(chap+' · '+(M.grade||'')+' · '+n+' 条建议'):'';
     renderStatsBar();
@@ -5580,7 +5965,7 @@ JS = """
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
       +'① <b>分析引擎</b>三选一：云端大模型（推荐，最准）／只用本地 4B（准确率会下降）／关掉模型只走规则。<br>'
-      +'② <b>大模型</b>：选 DeepSeek、通义千问、智谱、Kimi 或 GPT，地址和模型名会自动填好，你不用管；'
+      +'② <b>大模型</b>：选混元 Hy4 flash、DeepSeek、通义千问、智谱、Kimi 或 GPT，地址和模型名会自动填好，你不用管；'
       +'选「自定义」才需要自己填。每项下面有「怎么拿 Key」和「去申请」链接。<br>'
       +'③ <b>API Key</b> 粘贴一次就本机加密保存，换电脑要重新填。<br>'
       +'④ <b>本地模型</b>：只有选「只用本地 4B」时才出现。默认会连同推荐的 Qwen3.5-4B 一起装好；'
@@ -6064,9 +6449,30 @@ JS = """
   }
   // 云端模型预设：国产在前、国外在后。地址随选择自动填，用户不用碰。
   // 2026-11 核对：deepseek-chat 已弃用，改用 deepseek-flash。
+  // Key 按服务商分开存（设置.json 的 llm.remote.keys），换一家不覆盖上一家。
+  function epNorm(ep){
+    ep=String(ep||'').trim().replace(/\/$/,'');
+    if(!ep)return '';
+    if(/\/chat\/completions$/.test(ep))ep=ep.replace(/\/chat\/completions$/,'');
+    if(!/\/v\d+[a-z0-9]*$/.test(ep))ep+='/v1';
+    return ep;
+  }
+  // 这家存过 Key 没有：看 keys 表（磁盘原文）或 keys_saved（引擎 public 回传），
+  // 老设置没有这两项时回落到 key_enc——它只代表「当前这家」。
+  function epHasKey(rm,ep){
+    rm=rm||{};var k=epNorm(ep||rm.endpoint);
+    if(!k)return false;
+    var ks=rm.keys||{}, saved=rm.keys_saved||{};
+    if(ks[k]||saved[k])return true;
+    return !!rm.key_enc && epNorm(rm.endpoint)===k;
+  }
   var PROVIDERS=[
-    {id:'deepseek',name:'DeepSeek（国产，推荐）',ep:'https://api.deepseek.com/v1',model:'deepseek-flash',
+    {id:'deepseek',name:'DeepSeek（国产）',ep:'https://api.deepseek.com/v1',model:'deepseek-flash',
      tip:'注册后到左侧「API Keys」创建并复制',key:'https://platform.deepseek.com/api_keys'},
+    {id:'hy4flash',name:'腾讯混元 Hy4 flash（性价比最高，推荐）',ep:'https://tokenhub.tencentmaas.com/v1',
+     model:'hy4-flash',
+     tip:'到腾讯云 TokenHub 控制台创建 API Key（不是 CAM 的 SecretId/SecretKey）',
+     key:'https://console.cloud.tencent.com/tokenhub'},
     {id:'qwen',name:'通义千问 Qwen（国产）',ep:'https://dashscope.aliyuncs.com/compatible-mode/v1',model:'qwen-plus',
      tip:'到阿里云百炼控制台 → 「API-Key 管理」创建并复制',key:'https://dashscope.console.aliyun.com/apiKey'},
     {id:'glm',name:'智谱 GLM（国产，有免费款）',ep:'https://open.bigmodel.cn/api/paas/v4',model:'glm-4-flash',
@@ -6101,6 +6507,13 @@ JS = """
         (p.key?' <button class="lnk" id="stKeyLink" type="button">去申请 ↗</button>':'');
       var l=setId('stKeyLink');
       if(l)l.onclick=function(){openUrl(p.key).catch(function(){try{window.open(p.key,'_blank');}catch(e){}});};
+    }
+    // 切换服务商时，Key 输入框的提示跟着换：这家存过就写「已保存」，
+    // 没存过写「不设置」——Key 现在是按服务商分开存的，不能拿上一家的状态糊弄。
+    if(setId('stKey')){
+      var rm=(SETCACHE&&SETCACHE.llm&&SETCACHE.llm.remote)||{};
+      setId('stKey').value='';SETCLEAR=false;
+      setId('stKey').placeholder=epHasKey(rm,p.ep)?'已保存（本机加密）；留空＝不改':'留空＝不设置';
     }
   }
   function syncMode(){

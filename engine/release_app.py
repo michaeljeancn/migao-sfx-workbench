@@ -606,32 +606,23 @@ def step_engine_into_pkg():
         for leftover in os.listdir(base):
             if leftover.endswith(".WebView2"):
                 victim = os.path.join(base, leftover)
-                # 这个目录动辄几百个文件，Python 侧的批量删除保护会中止整条发布，
-                # 所以交给系统的 rd 删（等价操作，只是绕开单进程的删除配额）。
-                # 但 rd 在这条中文长路径上会卡死（12-01 实测：4.4MB / 137 个文件，
-                # 15 分钟不动、CPU 0，整条发布跟着停），所以加超时，超时改 robocopy
-                # 镜像空目录，再兜底 rmtree——三手都失败才认输。
+                # 这只是浏览器的用户数据（缓存 + Local Storage）。从前用 rd / robocopy /
+                # rmtree 三手去删：rd 在这条中文长路径上会卡死（12-01 实测 45 秒超时），
+                # robocopy 也超时，最后 rmtree 撞上「单轮删除超过 50 个文件要确认」的
+                # 保护，整条发布被 SIGTERM 打断（一晚上两次）。改成挪到 .build 下：
+                # 包内照样干净、还能回滚，也不占删除配额。
                 try:
-                    subprocess.run(["cmd", "/c", "rd", "/s", "/q", victim],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=45)
-                except subprocess.TimeoutExpired:
-                    log("  · rd 卡住了，改用 robocopy 清空 " + leftover)
-                if os.path.isdir(victim):
-                    empty = tempfile.mkdtemp(prefix="migao-empty-")
-                    try:
-                        subprocess.run(["robocopy", empty, victim, "/MIR", "/NFL",
-                                        "/NDL", "/NJH", "/NJS", "/R:0", "/W:0"],
-                                       stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=180)
-                    except subprocess.TimeoutExpired:
-                        log("  · robocopy 也超时了 " + leftover)
-                    shutil.rmtree(victim, ignore_errors=True)
-                    shutil.rmtree(empty, ignore_errors=True)
-                if os.path.isdir(victim):
-                    log("  · 运行时缓存清理失败（可能仍被占用）" + leftover)
-                else:
-                    log("  · 已清理运行时缓存 " + leftover)
+                    park = os.path.join(ROOT, ".build", "_wv2_%d" % os.getpid())
+                    os.makedirs(park, exist_ok=True)
+                    dst = os.path.join(park, leftover)
+                    k = 1
+                    while os.path.exists(dst):
+                        dst = os.path.join(park, "%s_%d" % (leftover, k))
+                        k += 1
+                    shutil.move(victim, dst)
+                    log("  · 已挪出运行时缓存 " + leftover)
+                except Exception as e:
+                    log("  · 运行时缓存挪不动（%s）：%s" % (e, leftover))
 
 
 def step_relocate():
@@ -831,6 +822,10 @@ def check_generic_ledger(path):
                                      '身份称呼 · 逐处归属')),
         "人工可改": "r.src='user'" in h and 'ALIAS.generic' in h,
         "保存写回": 'path:aliasPath(),text:JSON.stringify(ALIAS' in h,
+        # 一章同一个称呼常常只一个人在说：整章一键指定（12-02 加）
+        "整章一键": 'data-gen-all' in h and 'data-gen-chapter' in h,
+        # 留空处要给建议人选，否则几百处只能逐行点下拉（12-02 加）
+        "建议人选": 'genOpts' in h and "label=\"建议\"" in h,
         "台账模块": os.path.exists(os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "generic_spot.py")),
     }

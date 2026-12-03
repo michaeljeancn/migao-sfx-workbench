@@ -86,10 +86,174 @@ def scan_genders_docx(path):
     return scan_genders({"chapters": [{"paragraphs": paras}]})
 
 
+# ---- 角色配色：60 色相 × 5 底纹 × 4 字色 = 1200 个槽 ----------------------
+# 以前是 h % 360 直接取色，色相连续，233 个角色里相邻色相差 0° 的一大把
+# （实测 232 对间隔 <10°），一页里几个人同时说话根本分不出来。现在色相按 6°
+# 量化，同色相再分五层底纹、每层四种字色深浅——三个维度正交，槽位才够大书用。
+# 每个槽都验过对比度（WCAG ≥ 4.6:1）：用户要的是"颜色多"，但前提是字看得清，
+# 所以黄色相会被压暗成橄榄色——不压到那一步，浅底上的黄字根本读不了。
+# 6° 一档共 60 个色相：前 40 名角色（按台词数）要一人一个色相，45 档勉强够。
+# 用户 12-04：「前 40 个角色，颜色不能一样」。
+# 容量：60 × 5 × 4 = 1200 槽。用户 12-04：「超过 180 个角色的书很多，这本书
+# 体量已经很小了」——有声书 300~500 人有台词很常见，按千级备料；真用光了再
+# 退化成"复用底色、另配字色"，绝不落灰。
+# ---- 角色配色：40 色相 × 4 字色 × 5 底纹 = 800 格固定表 --------------------
+# 用户 12-04：「固定排列，40 个颜色之后就更换字色，这样更简单，不需要计算」。
+# 所以这里不再按名字算哈希、也不再比较颜色之间的距离，只维护一张固定序列：
+# 先把 40 个颜色发完，再把同一批颜色换一档更深的字色发第二轮；四层字色用完，
+# 换下一层底纹重来。第 n 名优先拿第 n 格，只有"同一章里已经有这个颜色"时顺延一格。
+# 色相顺序为什么长这样：前 20 个每隔 18° 一个（0,18,…,342），第 21-40 个填在
+# 中间（9,27,…,351）。前 20 名是主要角色，两两至少隔 18°——8° 的「紫 vs 紫」
+# 并排都分不出，18° 才够看；后 20 个填缝，只影响第 21-40 名。
+# 每格都验过对比度（WCAG ≥ 4.6:1）：用户要"颜色多"，但前提是字看得清，所以
+# 黄色相会被压暗成橄榄色——不压到那一步，浅底上的黄字根本读不了。
+_HUES = tuple(range(0, 360, 18)) + tuple(range(9, 360, 18))      # 40 个
+_TOP_UNIQUE = 40        # 前 40 名：一格一人，色相互不相同
+_TIERS = ((0.945, 0.50), (0.905, 0.52), (0.865, 0.54), (0.825, 0.56),
+          (0.790, 0.58))
+_FG_VARS = 4            # 同一底色配四种深字色：一轮发完换字色
+_FG_SAT = 0.72
+_MIN_CONTRAST = 4.6
+_FG_SAT = 0.72
+_MIN_CONTRAST = 4.6
+
+
+def _srgb_lin(v):
+    v = v / 255.0
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _lum(hx):
+    r, g, b = (int(hx[i:i + 2], 16) for i in (0, 2, 4))
+    return 0.2126 * _srgb_lin(r) + 0.7152 * _srgb_lin(g) + 0.0722 * _srgb_lin(b)
+
+
+def contrast_ratio(a, b):
+    """WCAG 对比度。正文字号（四号）按 AA 要 4.5 以上。"""
+    la, lb = _lum(a), _lum(b)
+    if la < lb:
+        la, lb = lb, la
+    return (la + 0.05) / (lb + 0.05)
+
+
+def _hex_hue(hx):
+    try:
+        r, g, b = (int(hx[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        return colorsys.rgb_to_hls(r, g, b)[0] * 360
+    except Exception:
+        return 0.0
+
+
+_SLOTS = None
+
+
+def _slots():
+    """固定排列表：[(色相, 档位, 字色, 底色)]，共 40 × 4 × 5 = 800 格。
+
+    顺序就是用户要的：40 个颜色发完，换一档字色再来一轮；四层字色发完，换下
+    一层底纹重来。不做任何距离计算，第 n 名查第 n 格即可。
+    """
+    global _SLOTS
+    if _SLOTS is not None:
+        return _SLOTS
+    out, seen = [], set()
+    for t, (bgl, bgs) in enumerate(_TIERS):
+        shades = [(h, _hsl_hex(h, bgs, bgl)) for h in _HUES]
+        for v in range(_FG_VARS):
+            for h, bg in shades:
+                # 起点按档位、字色层递减，再逐级压深直到对比度达标
+                light, fg = 0.34 - 0.025 * t - 0.045 * v, None
+                while light >= 0.06:
+                    cand = _hsl_hex(h, _FG_SAT, light)
+                    if cand not in seen and contrast_ratio(cand, bg) >= _MIN_CONTRAST:
+                        fg = cand
+                        break
+                    light -= 0.01
+                if fg is None:      # 理论上不会发生；真要发生就跳过这一格
+                    continue
+                seen.add(fg)
+                out.append((h, t, fg, bg))
+    _SLOTS = tuple(out)
+    return _SLOTS
+def _reuse_color(used_fg):
+    """槽位真用光（千人以上的书）才走到这里：复用已有底色，另配一个没被用过
+    的深字色。绝不返回灰色——那是把角色从"难分辨"降级成"完全没标"。"""
+    for h, _t, _fg, bg in _slots():
+        for light in range(40, 4, -1):
+            cand = _hsl_hex(h, _FG_SAT, light / 100.0)
+            if cand not in used_fg and contrast_ratio(cand, bg) >= _MIN_CONTRAST:
+                return cand, bg
+    return "333333", "F2F2F2"
+
+
 def make_color(name):
-    """(字色, 底色)：浅底 + 同色系深字，画本与角色表共用。"""
+    """(字色, 底色)：按名字取一个固定槽位，浅底 + 同色系深字。"""
     h = role_hue(name)
-    return _hsl_hex(h, 0.52, 0.34), _hsl_hex(h, 0.55, 0.92)
+    hi = min(_HUES, key=lambda x: abs(((x - h) + 180) % 360 - 180))
+    for slot in _slots():
+        if slot[0] == hi and slot[1] == 0:
+            return slot[2], slot[3]
+    return _slots()[0][2], _slots()[0][3]
+
+
+
+def _cast_graph(result):
+    """(全部角色, 台词数, 共现表)：同章有台词的人算见过面。"""
+    counts, groups = {}, []
+    for ch in (result.get("chapters") or {}).values():
+        roles = set()
+        for b in (ch.get("blocks") or {}).values():
+            p = str((b or {}).get("pred") or "").strip()
+            if p and p != "未定":
+                counts[p] = counts.get(p, 0) + 1
+                roles.add(p)
+        if roles:
+            groups.append(roles)
+    cooc = {}
+    for roles in groups:
+        for a in roles:
+            cooc.setdefault(a, set()).update(roles - {a})
+    return set(counts), counts, cooc
+
+
+def _pick_slots(todo, counts, cooc, have, taken):
+    """按名次取固定色序：第 n 名优先拿第 n 格，同章撞色才顺延一格。
+
+    前 40 名各自独占一格、色相互不相同（前 20 名间隔 18°）；第 41 名起重新
+    从第一个颜色开始，只是换一档更深的字色——这样五百人的书也只用几十种颜色，
+    页面上不会像打翻的调色盘（用户 12-04：「其他角色就算是配色复用，往往也
+    不会有��少次出场」）。
+    """
+    slots = _slots()
+    everyone = set(todo) | set(have)
+    rank = {n: i for i, n in enumerate(
+        sorted(everyone, key=lambda n: (-counts.get(n, 0), n)))}
+    n_slot = len(slots)
+    for name in sorted(todo, key=lambda n: (-counts.get(n, 0), n)):
+        nb = {(have[m][0], have[m][1]) for m in cooc.get(name, ()) if m in have}
+        start = rank.get(name, 0) % n_slot
+        pick = None
+        for k in range(n_slot):
+            i = (start + k) % n_slot
+            if rank[name] < _TOP_UNIQUE and i in taken:
+                continue        # 前 40 名一格一人，不和别人共用
+            if (slots[i][2], slots[i][3]) in nb:
+                continue        # 同一章里已经有人是这个颜色了，顺延
+            pick = i
+            break
+        if pick is None:        # 800 格都被同章占满（真实书不会发生）
+            have[name] = _reuse_color({c[0] for c in have.values()})
+            continue
+        h, t, fg, bg = slots[pick]
+        if rank[name] < _TOP_UNIQUE:
+            taken[pick] = name
+        have[name] = (fg, bg)
+def assign_colors(result):
+    """按"同章不同色"重排全表：{角色: (字色, 底色)}。"""
+    names, counts, cooc = _cast_graph(result)
+    have, taken = {}, {}
+    _pick_slots(names, counts, cooc, have, taken)
+    return have
 
 
 def color_map(result, saved=None):
@@ -98,20 +262,23 @@ def color_map(result, saved=None):
     saved 是项目里的色表（{角色: {fg,bg}}）：有就沿用。颜色按名字派生的话，
     用户在页面里改一次名，全书这个人的底色就全跳了——所以第一次生成后存下来，
     以后改名、重出都认这份。调用方用 `set(colors) - set(saved)` 拿新增项写回。
+
+    新出现的名字不再按哈希硬塞（那样容易和已有的撞），而是挑一个离"同章
+    出现过的人"最远的空槽：页面上并排的两个人颜色一定是分开的。
     """
     saved = saved or {}
-    names = set()
-    for ch in result["chapters"].values():
-        for b in ch["blocks"].values():
-            if b.get("pred") and b["pred"] != "未定":
-                names.add(b["pred"])
-    out = {}
+    names, counts, cooc = _cast_graph(result)
+    out, taken, fg2i = {}, {}, {s[2]: i for i, s in enumerate(_slots())}
     for name in sorted(names):
         s = saved.get(name)
         if isinstance(s, dict) and s.get("fg") and s.get("bg"):
             out[name] = (str(s["fg"]).upper(), str(s["bg"]).upper())
-            continue
-        out[name] = make_color(name)
+            i = fg2i.get(out[name][0])
+            if i is not None:
+                taken.setdefault(i, name)
+    todo = [n for n in names if n not in out]
+    if todo:
+        _pick_slots(todo, counts, cooc, out, taken)
     return out
 
 
@@ -349,6 +516,8 @@ def write_painted_docx(script_path, result, out_path, comments=None,
         for ln, b in ch["blocks"].items():
             blocks[int(ln)] = b
     colors = colors or color_map(result)
+    # 判不出人人的那句：给个中性灰，和角色色区分开，一眼知道「这里还没定」
+    colors.setdefault("未定", ("8A8A8A", "F5F0E6"))
     actors = actors or {}
     names = {}
     for ch in result["chapters"].values():
@@ -358,13 +527,29 @@ def write_painted_docx(script_path, result, out_path, comments=None,
     inserted = 0
     for idx, node in enumerate(paras, 1):
         b = blocks.get(idx)
-        if not b or not b.get("pred") or b["pred"] == "未定":
+        if not b:
             continue
-        who = b["pred"]
+        # 拟声词（轰/咔嚓/嗖/噗嗤）不是对白：不加角色前缀，原样留着。
+        # 原稿若自带旧前缀也一并摘掉——那一行本来就被当成台词误标了。
+        if b.get("source") == "拟声":
+            if b.get("labeled"):
+                _take_label(node, W)
+            continue
+        who = str(b.get("pred") or "").strip()
+        if not who or who == "未定":
+            # 判定期彻底没招的行。从前这里直接跳过，那句对白在画本里就成了
+            # 没有前缀的裸段落，配音当它是叙述——整句漏掉（用户 12-01：
+            # 「对白是不能漏掉的，漏掉就会产生严重误判」）。
+            # 系统提示本来就该挂「系统」；对白/内心挂【未定】，灰色，
+            # 让人一眼看见还没指认，而不是悄悄消失。
+            k = b.get("kind")
+            if k == "system":
+                who = "系统"
+            elif k in ("dialogue", "speech_cont", "mixed", "inner"):
+                who = "未定"
+            else:
+                continue
         e = names.get(who) or {}
-        lab = label_of(who, actors.get(who) or e.get("actor"),
-                       (genders or {}).get(who) or _gender_of(e) or old_g,
-                       b.get("kind") == "inner")
         # 原稿自带【德亚-男】的块：先摘掉旧前缀再按新写法插回去，否则演员永远
         # 进不去（6647 段都走这条）。摘不到（形态异常）就跳过，不叠两条前缀。
         old_g = ""
@@ -372,6 +557,9 @@ def write_painted_docx(script_path, result, out_path, comments=None,
             ok, old_g = _take_label(node, W)
             if not ok:
                 continue
+        lab = label_of(who, actors.get(who) or e.get("actor"),
+                       (genders or {}).get(who) or _gender_of(e) or old_g,
+                       b.get("kind") == "inner")
         frag = ('<root xmlns:w="%s">' % W[1:-1]
                 + _prefix_run(lab, who, colors) + "</root>")
         r = list(ET.fromstring(frag))[0]
@@ -452,9 +640,18 @@ _FLAT_DOC_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 _FLAT_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:docDefaults><w:rPrDefault><w:rPr>
+<w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑" w:cs="微软雅黑"/>
+<w:sz w:val="28"/><w:szCs w:val="28"/>
+</w:rPr></w:rPrDefault>
+<w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+</w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
+<w:qFormat/><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr>
+<w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑"/>
+<w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
-<w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+<w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>
 </w:styles>"""
 
 _FLAT_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -485,48 +682,279 @@ def _strip_label_text(s, limit=60):
     return head[end + 1:].lstrip(), g
 
 
-def write_painted_flat_docx(data, result, out_path, comments=None,
-                            actors=None, colors=None, genders=None):
-    """txt/md/doc/odt 没有 OOXML 底本：按同一套角色前缀重排成可打开的画本。
+def _flat_run(text, bold=False, color=None, size=None, shd=None):
+    """一个 run。color/size/shd 只影响这一段，不吃全局样式。"""
+    rpr = ""
+    if bold:
+        rpr += "<w:b/>"
+    if color:
+        rpr += '<w:color w:val="%s"/>' % color
+    if shd:
+        rpr += '<w:shd w:val="clear" w:color="auto" w:fill="%s"/>' % shd
+    if size:
+        rpr += '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size)
+    body = '<w:t xml:space="preserve">%s</w:t>' % escape(str(text or ""))
+    if not rpr:
+        return "<w:r>" + body + "</w:r>"
+    return "<w:r><w:rPr>" + rpr + "</w:rPr>" + body + "</w:r>"
 
-    comments=[{line, text}] 时把批注一并写进包里（这类来源没有原稿批注）。
+
+def _flat_cell(w, runs, fill=None):
+    shd = ('<w:shd w:val="clear" w:color="auto" w:fill="%s"/>' % fill) if fill else ""
+    return ('<w:tc><w:tcPr><w:tcW w:w="%d" w:type="dxa"/>%s'
+            '<w:vAlign w:val="center"/></w:tcPr>'
+            '<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/>'
+            '<w:ind w:firstLine="0" w:left="0"/></w:pPr>%s</w:p></w:tc>'
+            % (w, shd, runs))
+
+
+# 本章角色清单表的六列（twips，合计 9026 = 页宽减左右各 1 英寸）
+# 宽度按四号字算：一个汉字 280 twips、单元格左右各留 80 边距，「序号」要 720
+# 才放得下一行，给 760；原来 640 会让表头折成「序/号」两行（12-04 实测）。
+_FLAT_COLS = ((760, "序号"), (1200, "CV"), (2200, "角色名"),
+              (760, "性别"), (3086, "角色描述"), (1020, "台词数"))
+
+
+def _chapter_no(i):
+    return "%03d" % (i + 1)
+
+
+def _strip_ch_prefix(title):
+    """'第一章 死灵学派' → '死灵学派'。标题编号由 _chapter_no 统一给三位。"""
+    return re.sub(r"^\s*第[零一二三四五六七八九十百千0-9]+[章节回]\s*",
+                  "", str(title or "")).strip()
+
+
+def flat_chapter_head(no, title):
+    """章标题一行：三位编号 + 章名，微软雅黑 18pt 加粗。
+
+    画本与音效标注稿共用这一个写法。两份成品的章标题必须长得一样，否则配音
+    在画本里找「005 死灵学派」、在标注稿里看到「第五章 死灵学派」，会当成两份材料。
     """
-    blocks = {}
-    for ch in result.get("chapters", {}).values():
-        for ln, b in ch.get("blocks", {}).items():
-            blocks[str(ln)] = b
-    colors = colors or color_map(result)
+    n = str(no)
+    if n.isdigit():
+        n = "%03d" % int(n)          # 与画本 _chapter_no 同一个三位写法
+    return ('<w:p><w:pPr><w:spacing w:before="360" w:after="160"/>'
+            '<w:outlineLvl w:val="0"/></w:pPr>%s</w:p>'
+            % _flat_run(n + " " + _strip_ch_prefix(title), bold=True, size=32))
+
+
+def flat_cast_table(rows, cast=None, colors=None, genders=None,
+                    actors=None, profiles=None):
+    """本章角色清单表：序号 / CV / 角色名 / 性别 / 角色描述 / 台词数。
+
+    rows 是 [(角色, 台词数)]，由调用方排好序（台词多的在上）。每行用这个角色的
+    浅色，与角色表、对白前缀同一个人同一个颜色。没有角色时返回空串——不出空表。
+    表后补一行空段，免得正文贴着表格。
+    """
+    if not rows:
+        return ""
+    cast = cast or {}
+    colors = colors or {}
     actors = actors or {}
-    names = {}
-    for ch in result.get("chapters", {}).values():
+    profiles = profiles or {}
+    bs = ("<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>"
+          "<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>"
+          "<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>"
+          "<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>"
+          "<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>"
+          "<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"D9D2C5\"/>")
+    tbl = ['<w:tbl><w:tblPr><w:tblW w:w="9026" w:type="dxa"/>'
+           '<w:tblBorders>' + bs + '</w:tblBorders>'
+           '<w:tblLayout w:type="fixed"/><w:tblCellMar>'
+           '<w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/>'
+           '</w:tblCellMar></w:tblPr><w:tblGrid>']
+    tbl.append("".join('<w:gridCol w:w="%d"/>' % w for w, _t in _FLAT_COLS))
+    tbl.append('</w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr>')
+    for w, name in _FLAT_COLS:
+        tbl.append(_flat_cell(w, _flat_run(name, bold=True), "EFE8DC"))
+    tbl.append("</w:tr>")
+    for k, (who, n) in enumerate(rows, 1):
+        e = cast.get(who) or {}
+        fg, bg = colors.get(who, ("333333", "F5F5F5"))
+        pr = profiles.get(who) or {}
+        desc = " · ".join([x for x in (pr.get("trait"), pr.get("ident")) if x]) \
+            or str(e.get("desc") or "")
+        if len(desc) > 46:
+            desc = desc[:46] + "…"
+        g = (genders or {}).get(who) or _gender_of(e)
+        cells = ((760, str(k)),
+                 (1200, actors.get(who) or e.get("cv") or ""),
+                 (2200, who), (760, g), (3086, desc), (1020, str(n)))
+        tbl.append("<w:tr>")
+        for cw, val in cells:
+            tbl.append(_flat_cell(cw, _flat_run(val, color=fg), bg))
+        tbl.append("</w:tr>")
+    tbl.append("</w:tbl>")
+    tbl.append('<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>'
+               '<w:ind w:firstLine="0"/></w:pPr></w:p>')
+    return "".join(tbl)
+
+
+def flat_dialogue_p(text, label, fg, bg, c0="", c1=""):
+    """一句对白：整句着色（字符底纹 + 文字同色），前缀加粗紧贴正文。
+
+    照《完整改稿_对白标注》的写法（用户 12-04 指出三处不对）：
+    · 缩进走段落首行两字，与叙述段对齐——前缀不能顶到左边距；
+    · 前缀后面不留空格，直接接对白（源稿的段首「　　」在这里去掉）；
+    · 底纹是字符底纹（rPr 里的 w:shd，只盖文字），不是段落底纹（会铺满整行）。
+    只给前缀上色又不够——一页十几句对白，谁在说话要看整句的颜色才扫得出来
+    （用户 12-03：「一旦数量多了人是看不过来的」）。
+    """
+    ppr = ('<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>'
+           '<w:ind w:firstLineChars="200" w:firstLine="560"/>')
+    body = re.sub(r"^[\u3000\s]+", "", str(text or ""))
+    head = _flat_run(label, bold=True, color=fg, shd=bg) if label else ""
+    return ('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0 + head
+            + _flat_run(body, color=fg, shd=bg) + c1 + '</w:p>')
+
+
+# 裸着用也说得通的爵位/职务词。它们在名册里同时出现「伯爵」和「卡文迪许伯爵」
+# 时，指的往往是同一个人，不是两个角色。
+# 只收世俗爵位与王室称谓。教宗 / 主教 / 将军 这类不进来：同一本书里可能同时
+# 有晨曦教宗和暗月教宗、两个将军，把裸词并到其中一个就是把人搞混（12-01 实测：
+# 第 65/86 章的「教宗」在讲暗月教会，而「晨曦教宗」是另一个教会的人）。
+_RANKS = ("伯爵", "公爵", "侯爵", "子爵", "男爵", "亲王",
+          "国王", "王后", "王子", "公主")
+
+
+def merge_rank_generic(result):
+    """把裸爵位词并到那个「完整称谓」上；不是一个人就不动。
+
+    判据用台词数：只有当完整称谓那个人在整个爵位里绝对领先（≥10 句且是第二名
+    的 5 倍以上）才敢归。本书实测：「伯爵」55 句，卡文迪许伯爵 97 句、洛朗 6、
+    奥斯丁 3——归卡文迪许；而「公爵」是哈德逊 37 / 罗特列克 26 / 坎贝尔 8，
+    本来就是混着叫的，一个字都不动。
+    返回 [(裸词, 真名), ...]。
+    """
+    cnt = {}
+    for ch in (result.get("chapters") or {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            p = str((b or {}).get("pred") or "").strip()
+            if p and p != "未定":
+                cnt[p] = cnt.get(p, 0) + 1
+    names = set(cnt)
+    for ch in (result.get("chapters") or {}).values():
         for e in ch.get("cast") or []:
-            if e.get("name") and e["name"] not in names:
-                names[e["name"]] = e
+            if (e or {}).get("name"):
+                names.add(e["name"])
+    out = []
+    for bare in list(cnt):
+        if bare not in _RANKS or cnt.get(bare) < 3:
+            continue
+        cands = [n for n in names if n != bare and n.endswith(bare)]
+        if not cands:
+            continue
+        cands.sort(key=lambda n: -cnt.get(n, 0))
+        top = cnt.get(cands[0], 0)
+        second = cnt.get(cands[1], 0) if len(cands) > 1 else 0
+        if top < 10 or top < second * 5:
+            continue
+        tgt = cands[0]
+        n = 0
+        for ch in (result.get("chapters") or {}).values():
+            for b in (ch.get("blocks") or {}).values():
+                if not isinstance(b, dict):
+                    continue
+                if str(b.get("pred") or "").strip() == bare:
+                    b["pred"] = tgt
+                    n += 1
+                if str(b.get("suggest") or "").strip() == bare:
+                    b["suggest"] = tgt
+            cast = ch.get("cast") or []
+            ch["cast"] = [e for e in cast if (e or {}).get("name") != bare]
+        cnt[tgt] = cnt.get(tgt, 0) + n
+        out.append((bare, tgt))
+    return out
+
+
+def write_painted_flat_docx(data, result, out_path, comments=None,
+                            actors=None, colors=None, genders=None, profiles=None):
+    """txt/md/doc/odt 没有 OOXML 底本，按画本格式重排一份。
+
+    版式按用户最初定的画本（12-01 对齐）：
+      1. 每章一行标题：三位编号 + 章名，微软雅黑 18pt 加粗；
+      2. 标题紧跟本章角色清单表：序号 / CV / 角色名 / 性别 / 角色描述 / 台词数，
+         每行用这个角色的浅色（与角色表、画本前缀同色）；
+      3. 正文微软雅黑小四、1.5 倍行距、首行缩进两字；
+      4. 对白整段上色：段落底纹 + 文字都用这个角色的颜色，前缀【角色-性别】加粗。
+         从前只有一段裸文字，章标题、角色清单、上色全没有，等于丢了画本的意义。
+    """
+    colors = colors or color_map(result)
+    colors.setdefault("未定", ("8A8A8A", "F5F0E6"))
+    actors = actors or {}
+    profiles = profiles or {}
+    by_ch = result.get("chapters") or {}
+    cast_of = {}
+    for t, ch in by_ch.items():
+        m = {}
+        for e in ch.get("cast") or []:
+            if e.get("name") and e["name"] not in m:
+                m[e["name"]] = e
+        cast_of[t] = m
     notes = _by_line(comments)
     cid_of, cm_xml, items = {}, None, []
     if notes:
         cm_xml, items = DC.merge_comments(None, [notes[ln] for ln in sorted(notes)])
         cid_of = {ln: cid for (cid, _t), ln in zip(items, sorted(notes))}
     body, inserted = [], 0
-    for ch in data.get("chapters") or []:
+    for i, ch in enumerate(data.get("chapters") or []):
+        title = str(ch.get("title") or "")
+        rec = by_ch.get(title) or {}
+        blocks = rec.get("blocks") or {}
+        cast = cast_of.get(title) or {}
+        lines_of = {}
+        for b in blocks.values():
+            who = str((b or {}).get("pred") or "")
+            if who and who != "未定":
+                lines_of[who] = lines_of.get(who, 0) + 1
+        # 1 章标题
+        body.append(flat_chapter_head(_chapter_no(i), title))
+        # 2 本章角色清单（与音效标注稿同一套表：flat_cast_table）
+        if lines_of:
+            body.append(flat_cast_table(
+                sorted(lines_of.items(), key=lambda kv: (-kv[1], kv[0])),
+                cast=cast, colors=colors, genders=genders,
+                actors=actors, profiles=profiles))
+        # 3 正文 / 对白
         for p in ch.get("paragraphs") or []:
-            prefix, text = "", p.get("clean") or p.get("text") or ""
-            b = blocks.get(str(p.get("line")))
-            if b and b.get("pred") and b["pred"] != "未定":
-                who = b["pred"]
-                e = names.get(who) or {}
+            text = p.get("clean") or p.get("text") or ""
+            b = blocks.get(str(p.get("line"))) or {}
+            who = str(b.get("pred") or "")
+            onomat = b.get("source") == "拟声"
+            if onomat:
+                # 拟声词不是对白：不加前缀、不上角色底色，正文照原样排。原稿自带
+                # 的旧前缀一并摘掉——那一行本来就被当成台词误标了。
+                who = ""
+                if b.get("labeled"):
+                    text, _old_g2 = _strip_label_text(text)
+            if (not who or who == "未定") and not onomat:
+                # 同上：没定人的对白不能变成裸段落，否则配音当叙述漏掉。
+                _k = b.get("kind")
+                who = "系统" if _k == "system" else (
+                    "未定" if _k in ("dialogue", "speech_cont", "mixed", "inner") else "")
+            c0, c1 = DC.markers(cid_of.get(int(p.get("line") or 0)))
+            lab, fg, bg = "", None, None
+            if who:
+                e = cast.get(who) or {}
                 lab = label_of(who, actors.get(who) or e.get("actor"),
                                (genders or {}).get(who) or _gender_of(e),
                                b.get("kind") == "inner")
                 if b.get("labeled"):
                     text, old_g = _strip_label_text(text)
                     if old_g and not ((genders or {}).get(who) or _gender_of(e)):
-                        lab = label_of(who, actors.get(who) or e.get("actor"),
-                                       old_g, b.get("kind") == "inner")
-                prefix = _prefix_run(lab, who, colors)
+                        lab = label_of(who, actors.get(who) or e.get("actor"), old_g,
+                                       b.get("kind") == "inner")
+                fg, bg = colors.get(who, ("333333", "F2F2F2"))
                 inserted += 1
-            body.append(_flat_para(text, prefix, bool(p.get("sep")),
-                                   cid_of.get(int(p.get("line") or 0))))
+            if bg:
+                # 整段上色：段落底纹 + 文字同色 + 前缀加粗（与音效标注稿同一套写法）
+                body.append(flat_dialogue_p(text, lab, fg, bg, c0, c1))
+            else:
+                ppr = ('<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>'
+                       '<w:ind w:firstLineChars="200" w:firstLine="560"/>')
+                body.append('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0
+                            + _flat_run(text) + c1 + '</w:p>')
     sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
             'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
@@ -548,13 +976,38 @@ def write_painted_flat_docx(data, result, out_path, comments=None,
             zout.writestr("word/comments.xml", cm_xml.encode("utf-8"))
     return inserted
 
-
 def _bio_text(row):
     """小传一行：青年 · 嘴上刻薄，下手却留三分 · 北境卫队队长。"""
     if not row:
         return ""
     return " · ".join([str(row.get(k) or "") for k in ("age", "trait", "ident")
                        if row.get(k)])
+
+
+def owner_of(b):
+    """一句对白的有效归属：pred 优先，未定就用 suggest。
+
+    「未定」不等于「没有这个人」。判定期为了不出错，把 4737 句（全文一半）留在
+    未定、只给一条 suggest；角色表若只认 pred，这 68 个人就全变成 0 句被筛掉——
+    配音拿到表根本看不见他（用户 12-01 的「艾伦」，4 句台词全在这一档）。
+    漏一个人等于漏一整个声部，比猜错一个说话人严重得多。
+    """
+    if not isinstance(b, dict):
+        return ""
+    who = str(b.get("pred") or "").strip()
+    if who and who != "未定":
+        return who
+    who = str(b.get("suggest") or "").strip()
+    return "" if who == "未定" else who
+
+
+def is_suggest_fill(b):
+    """这句的归属是不是「推断补的」——出稿补位时打了 pred_src，或者原始就停在未定。"""
+    if not isinstance(b, dict):
+        return False
+    if str(b.get("pred_src") or "") == "suggest":
+        return True
+    return str(b.get("pred") or "").strip() in ("", "未定")
 
 
 def role_rows(result, table=None, actors=None, colors=None, genders=None,
@@ -572,11 +1025,13 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
             if nm and nm not in seen:
                 seen[nm] = e
         for b in ch["blocks"].values():
-            who = b.get("pred")
-            if not who or who == "未定":
+            who = owner_of(b)
+            if not who:
                 continue
-            r = rows.setdefault(who, {"lines": 0, "chapters": set()})
+            r = rows.setdefault(who, {"lines": 0, "sug": 0, "chapters": set()})
             r["lines"] += 1
+            if is_suggest_fill(b):
+                r["sug"] += 1
             r["chapters"].add(title)
     colors = colors or color_map(result)
     alias = {}
@@ -598,6 +1053,7 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
                     "desc": e.get("desc") or "",
                     "bio": _bio_text((profiles or {}).get(nm)),
                     "lines": r["lines"],
+                    "sug": r.get("sug", 0),
                     "chapters": len(r["chapters"]),
                     "color": colors.get(nm, ("333333", "F2F2F2"))[1],
                     "alias": "；".join(alias.get(nm) or [])})
@@ -605,7 +1061,10 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
     return out
 
 
-ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数", "出场章数", "别名"]
+# 台词数带星号 = 其中有靠上下文推断（suggest）补的句子，不是逐句判定的。
+# 不给标记的话，配音会以为「1460 句」都是实锤；给个星号至少知道要留神。
+ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数*", "出场章数", "别名"]
+ROLE_HEADER_NOTE = "* 含推断归属的句子（判定期未定、按上下文补的）"
 
 
 def write_role_xlsx(result, out_path, table=None, actors=None, colors=None,
@@ -618,10 +1077,12 @@ def write_role_xlsx(result, out_path, table=None, actors=None, colors=None,
     rows = role_rows(result, table, actors, colors, genders, profiles)
     return xlsx_out.write_sheet(
         out_path, ROLE_HEADER,
-        [[r["name"], r["actor"], r["gender"], r["bio"], r["lines"],
+        [[r["name"], r["actor"], r["gender"], r["bio"],
+          ("%d*" % r["lines"]) if r.get("sug") and r["sug"] >= r["lines"]
+          else r["lines"],
           r["chapters"], r["alias"]] for r in rows],
         fills=[r["color"] for r in rows],
-        widths=[18, 14, 7, 46, 9, 10, 26],
+        widths=[18, 14, 7, 46, 11, 10, 26],
         num_cols=(4, 5),
         sheet="角色表")
 
@@ -645,6 +1106,19 @@ def selftest():
     # 稳定色表：给了就沿用，改名不掉色
     c2 = color_map(result, {"甲": {"fg": "112233", "bg": "AABBCC"}})
     assert c2["甲"] == ("112233", "AABBCC"), c2["甲"]
+
+    # 配色硬条件（用户 12-04）：前 40 名一人一个色相，且每个槽都够对比度。
+    # 以前是 h % 360 连续取色，233 个角色里 232 对色相相差不到 10°，看不出谁是谁。
+    big = {"chapters": {"第%d章" % i: {"blocks": {
+        "1": {"line": 1, "pred": "甲%02d" % i},
+        "2": {"line": 2, "pred": "甲%02d" % ((i + 1) % 44)}}}
+        for i in range(44)}}
+    cc = assign_colors(big)
+    assert len(cc) == 44, len(cc)
+    top = list(cc)[:40]          # dict 顺序即分配顺序（台词多的在前）
+    assert len({round(_hex_hue(cc[n][0])) for n in top}) == 40, \
+        len({round(_hex_hue(cc[n][0])) for n in top})
+    assert all(contrast_ratio(*cc[n]) >= 4.5 for n in cc)
     import tempfile
     flat = os.path.join(tempfile.gettempdir(), "role_render_flat_selftest.docx")
     n = write_painted_flat_docx(

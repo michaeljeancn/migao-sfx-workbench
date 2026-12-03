@@ -490,8 +490,15 @@ def same_clause_v7(before, names):
 
 
 def is_vocative(speech, name):
-    """本块台词里「名字+逗号/叹号」= 在称呼这个人，他不可能是说话人。"""
+    """本块台词里「名字+逗号/叹号」= 在称呼这个人，他不可能是说话人。
+
+    例外：说话人在这句里自报了同一个名字（「我叫艾伦，魔女大人」「拜尔德，我叫
+    拜尔德」）。自报姓名天然不是呼语，否则自我介绍会被自己否掉——实测本书 6 处
+    自我介绍全被这条吃掉（2026-12-01）。
+    """
     if not speech or not name:
+        return False
+    if self_intro(speech) == name:
         return False
     for m in re.finditer(re.escape(name), speech):
         tail = speech[m.end():m.end() + 1]
@@ -503,6 +510,43 @@ def is_vocative(speech, name):
     return False
 
 
+# ---- v15：引号内自我介绍 -------------------------------------------------
+# 「我叫艾伦」「我的名字是雷蒙德」——说话人自己报了名字。这是全书最强的说话人
+# 锚点：不依赖叙述推断、不依赖模型，规则层一次就定死。
+#
+# 只认「叫 / 叫做」，**不认「我是…」**：实测本书 57 处「我是X」里真名不到 6 处，
+# 其余全是普通台词（我是个好人 / 我是不会偷看的 / 我是有事吗 / 我是教会的枢机
+# 主教），收进来就是灾难。
+_INTRO_RE = re.compile(r"(?:我叫做|我叫|我的名字是|我的名字叫)"
+                       r"([^\s，。！？、；：“”‘’…—\d]{2,10})")
+# 名字里出现这些字 → 「我叫」后面接的不是名字：我叫声老大 / 我叫他过来 / 我叫
+# 你好看 / 我叫什么名字 / 我叫上了。宁可漏，不可错——错一个人名会污染整章台词归属。
+_INTRO_BAD = re.compile(r"[的是不个这那谁声做怎什他她你我们把被给对向从要想着过来了得大家人事话样]")
+_INTRO_TAIL = re.compile(r"[啊呀呢吧哦嘛]$")
+# 名字长度：带点号的西式全名可以长（伊尔文.冯.哈布斯堡），纯中文名极少超过 5 字。
+# 「大家安静」「我叫上了」这类靠上面的禁用字挡，不靠长度。
+_INTRO_MAX_CJK, _INTRO_MAX_DOT = 5, 14
+
+
+def self_intro(speech):
+    """从**台词本体**里抽自我介绍的人名；没有就返回 None。
+
+    只喂 speech_text：叙述里的「他说他叫X」是转述，不是说话人自报，不算。
+    露了名就给，无名字返回 None——由调用方决定它是不是冲突。
+    """
+    if not speech:
+        return None
+    for m in _INTRO_RE.finditer(speech):
+        nm = _INTRO_TAIL.sub("", m.group(1).strip())
+        cap = _INTRO_MAX_DOT if ("." in nm or "·" in nm) else _INTRO_MAX_CJK
+        if not (2 <= len(nm) <= cap):
+            continue
+        if _INTRO_BAD.search(nm):
+            continue
+        return nm
+    return None
+
+
 def decide(p, i, paras, names):
     clean = p.get("clean") or p.get("text") or ""
     speech = p.get("speech_text") or ""
@@ -512,6 +556,20 @@ def decide(p, i, paras, names):
     kind = p["kind"]
     if kind == "system":
         return ("系统" if "系统" in names else None), "系统"
+
+    # 引号内自我介绍：说话人自己报了名字，排在一切推断之前。
+    # 与叙述锚点给出**另一个具体人名**时弃权——「X 说道：「我叫 Y」」可能是冒充
+    # 或者抄错，硬选一个两边都可能是错的，交人工比猜一个强。
+    if kind in ("dialogue", "mixed", "speech_cont"):
+        nm = self_intro(speech)
+        if nm:
+            other = unique_narr_local9(before, after, names) if kind == "mixed" else None
+            other = other or same_clause_v7(before, names)
+            # 「木精灵德鲁伊说道：「我叫阿普顿.绿叶」」不是冲突：身份词只是描述，
+            # 自报名才是这个人。只有另一个**具体人名**才算冲突（可能是冒充/抄错）。
+            if other and other != nm and other not in _IDENT:
+                return None, "自我介绍与叙述冲突"
+            return nm, "自我介绍"
 
     nxt = ""
     if i + 1 < len(paras) and paras[i + 1].get("kind") == "narration":

@@ -33,6 +33,14 @@ SYSTEM_RE = re.compile(r"【[^】]*】")
 # 系统声部是「补丁」：纯文本里的系统对白常常**没有双引号**，只能靠【】认出来
 # （用户口径 11-26）。不认这一段，它会掉进叙述或对白，被judge判给某个人。
 SYSTEM_ONLY_RE = re.compile(r"(?:【[^】]*】)+")
+# 跨行系统块（§42）：开括号在上一行、闭括号在后面某行的【…】整段都是系统信息。
+# 用户口径（12-03）：没有发言人交代的【】之内一律算系统，跨行也一样。
+# OPEN：整行以【开头且本行没有】→ 开块；CLOSE：行内出现】→ 闭块。
+SYSTEM_OPEN_RE = re.compile(r"^【[^】]*$")
+SYSTEM_CLOSE_RE = re.compile(r"】")
+# 书信护栏：抬头带「亲启/敬启/致X」的【…】是有落款人的私信，不是系统面板。
+# 用户口径（12-03）：只有「没有发言人交代的【】」才算系统。
+BOOK_LETTER_RE = re.compile(r"^【[^】]{0,16}(?:亲启|敬启|台鉴|惠启|启[：:]|致[：:]|吾儿)")
 CHAPTER_RE = re.compile(r"^第[一二三四五六七八九十百千零〇\d]+\s*章")
 
 
@@ -155,6 +163,31 @@ def os_rule_enabled(texts):
     return n / float(len(texts)) < 0.15
 
 
+def classify_line_st(stripped, is_os=False, in_speech=False, os_enabled=True,
+                     in_system=False):
+    """classify_line 的带状态版本：多返回一位「结束时是否仍在跨行系统块里」。
+
+    跨行系统（§42）：没有发言人交代的【】内是系统信息，开括号未闭合时，
+    后续行（哪怕没有【】）继续算系统，直到某行出现】。第19章 L1702-1705
+    就是这种写法——开在 L1702、合在 L1705，旧版只有 L1706 被认成系统。
+
+    单行口径与 classify_line 完全一致；只在检测到「以【开头且无】」时进入块。
+    """
+    if in_system:
+        # 块内行：整行算系统；本行闭合】就复位，否则延续。
+        still = not SYSTEM_CLOSE_RE.search(stripped)
+        return "system", "", stripped, in_speech, still
+    if not stripped:
+        return "blank", "", "", in_speech, False
+    if SYSTEM_ONLY_RE.fullmatch(stripped):
+        return "system", "", stripped, in_speech, False
+    if SYSTEM_OPEN_RE.match(stripped) and not BOOK_LETTER_RE.match(stripped):
+        # 开括号未闭合：进入跨行系统块（书信抬头除外——有落款人，不是系统）
+        return "system", "", stripped, in_speech, True
+    k, a, s, ins = classify_line(stripped, is_os, in_speech, os_enabled)
+    return k, a, s, ins, False
+
+
 def classify_line(stripped, is_os=False, in_speech=False, os_enabled=True):
     """把一行切成 (kind, action_text, speech_text, 结束时的 in_speech)。
 
@@ -193,6 +226,68 @@ def classify_line(stripped, is_os=False, in_speech=False, os_enabled=True):
     else:
         kind = "narration"
     return kind, action_text, speech_text, ins
+
+
+# ---- 引号里到底是不是「人在说话」---------------------------------------
+# 用户口径（12-02）：拟声词（轰/咔嚓/嗖/噗嗤）**不算对白**，它是物体、自然或
+# 动作发出的声音；但角色笑声（哈哈哈）、惊叫（啊————）、沉默（……）仍然是
+# 角色的对白，不能一起划掉。两者在文本上极像，只能靠字表分开。
+#
+# 字表是照本书实测填的：「昂————」「昂昂昂昂」全书 27 处全是巨龙/骨龙的叫声；
+# 「吼————」也都是龙吼；「噗嗤」是刺入肉体、喷血的声音。而「我命令——」虽然
+# 也带破折号，却是被截断的台词，必须留在对白里——所以判据是「全部由拟声字组成」
+# 而不是「带破折号」。
+_ONOMAT = ("轰隆隆", "轰隆", "轰轰轰", "轰轰", "轰", "咔嚓", "咔", "啪", "砰", "咚",
+           "嘭", "哗啦", "哗", "唰", "咻", "嗖", "叮当", "叮", "嗡", "咕噜", "咕",
+           "嘎", "吱", "嗵", "哐", "铛", "滴答", "滴", "嗒", "嘶", "簌簌", "簌",
+           "撕拉", "撕", "滋", "呱", "呲", "锵", "噗嗤", "噗", "嗤", "噼里啪啦",
+           "噼", "昂", "吼", "嗷", "呜")
+# 人嘴发出的声音：笑、哭、惊呼、应答、沉吟。这些是**对白**。
+_VOICE = ("啊啊啊", "啊", "呀", "哎", "唉", "嘿", "哈哈", "哈", "呵", "嘻", "嗯",
+          "唔", "哦", "噢", "咦", "喂", "哼", "呃", "呜呜", "呐", "咯", "哟",
+          "嘛", "吧", "呸", "嘘", "呵呵", "嘻嘻", "嘿嘿")
+# 引号里除了这些没有别的：短促、无实义，才可能是拟声或纯人声。
+_EDGE_RE = re.compile(r"[\s　“”‘’\"'—–\-~～…‥\.。，,！!？?、；;：:（）()【】]+")
+
+
+def _alt_re(words):
+    return re.compile("^(?:" + "|".join(sorted(words, key=len, reverse=True)) + ")+$")
+
+
+_ONO_RE = _alt_re(_ONOMAT)
+_VOICE_RE = _alt_re(_VOICE)
+
+
+def classify_speech(speech):
+    """引号内内容是哪种声音："onomat" 拟声 / "voice" 纯人声 / "normal" 正常台词。
+
+    只判「短且全部由单一类字组成」的情况，长句一律 normal——正常台词里出现
+    「轰」或「啊」太常见，不该被划成拟声。
+    """
+    s = (speech or "").strip()
+    core = _EDGE_RE.sub("", s)
+    if not core:
+        return "voice" if s else ""      # 只剩「……」「！！」：是角色的反应
+    if len(core) > 10:
+        return "normal"
+    if _ONO_RE.match(core):
+        return "onomat"
+    if _VOICE_RE.match(core):
+        return "voice"
+    return "normal"
+
+
+def label_speech_kinds(chapters):
+    """给每个段落补 `speech_kind`，供对白归属与画本渲染分流。
+
+    不动 kind（下游全按 kind 分支，改它风险太大），只加一个旁路标记。
+    """
+    for ch in chapters or []:
+        for p in ch.get("paragraphs") or []:
+            if p.get("kind") in ("dialogue", "mixed", "speech_cont", "inner"):
+                p["speech_kind"] = classify_speech(
+                    p.get("speech_text") or p.get("clean") or "")
+    return chapters
 
 
 def _text(node):
@@ -406,7 +501,7 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
             raw = f.read().splitlines()
 
     os_ok = os_rule_enabled(raw)       # 第一人称小说要关掉「突然出现我=OS」
-    chapters, cur, in_speech, line_no = [], None, False, 0
+    chapters, cur, in_speech, in_system, line_no = [], None, False, False, 0
     for text in raw:
         line_no += 1
         head = text.strip().lstrip("#").strip()
@@ -414,6 +509,7 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
             cur = {"title": head, "line": line_no, "cast": [], "paragraphs": []}
             chapters.append(cur)
             in_speech = False
+            in_system = False
             continue
         if cur is None:
             if not text.strip():
@@ -425,9 +521,9 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
         is_os = any(m.group(3) for m in ROLE_RE.finditer(text))
         clean = ROLE_RE.sub("", text)
         stripped = clean.strip()
-        # 对白/独白/面板的切分口径只有一处：classify_line（两条解析路径共用）
-        kind, action_text, speech_text, in_speech = classify_line(
-            stripped, is_os, in_speech, os_ok)
+        # 对白/独白/面板的切分口径只有一处：classify_line_st（两条解析路径共用）
+        kind, action_text, speech_text, in_speech, in_system = classify_line_st(
+            stripped, is_os, in_speech, os_ok, in_system)
         cur["paragraphs"].append({
             "line": line_no, "text": text, "clean": clean,
             "speakers": speakers, "os": is_os, "kind": kind,
@@ -462,7 +558,7 @@ def _load_text_script(path, role_md_path=None, lines_override=None):
     _cov = (len(_doc & set(levels)) / len(_doc)) if _doc else 0.0
     level_source = ("外部层级表" if (levels and _cov >= 0.2)
                     else ("派生（正文频次）" if levels else "纯文本（无角色表）"))
-    chapters = _drop_toc_duplicates(chapters)
+    chapters = label_speech_kinds(_drop_toc_duplicates(chapters))
     return {"source": os.path.basename(path), "role_levels": len(levels),
             "level_source": level_source,
             "level_coverage": round(_cov, 3), "global_cast": [], "total": line_no,
@@ -536,6 +632,7 @@ def load_script(docx_path, role_md_path=None):
 
     chapters, cur, line_no = [], None, 0
     in_speech = False          # 跨行对白状态，按章重置
+    in_system = False          # 跨行系统块状态，按章重置
     os_ok = os_rule_enabled([_text(n) for n in body.iter(W + "p")])
     pre_tables = []            # 首个章标题之前遇到的表（画本：全书总表 + 第一章角色表）
     pending_cast = None        # 当前章已有正文后遇到的表 → 属于下一章
@@ -569,6 +666,7 @@ def load_script(docx_path, role_md_path=None):
                 pre_tables = []
             chapters.append(cur)
             in_speech = False
+            in_system = False
             continue
         if cur is None:
             # 章标题之前的空段落（画本封面留白）：行号照常递增，但不建立「前言」伪章，
@@ -581,9 +679,9 @@ def load_script(docx_path, role_md_path=None):
         is_os = any(m.group(3) for m in ROLE_RE.finditer(text))
         clean = ROLE_RE.sub("", text)
         stripped = clean.strip()
-        # 对白/独白/面板的切分口径只有一处：classify_line（两条解析路径共用）
-        kind, action_text, speech_text, in_speech = classify_line(
-            stripped, is_os, in_speech, os_ok)
+        # 对白/独白/面板的切分口径只有一处：classify_line_st（两条解析路径共用）
+        kind, action_text, speech_text, in_speech, in_system = classify_line_st(
+            stripped, is_os, in_speech, os_ok, in_system)
         cur["paragraphs"].append({
             "line": line_no, "text": text, "clean": clean,
             "speakers": speakers, "os": is_os, "kind": kind,
@@ -609,7 +707,7 @@ def load_script(docx_path, role_md_path=None):
         else:
             level_source = "内置启发式"
             levels = {}
-    chapters = _drop_toc_duplicates(chapters)
+    chapters = label_speech_kinds(_drop_toc_duplicates(chapters))
     return {"source": os.path.basename(docx_path),
             "role_levels": len(levels), "level_source": level_source,
             "level_coverage": round(coverage, 3), "global_cast": global_cast or [],
@@ -625,6 +723,22 @@ def selftest():
     C = classify_line
     # ① 系统面板
     assert C("【姓名：德亚】")[0] == "system"
+    # ①b 跨行系统（§42）：开括号未闭合 → 块内整段（含无【】的行）都算系统，】收尾。
+    CS = classify_line_st
+    k, a, s, ins, sys1 = CS("【你为了学习亚伯.杜瓦尔的技术，历经千辛万苦终于找到了他。")
+    assert k == "system" and sys1 is True, (k, a, s, sys1)
+    k, a, s, ins, sys2 = CS("亚伯.杜瓦尔要你为他展现属于你的诚意，你欣然接受。",
+                            in_system=sys1)
+    assert k == "system" and sys2 is True, (k, a, s, sys2)
+    k, a, s, ins, sys3 = CS("直到你们中超过一半的人死亡，才会终止它的杀戮，你必须待在房间中】",
+                            in_system=sys2)
+    assert k == "system" and sys3 is False, (k, a, s, sys3)
+    # 反例：普通叙述行不该开系统块；单行完整【】不延续
+    assert CS("他推开门，走了进去。")[4] is False
+    assert CS("【任务：完成考验】")[4] is False
+    # 反例：有落款人的跨行书信不算系统（「德亚亲启：…你的老师——伊尔文】」）
+    k, a, s, ins, sys4 = CS("【德亚亲启：")
+    assert k != "system" and sys4 is False, (k, a, s, sys4)
     # ② 单引号整行 = 内心独白
     assert C("‘我为什么要来这里。’")[0] == "inner"
     # ② 反例：短专名引用不是 OS（首尾不成对）
@@ -649,7 +763,23 @@ def selftest():
     # ④ 开关：第一人称小说整本关闭该规则
     assert os_rule_enabled(["我走进房间，看着窗外的雨。"] * 300) is False
     assert os_rule_enabled(["　　他推门进来，看了一眼。"] * 300) is True
-    print("parse_script_docx selftest: 通过（系统面板/单引号OS/漏引号对白/无引号OS）")
+    # ⑤ 引号里是不是「人在说话」（用户 12-02 口径）：拟声词不算对白，
+    #    但笑声、惊叫、沉默仍是角色发声，两者只差一个字，必须分开钉住。
+    assert classify_speech("轰————") == "onomat"
+    assert classify_speech("咔嚓——") == "onomat"
+    assert classify_speech("昂昂昂昂————————") == "onomat"   # 本书 27 处全是龙吟
+    assert classify_speech("噗嗤！") == "onomat"
+    assert classify_speech("嗖————") == "onomat"
+    assert classify_speech("哈哈哈！") == "voice"
+    assert classify_speech("啊啊啊啊啊——————") == "voice"   # 惊叫算对白
+    assert classify_speech("嗯。") == "voice"
+    assert classify_speech("……") == "voice"                # 沉默是角色的反应
+    assert classify_speech("我命令——") == "normal"          # 台词被截断，不是拟声
+    assert classify_speech("德亚大人！") == "normal"
+    assert classify_speech("退婚？") == "normal"
+    # 长句里出现拟声字不算拟声：正常台词常带「轰」「啊」
+    assert classify_speech("这一击轰在了他的护盾上，溅起一片火星。") == "normal"
+    print("parse_script_docx selftest: 通过（系统面板/单引号OS/漏引号对白/无引号OS/拟声分流）")
 
 
 def main():

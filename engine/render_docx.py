@@ -781,13 +781,20 @@ def _prefix_run(label, who, colors):
 
 
 def _paragraph(kind, text, pre=None):
+    if kind == "raw":
+        # 已经拼好的 XML（章标题 + 本章角色清单表），原样落进正文
+        return text
     if kind == "heading":
         ppr = '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
         return f"<w:p>{ppr}{_run(text)}</w:p>"
     if kind == "source":
-        font = '<w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr>'
-        head = _prefix_run(pre[0], pre[1], pre[2]) if pre else ""
-        return f"<w:p>{head}{_run(text, font)}</w:p>"
+        if pre:
+            # 整段上色，与画本／完整改稿同一套：段落底纹 + 文字同色 + 前缀加粗。
+            # 只给前缀上色时，一页十几句对白看不出谁在说（用户 12-03 的截图）。
+            label, who, colors = pre
+            fg, bg = (colors or {}).get(who, ("333333", "F2F2F2"))
+            return role_render.flat_dialogue_p(text, label, fg, bg)
+        return f"<w:p>{_run(text)}</w:p>"
     # 建议行：浅底纹 + 加粗彩色前缀
     # 单点音效蓝 / 场景搭建绿 / 音效组合橙 / 音乐紫 / 转场橙黄
     fills = {"sfx": "EDF3F8", "sfx_scene": "E2F0D9", "sfx_combo": "FCE4D6",
@@ -800,8 +807,8 @@ def _paragraph(kind, text, pre=None):
     text = normalize_vocab(text)
     m = re.match(r"^(（[^）]+）：)(.*)$", text)
     prefix, rest = (m.group(1), m.group(2)) if m else (text, "")
-    bold = f'<w:rPr><w:b/><w:color w:val="{color}"/><w:sz w:val="21"/></w:rPr>'
-    plain = '<w:rPr><w:color w:val="333333"/><w:sz w:val="21"/></w:rPr>'
+    bold = f'<w:rPr><w:b/><w:color w:val="{color}"/><w:sz w:val="24"/></w:rPr>'
+    plain = '<w:rPr><w:color w:val="333333"/><w:sz w:val="24"/></w:rPr>'
     # 「｜推荐素材：关键词」→ 两个真超链接；尾部书级基调 / 系统来源自述已在
     # normalize_vocab 里剥掉，与评审框、样章彩色块三处信息完全一致。
     # 超链接的 r:id 由 _LINK_RELS 登记，写包时补进 rels。
@@ -950,6 +957,9 @@ def line_labels(pdir):
     """{行号: (角色, 是否OS)}：纯文本源没有前缀，靠角色判定补。
 
     宽松读取：旧版规则判的缓存里 pred / kind 都在，改一次演员不该逼用户重判。
+    口径与画本一致（`role_render.owner_of`）：pred 没定就用 suggest，并剔掉身份词
+    ——画本出稿前会把 suggest 补位成 pred，这里不跟上的话，那几章在画本里有角色表、
+    有整段上色，标注稿却是一段裸文字（12-03 实测 4 章：112/153/220/249）。
     """
     out = {}
     if not pdir:
@@ -962,10 +972,15 @@ def line_labels(pdir):
             d = json.load(f)
     except Exception:
         return out
+    try:
+        import role_assign as _RA
+        idw = _RA._ident_words()
+    except Exception:
+        idw = set()
     for ch in (d.get("chapters") or {}).values():
         for ln, b in (ch.get("blocks") or {}).items():
-            who = (b or {}).get("pred")
-            if who and who != "未定":
+            who = role_render.owner_of(b)
+            if who and who not in idw:
                 out[str(ln)] = (who, (b or {}).get("kind") == "inner")
     return out
 
@@ -1037,13 +1052,15 @@ DOC_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:docDefaults>
-<w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr></w:rPrDefault>
-<w:pPrDefault><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+<w:rPrDefault><w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑" w:cs="微软雅黑"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:rPrDefault>
+<w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>
 </w:docDefaults>
-<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>
+<w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr>
+<w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑"/><w:sz w:val="28"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
 <w:pPr><w:spacing w:before="360" w:after="240"/><w:outlineLvl w:val="0"/></w:pPr>
-<w:rPr><w:b/><w:sz w:val="32"/><w:color w:val="1F3864"/></w:rPr></w:style>
+<w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
 </w:styles>"""
 
 W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -1462,6 +1479,10 @@ def main():
     # 传进两条出稿链路（build_graded_plan / build_plan）→ scene_bed.beds。
     # 与 fam_seen 同一套路；两条链路共用它，避免各自从零算导致每章都冒出心跳。
     emotion_state = {"credit": 0.0, "used": 0}
+    # 跨章场景延续（2026-12-03 用户口径）：本章开头与上一章结尾强连接时
+    # （场景未变、情节延续），场景搭建必须一致。逐章把上章末场景带进来，
+    # 末场景本身带转场标记的清零（主角已换地方，下章该重新搭）。
+    scene_carry = {}
     # 判断层缓存：模型（在「判断」步骤里）对候选点做的取舍。
     # 出稿只读不调模型，所以仍是秒级；没有缓存就按规则结果出。
     _pdir = os.path.dirname(os.path.abspath(a.md)) if a.md else ""
@@ -1485,15 +1506,49 @@ def main():
     except Exception:
         pass
     # 平排（纯文本源）要自己补前缀，配色与画本共用项目的色表，两边同一个人同色。
-    _labels, _colors = {}, {}
-    if (_actors or _genders) and a.flat:
+    # 只按「有没有演员/性别」取是不够的：章首角色清单表和对白整段上色都要色表，
+    # 没指派演员时也得取（用户 12-03：画本有的表与上色，标注稿必须一样有）。
+    _labels, _colors, _profiles = {}, {}, {}
+    if a.flat and _pdir:
         _labels = line_labels(_pdir)
         try:
             import role_ledger as _RL
             _colors = role_render.color_map(_result, _RL.load(_pdir)) if _result else {}
         except Exception:
             _colors = {}
+        try:
+            import role_profile as _RP
+            _profiles = (_RP.load(_pdir) or {}).get("roles") or {}
+        except Exception:
+            _profiles = {}
     _known = set(_actors) | set(_genders) | {v[0] for v in _labels.values()}
+    try:
+        import role_assign as _RA2
+        _idw = _RA2._ident_words()
+    except Exception:
+        _idw = set()
+
+    def _chapter_xml(no, ch):
+        """章标题 + 本章角色清单表：与画本 flat_cast_table 同一套写法。"""
+        x = role_render.flat_chapter_head(no, ch.get("title"))
+        rec = (_result.get("chapters") or {}).get(ch.get("title")) or {}
+        cast = {}
+        for e in rec.get("cast") or []:
+            if e.get("name"):
+                cast.setdefault(e["name"], e)
+        lines_of = {}
+        for b in (rec.get("blocks") or {}).values():
+            # 与对白前缀同一口径（pred → suggest、剔身份词），否则表的台词数
+            # 会跟下面正文里打了前缀的行数对不上
+            who = role_render.owner_of(b)
+            if who and who not in _idw:
+                lines_of[who] = lines_of.get(who, 0) + 1
+        if lines_of:
+            x += role_render.flat_cast_table(
+                sorted(lines_of.items(), key=lambda kv: (-kv[1], kv[0])),
+                cast=cast, colors=_colors, genders=_genders,
+                actors=_actors, profiles=_profiles)
+        return x
     _jhit = 0
     for ch in targets:
         # 章号按全书取（不是循环序号）：--chapter N 时 targets 只有一章，
@@ -1502,6 +1557,8 @@ def main():
             _no = data["chapters"].index(ch) + 1
         except ValueError:
             _no = 0
+        # 带本章 carry 的 cfg 副本；原 cfg 全书共用，不能原地改。
+        _cfg = sfx_events.scene_map.with_carry(cfg, scene_carry)
         # tone 传 None：让 judge 自己读项目基调卡，与生成缓存时的口径完全一致。
         # 传 tone_ctx 会让指纹对不上（它是 (tone_dict, card)，而缓存用 (名字, card)），
         # 结果就是缓存永远查不到、判断层等于没接（实测第二章音乐没被删）。
@@ -1517,9 +1574,9 @@ def main():
                                    voice=VA.signature(_va)) if _pdir else None
         if _va:
             try:
-                _vsc = sfx_events.detect_scenes(ch["paragraphs"], cfg)
+                _vsc = sfx_events.detect_scenes(ch["paragraphs"], _cfg)
                 _vev = sfx_events.detect_events(
-                    ch["paragraphs"], ch.get("cast"), cfg, scenes=_vsc,
+                    ch["paragraphs"], ch.get("cast"), _cfg, scenes=_vsc,
                     sfx_families=tone_layer.sfx_families(sfx_profile))
                 _jv = VA.apply_to_verdict(_jv, VA.drops(_va, _vev, _levels))
             except Exception:
@@ -1534,12 +1591,12 @@ def main():
         _mfl = chapter_mood_feel(_pdir, _no)
         if gkey:
             b, f, st = precision.build_graded_plan(
-                ch, bgms, cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
+                ch, bgms, _cfg, gkey, combo_gap=a.combo_gap, max_items=a.max_items,
                 tone=tone_ctx, sfx_profile=sfx_profile, fam_seen=fam_seen,
                 judge_verdict=_jv, mood_family=_mf, emotion_state=emotion_state,
                 mood_note=_mn, mood_feel=_mfl)
         else:
-            b, f, st = build_plan(ch, bgms, cfg, max_items=a.max_items,
+            b, f, st = build_plan(ch, bgms, _cfg, max_items=a.max_items,
                                   dedup_window=a.dedup_window, tone=tone_ctx,
                                   sfx_profile=sfx_profile, mood_family=_mf,
                                   judge_verdict=_jv, emotion_state=emotion_state,
@@ -1609,6 +1666,13 @@ def main():
                   f"/ 转场 {st['transitions']} / 配乐段 {st['bgm_segments']} "
                   f"/ 音效行 {st['sfx_lines']} / 音乐行 {st['music_lines']} "
                   f"/ 正文 {st['source_lines']} 行")
+        # 末场景 → 下一章的 carry。judge_verdict 可能删过场景，但场景表本身
+        # 由 detect_scenes 定，重算一次即可（纯规则、无副作用）。
+        try:
+            scene_carry = sfx_events.scene_map.carry_from(
+                sfx_events.detect_scenes(ch["paragraphs"], _cfg))
+        except Exception:
+            scene_carry = {}
         if a.flat:
             flat_plan.append(ch)   # 只记章节；正文用回灌后的 before/after 重排
 
@@ -1638,12 +1702,11 @@ def main():
         # 提前排好的 rows 会让「新增/删除/改位置」全部静默失效（11-13 实测）。
         # 用合并后的 before/after 重排：apply_patches 可能整条替换，子 dict 未必同步
         for _ch in flat_plan:
-            if not (_actors or _genders):
-                rows.extend(rows_from_plan(_ch, before, after))
-                continue
+            # 章标题 + 本章角色清单表：与画本同一套（用户 12-03 点名要「章节后是角色表格」）
+            _i = data["chapters"].index(_ch) + 1
+            rows.append(("raw", _chapter_xml(_i, _ch)))
             # 纯文本源本身没有【角色】前缀，画本那套是引擎补的。这里照同一份
             # 判定补上，配音拿到的标注稿才会和画本一样看得出「谁、谁配的」。
-            rows.append(("heading", _ch["title"]))
             for p in _ch["paragraphs"]:
                 ln = p["line"]
                 rows.extend(before.get(ln, []))

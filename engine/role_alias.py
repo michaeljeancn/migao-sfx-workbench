@@ -291,6 +291,7 @@ class Table(object):
         self.candidates = {}     # {代称: [{to, why, score}]}：只提示，不自动合
         self.pending = {}        # 待定角色表：前文出现、真名还没露的角色
         self.generic = {}        # 身份称呼的位置台账（词级表里永远不放身份词）
+        self.feat_checked = []   # 特征合并问过模型、没有合并的称呼（避免重复问）
         self.load()
 
     def load(self):
@@ -310,6 +311,7 @@ class Table(object):
         self.candidates = dict(d.get("candidates") or {})
         self.pending = dict(d.get("pending") or {})
         self.generic = dict(d.get("generic") or {})
+        self.feat_checked = list(d.get("feat_checked") or [])
 
     def save(self):
         if not self.path:
@@ -320,7 +322,8 @@ class Table(object):
              "rejected": self.rejected,
              "candidates": self.candidates,
              "pending": self.pending,
-             "generic": self.generic}
+             "generic": self.generic,
+             "feat_checked": self.feat_checked}
         tmp = self.path + ".tmp"
         try:
             with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -369,7 +372,9 @@ class Table(object):
         # 奥斯丁、洛朗三家的称呼，「魔女」还分时间/愿望/双生/吞食四个。自动层
         # 一旦把它整词绑给某个人，其余人的台词会成片判错。只有人工可以绑；
         # 位置级归属写进 generic 台账（哪一章哪一行），不进这张词级表。
-        if src != "user" and alias in _ident_set():
+        # 例外是 src="auto_ident"：台账证明该词全书只指一个人（ident_unique），
+        # 这时它确实是那个人的别名，绑上去才不会在角色表里多出一条「国王」。
+        if src not in ("user", "auto_ident") and alias in _ident_set():
             return False
         if alias in self.rejected:
             if src != "user":
@@ -398,6 +403,15 @@ _TITLE_PRE = re.compile(
     r"首相|王后|公主|大王子|二王子|骑士|法师|牧师|祭司|船长|老板|队长|团长|会长|"
     r"主教|大公|公爵|伯爵|子爵|男爵|勋爵|长老|大师|助理|副官|亲信|卫兵|侍者)")
 _SEP_NAME = re.compile(r"[.·]")
+
+
+# 「专名+封号」的两种称呼：爵位与职务。一个人可以既有爵位又有差事
+# （「帕林子爵」被国王提拔成「帕林首相」），这两种写法要并成一个人；
+# 而两个爵位（哈德逊公爵 / 哈德逊伯爵）通常是父子两代人，**不并**。
+_PEER_RANK = ("大公", "公爵", "侯爵", "伯爵", "子爵", "男爵")
+_PEER_OFFICE = ("首相", "大臣", "将军", "元帅", "统领", "执政官", "议长")
+_PEER_NAME = re.compile("^([\u4e00-\u9fa5]{2,4})(%s)$"
+                        % "|".join(_PEER_RANK + _PEER_OFFICE))
 
 
 def bind_structural(result, table=None):
@@ -436,6 +450,21 @@ def bind_structural(result, table=None):
                 short = n[mt.end():]
                 if short in cnt:
                     target, why = short, "称谓前缀"
+        if not target:
+            # ③ 同专名的爵位 / 职务两种称呼：「帕林首相」与「帕林子爵」是一个人。
+            #    只看封号部分，专名必须完全一样；两个爵位的组合不并（父子两代）。
+            m1 = _PEER_NAME.match(n)
+            if m1:
+                for m in sorted(names):
+                    m2 = _PEER_NAME.match(m) if m != n else None
+                    if not m2 or m2.group(1) != m1.group(1):
+                        continue
+                    a, b = m1.group(2), m2.group(2)
+                    mix = ((a in _PEER_RANK and b in _PEER_OFFICE)
+                           or (a in _PEER_OFFICE and b in _PEER_RANK))
+                    if mix and cnt.get(m, 0) > cnt.get(n, 0):
+                        target, why = m, "同专名的爵位与职务"
+                        break
         if target and table.bind(n, target, why=why, src="auto"):
             out.append((n, target, why))
     return out
@@ -1001,6 +1030,65 @@ def _ident_set():
         return set()
 
 
+IDENT_UNIQUE_RATIO = 0.8     # 主指代占比达到这个线，才认为该词只指一个人
+IDENT_UNIQUE_MIN = 3         # 已判处数少于 3，样本不够，不下结论
+IDENT_UNIQUE_SECOND = 0.1    # 第二主指代占到 10% 且 >=3 处：这个词归多家，不绑
+
+
+def ident_unique(table=None):
+    """身份词的「唯一指代」：一词全书只指一个人时，它就是那个人的别名。
+
+    用户口径（12-02）：显示名**优先角色名字**；没有真名，才用**不重复**的别称
+    或身份名。所以判的不是「哪个最多」，而是「是否足够单一」——用占比而不是
+    绝对唯一：台账里「国王」有 1 处误判成「副官」，不该因此丢掉 33/34 的绝对
+    优势；而「伯爵」41/53（77%）分属卡文迪许、洛朗、奥斯丁三家，低于阈值，
+    仍只能按处判（整词绑给一家，其余两家的台词会成片判错）。
+
+    返回 {身份词: 主指代}；主指代本身是身份词的（「魔女」指「大魔女」）不算，
+    那只是把类名换成了另一个类名。
+    """
+    ident = _ident_set()
+    out = {}
+    for w, items in (table or {}).items():
+        who = {}
+        for r in (items or {}).values():
+            n = (r or {}).get("who") or ""
+            if n and n != "未定":
+                who[n] = who.get(n, 0) + 1
+        done = sum(who.values())
+        if done < IDENT_UNIQUE_MIN:
+            continue
+        n = max(who, key=lambda k: who[k])
+        if who[n] / float(done) < IDENT_UNIQUE_RATIO:
+            continue
+        # 占比够了还不行：得有**第二个真占有人**才算「不是一个人的专属称呼」。
+        # 「伯爵」47/54 是 87%，过得了 80% 的线，可奥斯丁伯爵还有 6 处——把整个
+        # 「伯爵」绑给卡文迪许伯爵，那 6 句就搬错人了。误判一两处（国王 35/36
+        # 里有一处判成副官）不该毁掉整词，所以门槛给到「>=3 处且 >=10%」。
+        second = sorted(who.values(), reverse=True)[1] if len(who) > 1 else 0
+        if second >= max(3, IDENT_UNIQUE_SECOND * done):
+            continue
+        if n in ident or n == w:
+            continue
+        out[w] = n
+    return out
+
+
+def ident_bind(table=None, why="身份词唯一指代"):
+    """把「唯一指代」的身份词绑成那个人的别名。
+
+    只对占比达线的词生效，所以「魔女」「伯爵」「公爵」不会进表——它们仍然只能
+    走位置台账。绑上以后 `Table.canon` 会在改名/统计时统一成真名，角色表里就
+    不会出现一条 143 句的「魔女」。
+    """
+    table = table or Table(None)
+    out = []
+    for w, n in sorted(ident_unique(table.generic).items()):
+        if table.bind(w, n, why=why, src="auto_ident"):
+            out.append((w, n))
+    return out
+
+
 def _para_text(p):
     a = (p or {}).get("action_text")
     if a is None:
@@ -1359,12 +1447,354 @@ def pending_roster(data, result, table=None, min_n=2):
     return out
 
 
+_FM_STOP = set("""
+大人 一个 这个 那个 自己 什么 没有 就是 已经 可是 但是 因为 所以 如果 虽然
+现在 他们 我们 你们 这样 那样 起来 出来 过来 上去 下来 时候 之后 之前 只是
+正在 不得 不知 不过 一样 有些 这些 那些 似乎 仿佛 然后 说着 看着 听着
+""".split())
+
+# 2-gram 是切在字上的，会切出跨词边界的假词。含虚词/代词的 gram 一律不算
+# 「共同特征」——「首领的奴隶」与「骨架可以」共享的「首的」「的奴」「架可」
+# 既低频又无意义，却足以把「教团干部」误合到「安德鲁」（12-03 实测）。
+_SUBST_STOP = set("的了是在和与就都也又很我你他她它们这那可没不有过到去来"
+                  "上中下个些地得着把被给对向从因所如若并而且但很更最太")
+
+
+def _role_ctx(data, name, limit=3, result=None, back=3):
+    """某角色出现处的原文上下文（含对白与紧邻叙述），供特征比对。
+
+    关键：往前多取 2 段。角色的**外貌/场景描写通常在说话行之前那一句**
+    （第15章「一位穿着园艺工人服…往德亚别墅方向窥测的年轻男子」在
+    L1352，而「艾伦」第一次出现是 L1353 的说话行）。只取紧邻 1 段就漏掉
+    了唯一的辨识特征——实测「花园监视者」和「艾伦」只剩 1 个共同词。
+
+    名字**在原文里搜不到**时退回「按判定块定位」：占位角色名（模型给
+    「花园监视者」这类场景绰号）原文从头到尾没有这个词，只靠字符串匹配
+    会拿到空上下文，于是连候选都生成不出来。给了 result 就用它的 pred/
+    suggest 找到对应行号，再取那一行的上下文。
+    """
+    out = []
+    for ch in (data or {}).get("chapters") or []:
+        paras = ch.get("paragraphs") or []
+        for i, p in enumerate(paras):
+            hit = (name in (p.get("speakers") or [])) or (name in (p.get("text") or ""))
+            if not hit:
+                continue
+            out.append(_ctx_at(paras, i, back))
+            if len(out) >= limit:
+                return out
+    if out or result is None:
+        return out
+    # 原文搜不到：按判定块反查行号
+    for ch in (data or {}).get("chapters") or []:
+        paras = ch.get("paragraphs") or []
+        at = {p.get("line"): i for i, p in enumerate(paras)}
+        for bid, b in ((result.get("chapters") or {}).get(ch.get("title"), {})
+                       .get("blocks") or {}).items():
+            n = str((b or {}).get("pred") or "")
+            if not n or n != name:
+                n = str((b or {}).get("suggest") or "")
+            if n != name:
+                continue
+            i = at.get(int(bid)) if str(bid).isdigit() else None
+            if i is None:
+                continue
+            out.append(_ctx_at(paras, i, back))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _ctx_at(paras, i, back=3):
+    """第 i 段连同前 back 段、后 1 段的文字。"""
+    seg = []
+    for j in range(max(0, i - back), min(len(paras), i + 2)):
+        t = (paras[j].get("text") or "").strip()
+        if t:
+            seg.append(_clip(t))
+    return "\n".join(seg)
+
+
+
+def _bigrams(texts):
+    s = set()
+    for t in texts:
+        t = re.sub(r"[^\u4e00-\u9fa5]", "", t or "")
+        for i in range(len(t) - 1):
+            g = t[i:i + 2]
+            if g not in _FM_STOP:
+                s.add(g)
+    return s
+
+
+def _corpus_text(data):
+    """全书正文一条字符串，用来查某个共同词是不是稀有词（出现次数少）。"""
+    return "".join((p.get("text") or "")
+                   for ch in (data or {}).get("chapters") or []
+                   for p in ch.get("paragraphs") or [])
+
+
+def _rare_shared(shared, corpus, cap=80, need=2):
+    """共同 2-gram 里，只留「全书出现次数 ≤ cap」的稀有词。
+
+    为什么必须过滤：「一位」「一对」「三十」这种高频功能词会让两个毫不
+    相干的角色也"重叠 6 个词"——实测把「众女巫」误合到「汉妮」。真正的
+    特征（花园、别墅、窥测、园艺）是低频的。过滤完还要非空才算候选。
+
+    还要挡**跨词边界**的假词：只做 2-gram 不看分词，「首领的奴隶」和
+    「骨架可以」会共享「首的」「架可」「的奴」——低频但毫无意义，实测靠
+    这些把「教团干部」误合到「安德鲁」。含虚词的 gram 一律不算特征。
+    """
+    keep = []
+    for g in shared:
+        if g[0] in _SUBST_STOP or g[1] in _SUBST_STOP:
+            continue
+        try:
+            n = corpus.count(g)
+        except Exception:
+            n = 999
+        if n <= cap:
+            keep.append((g, n))
+    return keep
+
+
+_SEX_F_WORD = re.compile(r"(?:女人|女子|少女|姑娘|妇人|女士|公主|女王|女仆|女巫|女郎|老妇|婆婆|小姐|夫人|女孩|姐姐|妹妹|母亲|奶奶)")
+_SEX_M_WORD = re.compile(r"(?:男人|男子|少年|老者|老人|老头|大汉|汉子|壮汉|青年|男孩|男仆|王子|公子|少爷|兄长|弟弟|父亲|爷爷|男士)")
+_SEX_F_CTX = ("她", "公主", "女士", "少女", "夫人", "小姐", "女王", "女仆", "女子", "女人", "姑娘")
+_SEX_M_CTX = ("男子", "男人", "少年", "少爷", "大汉", "汉子", "先生", "王子", "大爷", "老头")
+
+
+def _sex_word(name):
+    """称呼里写明的性别：「手持巨剑的男人」→m，「身穿军服的女子」→f。"""
+    n = name or ""
+    if _SEX_F_WORD.search(n):
+        return "f"
+    if _SEX_M_WORD.search(n):
+        return "m"
+    return ""
+
+
+def _ctx_sex(texts):
+    """从上下文看这个人的性别。压倒性才下结论，含混就返回空（不拦）。"""
+    t = "".join(texts or [])
+    f = sum(t.count(w) for w in _SEX_F_CTX)
+    m = sum(t.count(w) for w in _SEX_M_CTX)
+    if f >= 2 and f > m * 1.5:
+        return "f"
+    if m >= 2 and m > f * 1.5:
+        return "m"
+    return ""
+
+
+def _parse_pick(raw, names=None):
+    """从模型回话里取候选编号。返回 0 表示「都不是」或没读懂。
+
+    4B 实测常不按格式给数字，而是回 {"pick":"B2"}，甚至直接回候选人名
+    （{"pick":"艾伦"}）。三种都认，认不出就当 0——宁可漏合，不能错合。
+    """
+    txt = raw or ""
+    m = re.search(r'"pick"\s*:\s*"?([A-Za-z]?\d+)"?', txt)
+    if m:
+        v = m.group(1)
+        return int(v[1:]) if v[:1].upper() == "B" else int(v)
+    m = re.search(r'"pick"\s*:\s*"([^"]{1,20})"', txt)
+    if m and names:
+        val = m.group(1).strip()
+        if val in names:
+            return names.index(val) + 1
+        for k, nm in enumerate(names, 1):
+            if nm and (nm in val or val in nm):
+                return k
+    return 0
+
+
+def feature_merge(data, result, table=None, backend=None, max_alias=40,
+                  max_cand=4, gap=80, log=None):
+    """跨章同特征合并：前面只有描述性称呼、后面才出现真名的人。
+
+    与 temporal_candidates 的区别：那个只看时序接替（谁先消失、谁后开口），
+    不看内容；这个看**特征是否对得上**——「别墅对面花园里盯着德亚的人」和
+    「往德亚别墅方向窥测的园艺工人」是同一处场景特征。
+
+    只有模型确认「同一个人」才 bind（角色级合并）；bind 之后 resolve 的
+    「应用对应表」会自动把 cast 里的名字与所有 pred 一起改掉，不逐句碰。
+    规则只负责缩小候选（时序 + 稀有 2-gram 重叠），不单独下结论。
+    """
+    table = table or Table(None)
+    if backend is None:
+        return {"merged": 0, "pairs": 0, "skipped": "没有模型"}
+    order = {t: i + 1 for i, t in enumerate((result or {}).get("chapters") or {})}
+    # 每个角色：出现章节、台词数
+    stats = {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        i = order.get(title, 0)
+        for e in ch.get("cast") or []:
+            n = e.get("name")
+            if n:
+                r = stats.setdefault(n, {"chs": set(), "lines": 0})
+                if i:
+                    r["chs"].add(i)
+        for b in (ch.get("blocks") or {}).values():
+            n = str((b or {}).get("pred") or "").strip()
+            if n and n not in ("未定", "系统"):
+                r = stats.setdefault(n, {"chs": set(), "lines": 0})
+                if i:
+                    r["chs"].add(i)
+                r["lines"] += 1
+    if not stats:
+        return {"merged": 0, "pairs": 0}
+    # 真名候选：出现过、且不是「纯描述」的称呼
+    named = {n: r for n, r in stats.items()
+             if r["chs"] and n not in ("未定", "系统")
+             and not mentions(n) and not speech_mentions(n)}
+    gram_cache = {}
+    corpus = _corpus_text(data)
+    ident = _ident_set()
+    # 全书自称过的人（「我叫X」）：这些人已经有真名，不是「待认的代称」
+    introed = set()
+    try:
+        for _t, _sp in (_chapter_parts(data)[1] or {}).items():
+            for _n, _seg in self_intro(_sp):
+                if _plausible(_n):
+                    introed.add(_n)
+    except Exception:
+        introed = set()
+    aliases = []
+    for a, r in stats.items():
+        if not r["chs"] or a in ("未定", "系统"):
+            continue
+        if a in table.aliases or a in table.rejected:
+            continue
+        if a in named and r["lines"] > 5:
+            continue                      # 台词多的是正常配角，不是待认的代称
+        last = max(r["chs"])
+        first = min(r["chs"])
+        # 群体声部（众X）是一群人齐声说话，不是某个人的代称，不参与合并。
+        if a.startswith("众"):
+            continue
+        # 类名不下结论：两个字的裸名词（狱卒/士卒/老者/骷髅/修女/犯人/信徒/
+        # 下属）在书里是「一群人」或「不特定的某个人」，不是某个个体的代称。
+        # 身份词闭集（_IDENT）只收了 91 个常见词，挡不住这一批；实测把它们
+        # 整词并给真名，全是错的（12-03，Hy4 12 对里错 5 对）。真正的个体
+        # 代称要么是描述性指称（穿红衣的男人），要么是场景绰号（花园监视者），
+        # 都 ≥3 字。宁可漏合：2 字绰号另有自称/简称档在管。
+        if len(a) < 3:
+            continue
+        # 自己就是真名的不算「只有代称」：书里写过「我叫加西亚」的人，后面
+        # 再和别人共享几个词，那是两个人，不是代称露出真名。
+        if a in introed:
+            continue
+        # 家族姓也不是个体：「我们加西亚家」「加西亚家族」——它后面接「家」
+        # 就是姓氏，不是某一个人的代称。
+        if corpus.count(a + "家") >= 1:
+            continue
+        # 候选：首现章 > 本称呼末现章（接替），间隔不超过 gap，从不同章
+        cands = []
+        ga = None
+        ctx_a_texts = None
+        for b, rb in named.items():
+            if b == a or not rb["chs"]:
+                continue
+            if rb["chs"] & r["chs"]:
+                continue                  # 同章并存 = 两个人
+            if b.startswith("众"):
+                continue                  # 真名候选也不该是群体声部
+            if table.canon(b) != b:
+                continue                  # 它自己就是别人的别名，别接成链
+            if _bare_ident(b) != b:
+                continue                  # 「圣骑士肯恩」是身份+名，不是干净的真名
+            fb = min(rb["chs"])
+            if fb <= last or fb - last > gap:
+                continue
+            if ga is None:
+                ctx_a_texts = _role_ctx(data, a, 4, result)
+                ga = _bigrams(ctx_a_texts)
+            # A 的上下文里如果直接写着 B 的名字，说明是同一场景里被区分开的
+            # 两个实体（「您忠实的仆人汉妮」），不是「这个人后来自报姓名」。
+            if any(b in t for t in (ctx_a_texts or [])):
+                continue
+            ctx_b = gram_cache.get(b)
+            if ctx_b is None:
+                ctx_b = gram_cache[b] = _role_ctx(data, b, 4, result, back=6)
+            # 性别对冲：A 的称呼写明「男人」，B 的上下文通篇「她」「公主」，
+            # 这不是同一个人。实测「手持巨剑的男人」（与血腥公主对峙的小队
+            # 首领）被并给「伊莎玛拉.银心」——原文「不管是血腥公主还是手持
+            # 巨剑的男子」明摆着两个人，共享词却全是「血腥/长剑」这类同场景
+            # 词：同一场对峙里，两个人的描写当然重叠。
+            sa = _sex_word(a)
+            if sa:
+                sb = _ctx_sex(ctx_b)
+                if sb and sb != sa:
+                    continue
+            gb = _bigrams(ctx_b)
+            rare = _rare_shared(ga & gb, corpus)
+            if len(rare) < 2:
+                continue                  # 没有两个以上的稀有共同词，不用问模型
+            cands.append({"to": b, "gap": fb - last,
+                          "shared": [g for g, _n in rare[:6]],
+                          "score": len(rare)})
+        if cands:
+            cands.sort(key=lambda x: (-x["score"], x["gap"]))
+            aliases.append({"alias": a, "first": first, "last": last,
+                            "cands": cands[:max_cand]})
+    # 先剔掉问过的，再截断。反过来的话名额会被旧记录占满——实测全书 57 条
+    # 候选、其中 11 条已问过，按 12 条截断后整轮只问了 1 个，排在后面的
+    # 「花园监视者」（第5章盯梢的人）根本没被问到，跨章伏笔就接不上。
+    aliases = [x for x in aliases if x["alias"] not in table.feat_checked]
+    aliases.sort(key=lambda x: (-max(c["score"] for c in x["cands"]),
+                                x["last"] - x["first"]))
+    merged, pairs = 0, 0
+    checked = 0
+    for item in aliases[:max_alias]:
+        a = item["alias"]
+        ctx_a = _role_ctx(data, a, 3, result)
+        body = ["【A】只有称呼、没有真名的人物：%s" % a]
+        body += ["　" + x.replace("\n", " ") for x in ctx_a]
+        body.append("")
+        body.append("这本书后面出现的人物：")
+        for k, c in enumerate(item["cands"], 1):
+            body.append("【B%d】%s（第 %d 章开始出现）" % (k, c["to"], c["gap"] and
+                                                      item["last"] + c["gap"]))
+            for x in _role_ctx(data, c["to"], 2, result, back=6):
+                body.append("　" + x.replace("\n", " "))
+        body.append("")
+        body.append("请判断【A】与哪个【B】是同一个人。只输出一个 JSON 对象："
+                    '{"pick": 编号}；都不是就输出 {"pick": 0}。')
+        user = "\n".join(body)
+        try:
+            raw = backend.complete(
+                "你是小说角色比对器。只判断两段描写是否指同一个人，不猜。只输出 JSON。",
+                user)
+        except Exception as e:
+            if log:
+                log("特征合并：「%s」比对失败（%s）" % (a, str(e)[:40]))
+            continue
+        pairs += 1
+        pick = _parse_pick(raw, [c["to"] for c in item["cands"]])
+        if 1 <= pick <= len(item["cands"]):
+            tgt = item["cands"][pick - 1]["to"]
+            if table.bind(a, tgt, why="特征匹配：%s" % "、".join(
+                    item["cands"][pick - 1]["shared"]), src="auto_feat"):
+                merged += 1
+                if log:
+                    log("特征合并：「%s」→「%s」（共同特征 %s）"
+                        % (a, tgt, "、".join(item["cands"][pick - 1]["shared"])))
+        elif pick == 0:
+            table.feat_checked.append(a)
+            checked += 1
+    if checked and table.path:
+        table.save()
+    return {"merged": merged, "pairs": pairs, "aliases": len(aliases),
+            "checked": checked}
+
+
 def resolve(result, data, table=None, save=False, structural=True,
-            variants=True):
+            variants=True, backend=None, feat_log=None):
     """把多种叫法并回一个人。返回统计。
 
-    顺序：结构归一（写法）→ 错字归一（同字换位/同音）→ 自称合并 → 统一应用。
-    只做能确定的三档，剩下记进 unresolved 供页面提示，不猜。
+    顺序：结构归一（写法）→ 错字归一（同字换位/同音）→ 自称合并
+          → 跨章特征合并（给了 backend 才做）→ 统一应用。
+    只做能确定的几档，剩下记进 unresolved 供页面提示，不猜。
     """
     table = table or Table(None)
     stats = {"bound": 0, "kept": 0, "blocked": 0, "user": 0}
@@ -1449,6 +1879,19 @@ def resolve(result, data, table=None, save=False, structural=True,
         if d not in table.unresolved:
             table.unresolved.append(d)
         stats["kept"] += 1
+
+    # 跨章特征合并：前面只有描述性称呼、后面才出现真名的人。
+    # 必须放在「应用对应表」之前——合并完一次应用，cast 名与所有 pred 一起改，
+    # 不用逐句回填。只在有模型时做；规则不单独下结论（0.025 的 n-gram 相似度
+    # 单独用会乱合）。
+    if backend is not None:
+        try:
+            fm = feature_merge(data, result, table, backend=backend,
+                               log=feat_log)
+            stats["feat_merged"] = fm.get("merged", 0)
+            stats["feat_pairs"] = fm.get("pairs", 0)
+        except Exception as e:
+            stats["feat_error"] = str(e)[:60]
 
     # 应用对应表到判定结果
     applied = 0
@@ -1552,7 +1995,8 @@ def selftest():
     # ③ 对应表：绑定、链式查、用户条目不被自动改
     t = Table(None)
     # 身份词是类名：自动层不许整词绑给某个人（本书三个伯爵、四个魔女），
-    # 只有人工可以；带具体定语的完整称呼（魔女梅薇丝）不受影响。    assert hasattr(Table(None), "generic")
+    # 只有人工可以；带具体定语的完整称呼（魔女梅薇丝）不受影响。
+    assert hasattr(Table(None), "generic")
     _t = Table(None)
     _t.generic = {"魔女": {"1|7": {"who": "拉弥娅"}}}
     assert "魔女" not in _t.aliases   # 身份词只能按位置记，不能整词绑
@@ -1663,6 +2107,18 @@ def selftest():
     assert tab2.canon("亚伯") == "亚伯.杜瓦尔", tab2.aliases
     assert tab2.canon("魔女梅薇丝") == "梅薇丝", tab2.aliases
     assert tab2.canon("国王管家") == "国王管家", tab2.aliases
+    # ⑥b 同专名的爵位↔职务才并（帕林子爵＝帕林首相），爵位↔爵位不并
+    #     （哈德逊公爵/伯爵常是父子两代）。12-02 封号发现层修好之后，这一条
+    #     决定画本前缀挂的是真名还是重复角色条目，必须锁住。
+    def _peer_res(*names):
+        return {"chapters": {"第一章": {"cast": [], "blocks": {
+            str(i): {"pred": n, "suggest": n} for i, n in enumerate(names, 1)}}}}
+    tp = Table(None)
+    bind_structural(_peer_res("帕林子爵", "帕林子爵", "帕林首相", "帕林子爵"), tp)
+    assert tp.canon("帕林首相") == "帕林子爵", tp.aliases
+    tp2 = Table(None)
+    bind_structural(_peer_res("哈德逊公爵", "哈德逊公爵", "哈德逊伯爵"), tp2)
+    assert tp2.canon("哈德逊伯爵") == "哈德逊伯爵", tp2.aliases
 
     # ⑦ 原文错字：只认同字换位与同音，读音不同的一律不碰
     assert variant_evidence("卡尔米", "卡米尔") == "同字换位"
@@ -1879,8 +2335,115 @@ def selftest():
     assert cf["晨曦教会的教宗"][0]["to"] == "柯尔卡迪二世", cf
     assert cf["命途教会的教宗"][0]["basis"] == "同位连写", cf
 
+    # ⑮ 身份词唯一指代（用户 12-02）：显示名优先角色名字，没有真名才用**不重复**
+    #    的身份名。1 条误判不能让「国王」失去唯一性；「伯爵」分三家只能逐处判。
+    def _g(who, n=1):
+        return {"%d|%d" % (i, i): {"who": who, "src": "model"} for i in range(n)}
+    gu = {"国王": dict(list(_g("柯尔卡迪", 4).items()) + [("9|9", {"who": "副官"})]),
+          "伯爵": dict(list(_g("甲", 2).items()) + list(_g("乙", 1).items())
+                       + list(_g("丙", 1).items())),
+          "魔女": _g("大魔女", 3),        # 主指代本身是身份词 → 不算绑
+          "大主教": _g("某人", 2)}        # 只有 2 处 → 样本不够
+    uq = ident_unique(gu)
+    assert uq.get("国王") == "柯尔卡迪", uq      # 4/5 = 80%，过线
+    assert "伯爵" not in uq, uq                  # 四家分摊，只能逐处判
+    # ⑮b 第二占有人护栏（12-02）：占比过 80% 还不够——「伯爵」卡文迪许 47/57
+    #     = 82% 过了线，但奥斯丁 6 处、洛朗 4 处，整词绑给一家会把那 10 句搬错人。
+    #     「国王」35/1 老二只 1 处，1 条误判不该毁掉整词，仍绑。阈值就是被这两个
+    #     真实反例卡出来的，别随手调。
+    def _seq(groups):
+        o, i = {}, 0
+        for who, n in groups:
+            for _ in range(n):
+                o["%d|%d" % (i, i)] = {"who": who, "src": "model"}
+                i += 1
+        return o
+    gu2 = {
+        "伯爵": _seq([("卡文迪许伯爵", 47), ("奥斯丁伯爵", 6), ("洛朗伯爵", 4)]),
+        "国王": _seq([("柯尔卡迪二世", 35), ("副官", 1)]),
+    }
+    uq2 = ident_unique(gu2)
+    assert uq2.get("国王") == "柯尔卡迪二世", uq2
+    assert "伯爵" not in uq2, uq2                 # 老二 6 处 ≥ max(3, 10%) → 拦下
+    assert "魔女" not in uq, uq                  # 换了个类名，仍不是人名
+    assert "大主教" not in uq, uq                # 样本不足不下结论
+    # 绑上去之后 Table.canon 要能统一成真名
+    tb2 = Table(None)
+    tb2.generic = gu
+    assert ident_bind(tb2) == [("国王", "柯尔卡迪")], tb2.aliases
+    assert tb2.canon("国王") == "柯尔卡迪"
+
+    # ⑯ 跨章同特征合并（用户 12-03）：「前面只有代称、后面才出现真名」的人，
+    #    按特征对上就并成一个人（角色级合并，不逐句回填）。
+    assert _parse_pick('{"pick": 2}') == 2
+    assert _parse_pick('{"pick": "B1"}') == 1        # 4B 常回 B 编号
+    assert _parse_pick('{"pick": "艾伦"}', ["艾伦", "费奇"]) == 1
+    assert _parse_pick('{"pick": 0}') == 0
+    assert _parse_pick("胡说八道") == 0
+    # 跨词边界的假词不算特征：「首领的奴隶」与「骨架可以」共享的「首的」等
+    rs = _rare_shared({"首的", "架可", "骨架", "身穿"}, "首领的奴隶骨架可以身穿甲")
+    assert {g for g, _n in rs} == {"骨架", "身穿"}, rs
+
+    ps16 = [{"line": 1, "kind": "narration", "text": "就在德亚的马车远去时，"
+             "别墅对面的一片花园中，正有一双眼睛紧紧的盯着这里。",
+             "action_text": "就在德亚的马车远去时，别墅对面的一片花园中，"
+             "正有一双眼睛紧紧的盯着这里。", "speech_text": ""},
+            {"line": 2, "kind": "dialogue", "text": "“嘿，这位少爷总算有所行动了。”",
+             "action_text": "“嘿，这位少爷总算有所行动了。”",
+             "speech_text": "“嘿，这位少爷总算有所行动了。”"}]
+    ps17 = [{"line": 10, "kind": "narration", "text": "拉弥娅走到花园中，一位穿着"
+             "园艺工人服的年轻男子正往别墅方向窥测。",
+             "action_text": "拉弥娅走到花园中，一位穿着园艺工人服的年轻男子正往别墅"
+             "方向窥测。",
+             "speech_text": ""},
+            {"line": 11, "kind": "dialogue", "text": "“我叫艾伦，魔女大人！”",
+             "action_text": "“我叫艾伦，魔女大人！”", "speech_text": "“我叫艾伦。”"}]
+    d16 = {"chapters": [{"title": "第一章", "paragraphs": ps16},
+                        {"title": "第二章", "paragraphs": ps17}]}
+    r16 = {"chapters": {
+        "第一章": {"cast": [{"name": "花园监视者"}, {"name": "狱卒"},
+                          {"name": "加西亚"}],
+                 "blocks": {"2": {"pred": "花园监视者"},
+                            "1": {"pred": "狱卒"}}},
+        "第二章": {"cast": [{"name": "艾伦"}], "blocks": {"11": {"pred": "艾伦"}}}}}
+    # 家族姓：正文出现过「加西亚家」→ 不是某个人的代称
+    d16["chapters"][0]["paragraphs"].append(
+        {"line": 3, "kind": "narration", "text": "我们加西亚家养的一条狗罢了。",
+         "action_text": "我们加西亚家养的一条狗罢了。", "speech_text": ""})
+
+    class _BE(object):
+        def __init__(self):
+            self.asked = []
+
+        def complete(self, sysmsg, user):
+            self.asked.append(user)
+            return '{"pick": 1}'
+
+    be16 = _BE()
+    t16 = Table(None)
+    fm = feature_merge(d16, r16, t16, backend=be16)
+    assert len(be16.asked) == 1, [x[:40] for x in be16.asked]   # 只问花园监视者
+    assert "花园监视者" in be16.asked[0]
+    assert "狱卒" not in be16.asked[0]
+    assert be16.asked[0].splitlines()[0].endswith("花园监视者"), be16.asked[0][:60]
+    assert fm["merged"] == 1 and t16.canon("花园监视者") == "艾伦", (fm, t16.aliases)
+    assert (t16.aliases["花园监视者"] or {}).get("src") == "auto_feat"
+    # 合并之后要能一次性把判定结果里所有这个名字改掉（角色级，不逐句回填）
+    resolve(r16, d16, t16, save=False)
+    assert all(e["name"] != "花园监视者"
+               for e in r16["chapters"]["第一章"]["cast"])
+    # 问过没合的记下来，下次不再重复问
+    class _BE0(object):
+        def complete(self, sysmsg, user):
+            return '{"pick": 0}'
+
+    t17 = Table(None)
+    feature_merge(d16, r16, t17, backend=_BE0())
+    assert feature_merge(d16, r16, t17, backend=_BE0())["pairs"] == 0
+
     print("role_alias selftest: 通过（描述指称/自称/对应表/反证/结构归一/"
-          "原文错字/同位声明/待定角色表/候选证据/纯泛称剔除/身份前缀/端到端）")
+          "原文错字/同位声明/待定角色表/候选证据/纯泛称剔除/身份前缀/唯一指代/"
+          "跨章特征合并/端到端）")
 
 
 if __name__ == "__main__":

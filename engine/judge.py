@@ -57,7 +57,12 @@ import voice_ann as VA
 #    旧缓存不删除：版本不符时自动另存「判断缓存_v<旧版>_对照.json」供对照。
 # 12：用户新增「选段标注」（对白 / OS / 演员录制）。人声表演高于规则推测，
 #     标注的人声不再当音效；指纹同时计入标注内容，改标注后本章自动重判。
-JUDGE_VERSION = "12"
+# 13：2026-12-03 三处规则修正——①认知框架里的时间词（「他只是知道，再过数年」）
+#     不算时间转场；②跨章场景延续（上章末场景无离场时下章开头继承）；
+#     ③synthetic 兜底「空旷」段不再作为独立音乐候选，旧裁定必须重算。
+# 14：2026-12-03 跨行【】系统块：开括号未闭合时后续行（含无【】的行）都算系统，
+#     遇】复位；书信抬头（亲启/敬启等，有落款人）除外。旧角色/判断裁定必须重算。
+JUDGE_VERSION = "14"
 CACHE_NAME = "判断缓存.json"
 
 
@@ -1387,7 +1392,7 @@ def drop_user_owned(cands, patches):
     return out
 
 
-def rule_state(chapter, bgms, pdir, grade=""):
+def rule_state(chapter, bgms, pdir, grade="", carry_scene=None):
     """产出**与出稿完全同源**的规则层状态 (inv, g)。
 
     为什么必须同源：出稿走 `precision.build_graded_plan`，音乐段是 `choose_music`
@@ -1401,6 +1406,7 @@ def rule_state(chapter, bgms, pdir, grade=""):
     """
     import precision
     import tone_layer
+    import sfx_events as _E
 
     card = None
     try:
@@ -1416,7 +1422,9 @@ def rule_state(chapter, bgms, pdir, grade=""):
     sfx_profile = tone_layer.sfx_for_card(card) if card else None
     g = precision.grade_with_profile(precision.GRADES[gkey], sfx_profile)
     fams = tone_layer.sfx_families(sfx_profile)
-    inv = precision.inventory(chapter, bgms, None, g, sfx_families=fams)
+    # 跨章场景延续：把上章末场景带进本章 detect，保证强连接时场景搭建一致。
+    _cfg = _E.scene_map.with_carry(None, carry_scene)
+    inv = precision.inventory(chapter, bgms, _cfg, g, sfx_families=fams)
     return inv, g
 
 
@@ -1860,6 +1868,10 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     hit = done = drop = fail = 0
     errs = []
     total_ch = len(pairs)
+    # 跨章场景延续：与出稿层同一口径，上章末场景带进本章场景检测。
+    # 缓存命中的章也要更新（否则跳过一章就断链）。
+    scene_carry = {}
+    import sfx_events as _SE
     for idx, (no, ch) in enumerate(pairs, 1):
         # 判断层是出稿最慢的一步（全书 30+ 分钟），却长期没有进度反馈——
         # 界面只能钉死在 38%，用户以为卡住。每章报一次真实进度给上层。
@@ -1868,6 +1880,13 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 progress(idx, total_ch)
             except Exception:
                 pass
+        _carry = scene_carry          # 上章末场景 → 传给本章 rule_state
+        try:
+            _cfg = _SE.scene_map.with_carry(None, _carry)
+            scene_carry = _SE.scene_map.carry_from(
+                _SE.detect_scenes(ch["paragraphs"], _cfg))   # 本章末 → 下章
+        except Exception:
+            scene_carry = {}
         ch_anns = VA.for_chapter(anns, ch.get("title"))
         voice = VA.prompt_block(ch_anns, levels)
         voice_sig = VA.signature(ch_anns)
@@ -1878,7 +1897,7 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 hit += 1
                 continue
             bg = [b for b in bgms if ch["line"] <= b["start"] <= ch["paragraphs"][-1]["line"]]
-            inv, g = rule_state(ch, bg, pdir, gkey)
+            inv, g = rule_state(ch, bg, pdir, gkey, carry_scene=_carry)
             sc, ev = inv["scenes"], inv["events"]
             # 人工标过「演员录制」的人声不再当音效：候选里撤掉，裁定里也写「删」，
             # 免得第二遍模型又把同一条判回「留」。同行别的物理音效不受影响。
@@ -1928,7 +1947,11 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 r2 = judge_chapter(pdir, ch, c2, None, pt, backend, grade=gkey,
                                    use_cache=False, log=log, verdict_base=v1,
                                    tag="音乐", rules=rules,
-                                   mood=moods.get(no, ""), voice=voice)
+                                   mood=moods.get(no, ""), voice=voice_sig)
+                # 落盘用的必须是 voice_sig（指纹），不是 voice（提示词正文）。
+                # 12-03 实测：这里传了 voice，全书 255 章只有 1 章能在出稿时命中
+                # ——出稿侧（render_docx / cached_verdict）一律用 voice_ann.signature，
+                # 两边指纹对不上，判断层白跑 23 分钟，成品还是规则结果。
                 if r2.get("batches") and (r2.get("failed", 0) + r2.get("bad", 0)) == r2["batches"]:
                     # 音乐批全败，但第一遍的转场/音效是真判出来的，必须落盘；
                     # 直接丢弃会让「只有音乐失败」的章连转场结论一起退回规则。

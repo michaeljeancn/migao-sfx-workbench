@@ -344,6 +344,41 @@ TIME_RE = re.compile(
     r"天亮以后|过了(?:一会儿|片刻|半晌|许久|好一阵)"
 )
 
+# 认知框架：时间词出现在「知道/记得/回想/大概」这类句子里，是角色在推演或
+# 回忆，不是叙事时间真的跳跃。2026-12-03 第 6 章 L594「他只是知道，再过数年，
+# ……邻国就会打过来」被判成时间转场——那是德亚在盘算游戏历史，场景没换。
+# 只挡「时间词前有认知动词、且距离不超过一个小句」的结构；
+# 「翌日清晨」「三天后，消息传到了王都」这类直陈时间推进不受影响。
+TIME_COGNITION_RE = re.compile(
+    r"(?:只是|只|我|他|她|德亚|甲)?(?:知道|清楚|记得|想起|回想|寻思|盘算|推测|猜|"
+    r"算着|想着|明白|料到|预判|记得清楚)"
+    r"[^。！？；]{0,24}$"          # 认知词必须在时间词之前、同一小句内
+)
+# 认知词也可能在时间词之后：「在数年之后，具体的年份甲并不清楚」——说的是
+# 角色对时间没概念，不是叙事跳跃。只认「具体/确切的时间/年份…不清楚/不知道」，
+# 别误伤「三年后，他回到了王都，他记得那场大火」这类真跳跃+回忆共存。
+TIME_UNKNOWN_AFTER_RE = re.compile(
+    r"(?:具体|确切)(?:的)?(?:时间|年份|日期)[^。！？；]{0,10}"
+    r"(?:并不?清楚|不知道|记不清|说不准)"
+)
+
+
+def _time_is_cognition(text, m):
+    """TIME_RE 命中 m 时，判断它是否落在认知框架里。"""
+    if not m:
+        return False
+    # 时间词之前、同一小句内的片段（遇句末标点即停）
+    head = text[:m.start()]
+    cut = max((head.rfind(x) for x in "。！？；"), default=-1)
+    head = head[cut + 1:]
+    if TIME_COGNITION_RE.search(head):
+        return True
+    # 时间词之后的同一小句：「在数年之后，具体的年份甲并不清楚」
+    tail = text[m.end():]
+    cut = min((i for x in "。！？；" if (i := tail.find(x)) >= 0), default=len(tail))
+    return bool(TIME_UNKNOWN_AFTER_RE.search(tail[:cut]))
+
+
 # ---------------------------------------------------------------------------
 # 4. 情绪转场：极性反转（弱判据，规则层只给候选；语义由模型复核）
 # ---------------------------------------------------------------------------
@@ -526,7 +561,7 @@ def detect(paragraphs, config=None):
             # 「来到这个世界的第二天就遇见了危机」是倒叙，其中的「第二天」
             # 不是时间跳跃——回溯分句不提供时间证据（实测第 7 章误判）。
             m = TIME_RE.search(t) if not skip_move else None
-            if m:
+            if m and not _time_is_cognition(t, m):
                 boundaries.append((ln, "time", hit_place, "时间跳跃「%s」" % m.group(0)))
             else:
                 pol = _polarity(t)
@@ -591,11 +626,27 @@ def detect(paragraphs, config=None):
             "transition": True, "tkind": kind, "why": why,
         })
 
-    # 段内没写进入动词时，用段内出现过的场所词补声景：
-    # 第二章整章都在实验室，「开场」段不该给「空间过渡低频」这种过渡音。
+    # 跨章场景延续（2026-12-03 用户口径）：本章开头与上一章结尾是强连接时
+    # （场景未变、情节延续），场景搭建必须一致，不能因为章首「重新开场」就
+    # 换一组声景。典型：第 5 章末在书房「劝说父亲」，第 6 章接着在书房谈，
+    # 本章首段却提到边境/王都等词，被 place_hint 补成「街道」——听着像换到街上。
+    # 判据取最保守的一条：章首场景（why=章首、非转场）且 carry_scene 给的上章末
+    # 场景存在时，直接继承它的 place/sounds；本章自己的真边界（kept）已经切出
+    # 场景，不受影响。carry_scene 由出稿/判断层逐章传入，格式 {place, sounds}。
+    carry = cfg.get("carry_scene") or {}
+    carry_place = carry.get("place")
+    carry_sounds = list(carry.get("sounds") or [])
     for s in scenes:
+        if s.get("why") == "章首" and not s.get("transition") and carry_place:
+            s["place"] = carry_place
+            s["id"] = carry_place
+            s["sounds"] = list(carry_sounds) or _sounds_for(carry_place)
+            s["why"] = "承接上章（%s）" % carry_place
+            continue
         if s.get("place"):
             continue
+        # 段内没写进入动词时，用段内出现过的场所词补声景：
+        # 第二章整章都在实验室，「开场」段不该给「空间过渡低频」这种过渡音。
         inside = [h for ln, h in sorted(place_hint.items())
                   if s["start"] <= ln <= s["end"]]
         if inside:
@@ -625,6 +676,37 @@ def detect(paragraphs, config=None):
         dedup.append(s)
     return dedup, [{"line": s["line"], "kind": s["tkind"], "place": s["place"],
                     "why": s["why"]} for s in dedup if s["transition"]]
+
+
+def carry_from(scenes):
+    """从一章的场景表取出「末场景」，作为下一章的跨章延续输入。
+
+    只有**没有转场标记**的末场景才值得延续：末段带转场说明主角已经换了地方，
+    下一章开头当然该重新搭。返回 {} 表示不延续。
+    """
+    if not scenes:
+        return {}
+    last = scenes[-1]
+    # 末场景带转场时：进入/情绪类转场后主角留在这场景，下章可以延续；
+    # 「离开」类说明主角走了，下章开头该重新搭。why 以「离开」开头才是离场。
+    why = last.get("why") or ""
+    if last.get("transition") and why.startswith("离开"):
+        return {}
+    place = last.get("place")
+    sounds = list(last.get("sounds") or [])
+    if not place and not sounds:
+        return {}
+    return {"place": place, "sounds": sounds}
+
+
+def with_carry(cfg, carry):
+    """在 config 副本里挂上 carry_scene，不改原 cfg（多处复用同一份）。"""
+    out = dict(cfg or {})
+    if carry:
+        out["carry_scene"] = carry
+    else:
+        out.pop("carry_scene", None)
+    return out
 
 
 def scene_at(scenes, line):
@@ -661,18 +743,27 @@ def selftest():
 
     # 章首空段：开场段与「并入章首」的边界都要锚在有正文的行上。
     # 锚在空行上时判断层读到空文本，等于让它凭空盖章（某样章实测 9 处）。
+    # 2026-12-03 修正：这两句都是德亚在回想游戏年份（认知框架），不是时间跳跃，
+    # 期望从 [11] 改为 []——原来把认知句当正面样例是错的。
     paras = [{"line": 10, "detectable": False, "action_text": ""},
              {"line": 11, "detectable": True,
               "action_text": "今年是某地历675年，在数年之后，具体的年份甲并不清楚。"},
              {"line": 12, "detectable": True,
               "action_text": "他只是知道，再过数年，邻国就会打过来。"}]
     _, _trs = detect(paras)
-    if [t["line"] for t in _trs] == [11]:
+    if [t["line"] for t in _trs] == []:
         ok += 1
     else:
         fail += 1
-        print("  ✗ 章首空段·边界不锚空行\n      期望 [11]，实得 %s"
+        print("  ✗ 章首空段·认知句不算时间跳跃\n      期望 []，实得 %s"
               % [t["line"] for t in _trs])
+    # 认知框架护栏：时间词在「知道/记得/回想/盘算」后不算转场（第 6 章 L594 原型）
+    case("认知·只是知道再过数年", "他只是知道，再过数年，邻国就会打过来。", None)
+    case("认知·记得三年前", "他记得三年前那场大火，烧了整条街。", None)
+    case("认知·盘算明日", "他盘算着明日该如何开口。", None)
+    # 反向守卫：直陈时间推进照旧切场
+    case("时间·三天后消息传来", "三天后，消息传到了王都。", "time")
+    case("时间·翌日清晨", "翌日清晨，阳光落在窗台上。", "time")
 
     # ---- 第 2–10 章实测误判回归（原句缩写，保留触发结构）----
     def case_seq(name, texts, want):

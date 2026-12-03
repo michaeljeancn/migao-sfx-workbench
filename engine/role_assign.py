@@ -43,7 +43,22 @@ import role_rules
 #       ——4B 判这类齐声台词只能给到裸身份词（实测 59 处改写，对 34 误伤 5）。
 # 13：名册复核——云端把规则候选名册整体判一次「谁是真角色」（剔除身份词/修饰语、
 #     归并同一人），只改 cast，不动 blocks/pred。本地 4B 与无后端仍走规则兜底。
-VERSION = "13"
+# 15：身份词退出角色名（用户 12-02 定口径：同时有人名和身份时优先人名）——
+#     ① 台账证明指多人的身份词，不再当 pred，也不进回合继承；
+#     ② 全书只指一个人的身份词（国王=柯尔卡迪二世）词级换成真名，台词直接归他；
+#     ③ 拟声词（轰/咔嚓/嗖/噗嗤）不算对白，不判归属、不进回合，走音效通道，
+#        而 哈哈哈/啊——/…… 仍是角色发声，照判。
+# 16：发现层认「专名+封号」（12-02）——「帕林子爵」「裴迪南大公」这类贵族全书
+#     只带封号出场，从不单独露名字。旧版 `_clean` 按虚词切只剩「弯腰」「这时」
+#     这类残体，人整条丢失，候选池里没有他，身份词「首相」也就无处可指，云端
+#     同样只能留空。名册变了、候选池就变了，旧判定必须重算。
+# 17：残体判据跳过光秃秃的类名（12-02）——「洛朗伯爵」独立出现 5 次，「伯爵」
+#     全书五百多次，_free 恒为负，于是被当成残体删掉。类名是不是角色由
+#     `generic_names`（有两个以上具体称呼才剔）判，不该在残体这一步判死。
+# 18：待定角色名（12-03）——判不出人的对白按「先外貌、后场景」落占位名，
+#     不再留给「未定」。这样后文真名一露，特征合并才有东西可并（第5章
+#     花园里那个盯梢的人，没有名字就永远接不到第15章的艾伦）。
+VERSION = "18"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -205,6 +220,198 @@ def _plural_near(paras, i, span=1):
     lo, hi = max(0, i - span), min(len(paras), i + span + 1)
     t = " ".join(txt(paras[j]) for j in range(lo, hi))
     return bool(_PLURAL_EVID.search(t))
+
+
+# ── 待定角色名（用户口径 12-03）────────────────────────────────────────────
+# 判不出人的对白不能一直挂着「未定」：后面真名一露，要靠特征并过去
+# （role_alias.feature_merge），没名字就无从合并——第5章花园里那个盯梢的人
+# 和第15章的艾伦，就是因为前者没有名字而永远对不上。
+# 取名顺序是**先外貌、后场景**：外貌能跨章对上，场景只能说明他在哪儿。
+_PN_PLACE = ("花园", "庭院", "走廊", "过道", "大厅", "酒馆", "酒窖", "厨房",
+             "书房", "卧室", "阳台", "牢房", "地牢", "帐篷", "教堂", "神殿",
+             "马车", "门口", "门外", "街角", "街道", "集市", "广场", "城墙",
+             "城门", "瞭望塔", "塔楼", "码头", "港口", "甲板", "山谷", "洞穴",
+             "森林", "树林")
+
+_PN_ROLE = (
+    (re.compile(r"监视|窥测|窥探|盯梢|盯着|偷看|打量"), "监视者"),
+    (re.compile(r"守卫|把守|警戒|巡逻|站岗|巡查"), "守卫"),
+    (re.compile(r"看守|看门|守着"), "看守"),
+    (re.compile(r"驾车|赶车|车夫|驭者|驭手"), "车夫"),
+    (re.compile(r"侍立|伺候|侍奉|随侍"), "侍从"),
+)
+
+_PN_MAX = 10        # 占位名上限：再长就不像名字，不如退回场景
+
+
+def _pn_short(s):
+    """描述性指称当名字用：剥指示词、限长、过质检。不合格返回空（退场景）。"""
+    s = re.sub(r"^(?:这个|那个|这些|那些|一个|两个|几个|某个|一位|那位|这位|[这那])",
+               "", s or "")
+    if not (2 <= len(s) <= _PN_MAX):
+        return ""
+    return _pn_ok(s)
+
+
+# 名字末尾的人形名词（长的排前面，「年轻人」先于「人」）。剥掉它剩下的就是
+# 这个人的特征核，用来判断两处写的是不是同一个打扮。
+_PN_TAIL_END = re.compile(
+    r"(?:男人|女人|少年|少女|年轻人|中年人|老者|老人|男子|女子|身影|汉子|大汉|"
+    r"壮汉|姑娘|婆婆|老头|胖子|瘦子|青年|侍女|仆从|侍卫|人)$")
+
+
+def _pn_core(n):
+    """名字的特征核：「身穿兜帽的女子」→「身穿兜帽」。太短的不算核。
+
+    剥不掉人形名词的是场景名（「城墙守卫」），没有「长什么样」的信息，
+    不许参与归并——否则一个城墙守卫能被并到另一个城墙守卫上。
+    """
+    s = _PN_TAIL_END.sub("", n or "")
+    if s == (n or ""):
+        return ""
+    s = s.rstrip("的")
+    # 同一身打扮的两种写法归一个核：「身穿紫袍」/「穿着紫袍」
+    s = s.replace("身穿", "穿").replace("穿着", "穿")
+    s = s.replace("身披", "披").replace("披着", "披")
+    return s if len(s) >= 2 else ""
+
+
+def _pn_scene(text):
+    """没有外貌时的场景名：「花园」+「监视者」→「花园监视者」。
+
+    地点按表序取第一个命中的（表里「花园/庭院/走廊」这类**固定场所**排在
+    「马车/门口/街道」这类**过路处**前面）：原文「德亚的马车远去时，别墅
+    对面的花园中正有一双眼睛盯着这里」，按出现顺序会取到「马车监视者」，
+    而那人显然在花园里。
+    """
+    place = ""
+    for w in _PN_PLACE:
+        if w in text:
+            place = w
+            break
+    if not place:
+        return ""
+    for rx, suffix in _PN_ROLE:
+        if rx.search(text):
+            # 「马车」+「车夫」不该叠成「马车车夫」
+            if place[-1:] == suffix[:1]:
+                return place + suffix[1:]
+            return place + suffix
+    return ""
+
+
+# 命名专用的宽松人形名词尾：判定层 `_TAIL` 没有「汉子/大汉/姑娘/婆婆」这些，
+# 漏掉就直接退回场景名了。这里只影响**取名字**，不参与谁在说话的判定。
+_PN_TAIL = (r"(?:男人|女人|少年|少女|年轻人|中年人|老者|老人|男子|女子|身影|人"
+            r"|汉子|大汉|壮汉|姑娘|婆婆|老头|胖子|瘦子|青年|侍女|仆从|侍卫)")
+# 特征与尾巴之间不许夹虚词：宽松到 `[一-龥]{0,3}` 时，会切出「疤被人」
+# 「穿着神职人」「蒙德一个人」这类根本不是指称的东西（实测全书 35 个待定名里 3 个）。
+_NFILL = r"[^\s的了着是在和与对白把被给让对向过个]"
+_PN_BARE = re.compile(
+    r"((?:穿|戴|披|裹|蒙面|遮|持|握|拄|抱|扛)" + _NFILL + r"{1,4}(?:的)?" + _PN_TAIL +
+    r"|(?:独眼|独臂|断臂|断腿|跛脚|疤痕|疤脸|纹身|光头|秃头)" + _NFILL + r"{0,2}" + _PN_TAIL +
+    r"|(?:红|黑|白|银|金|青|灰|绿|蓝|紫|褐|棕|花白)"
+    r"(?:衣|袍|衫|甲|巾|纱|冠|帽|靴|斗篷|披风|面纱|发|须)" + _NFILL + r"{0,2}" + _PN_TAIL + r")")
+_PN_VERB = re.compile(r"(?:说|道|问|答|笑|喊|叫|吼|喝|喃喃|低语|开口|冷哼)")
+
+# 名字得像个人：抽象词、数量词、虚词开头的都不是
+_PN_BAD_HEAD = re.compile(
+    r"^(?:更|最|很|太|都|也|还|又|才|就|不|没|只|连|把|被|让|给|对|向|朝"
+    r"|位|个|名|条|张|群|些)")      # 量词残字：说明前面被截断了（「位身穿着…」）
+_PN_BAD_WORD = re.compile(
+    r"青睐|喜欢|尊敬|信任|期望|欢迎|注意|重视|好感|印象|感觉|态度|事情|东西|时候|"
+    r"样子|语气|声音|表情|眼神|目光|心思|意思|意见|办法|计划|情况|关系|问题|原因|结果|"
+    r"之城|王国|帝国|城市|大陆|世界|教团的人|家族的人")
+_PN_BAD_MID = re.compile(r"[一二两三四五六七八九十几多][个位名只群种张把支条件岁次]")
+_PN_VIRT_END = re.compile(r"[的了着是在和与把被给让对向过]$")
+
+
+def _pn_ok(s):
+    """这个字符串能不能当人名用。空串表示不能用。"""
+    if not s or _PN_BAD_HEAD.match(s) or _PN_BAD_WORD.search(s):
+        return ""
+    if _PN_BAD_MID.search(s):
+        return ""                     # 「蒙德一个人」是把数量词切进来了
+    core = _PN_TAIL_END.sub("", s)
+    if core != s and _PN_VIRT_END.search(core.rstrip("的")):
+        return ""                     # 「疤被人」：特征部分以虚词收尾
+    return s
+
+
+def _pn_speech(text):
+    """说话位置上的宽松指称：指称后面紧跟说话动词才算。
+
+    判定层 `speech_mentions` 只认 `_TAIL` 里的人形名词（没有「汉子/大汉」
+    这些），所以「那个穿黑衣的汉子低声说道」抽不出来，这类块就只能未定。
+    这里补一层，但**必须**要求后面跟说话动词，否则叙述里的人也会被当说话人。
+    """
+    out = []
+    for m in _PN_BARE.finditer(text or ""):
+        if not _PN_VERB.search((text or "")[m.end():m.end() + 10]):
+            continue
+        s = _pn_short(m.group(1))
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _pn_mentions(text):
+    """取名字用的指称：先走判定层的严格版，抽不到再走宽松版。"""
+    import role_alias as RAL
+
+    got = [s for s in RAL.mentions(text) if _pn_ok(s)]
+    if got:
+        return got
+    out = []
+    for m in _PN_BARE.finditer(text or ""):
+        s = _pn_short(m.group(1))
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def pending_name(paras, i, back=6):
+    """给判不出人的对白起一个待定角色名；证据不唯一时返回空串。
+
+    ① 说话行自己写了是谁（「穿红衣的男人说道」）→ 直接用；
+    ② 往前 back 段，最近的一段有描述性指称 → 用它；
+       同一段里出现两个以上不同指称 → 分不清是谁，返回空（宁可留未定）；
+    ③ 都没外貌 → 「地点 + 角色」拼场景名。
+    """
+    import role_alias as RAL
+
+    p = paras[i] or {}
+    own = RAL.speech_mentions(p.get("action_text") or "") or \
+        _pn_speech(p.get("action_text") or "")
+    if not own and (p.get("kind") or "") not in (
+            "dialogue", "mixed", "inner", "speech_cont"):
+        own = _pn_mentions(txt(p))
+    if len(own) > 1:
+        return ""
+    if own:
+        return _pn_short(own[0])
+
+    texts = []
+    for j in range(i - 1, max(-1, i - back - 1), -1):
+        if j < 0:
+            break
+        t = txt(paras[j])
+        if not t:
+            continue
+        if (paras[j].get("kind") or "") in (
+                "dialogue", "mixed", "inner", "speech_cont"):
+            texts.append(t)          # 对白里提到的人不是描写，只给场景用
+            continue
+        texts.append(t)
+        got = _pn_mentions(t)
+        if len(got) > 1:
+            break                    # 一段里两个指称，分不清，退场景
+        if got:
+            n = _pn_short(got[0])
+            if n:
+                return n
+            break                    # 太长，退回场景
+    return _pn_scene(" ".join(texts))
 
 
 def _full_form(name, text, names):
@@ -373,7 +580,12 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None):
           "6. 名单外的名字只有在叙述里**明确写着他在说话**时才写，且必须用原文里的字；",
           "7. 【全书名册】里的人如果和本段叙述对得上（简称、称号、全名、代称），"
           "写那个人的名字；名册里没有完全对应的，才写叙述里的称呼本身；",
-          "8. 拿不准就写「未定」，不要猜。",
+          "8. 归属一律写**角色名字**（拉弥娅、德亚.卡文迪许），不要写身份称呼"
+          "（魔女、国王、大祭司、伯爵）——那是类名，一本书里往往有好几个人；"
+          "明确知道是这本书的谁就写名字，只有本章确实没有名字时才写身份称呼本身；",
+          "9. 引号里如果只是物体或自然的声音（轰、咔嚓、啪、嗖、砰、噗嗤），写「音效」；"
+          "但 哈哈哈、啊————、嗯、…… 是角色嘴里发出的声音，仍要判给说话的人，不许写「音效」；",
+          "10. 拿不准就写「未定」，不要猜。",
           '只输出一个 JSON 对象：键是上面的编号，值是名字，例如 {"1":"甲","2":"乙"}。',
           "不要输出数组、不要加解释、不要换别的键名。"]
     return cand, no2line, "\n".join(L)
@@ -383,7 +595,10 @@ def _turns(paras, blocks):
     """回合 = 连续对白块，中间最多夹 GAP 个非对白段。"""
     out, cur, gap = [], [], 0
     for i, p in enumerate(paras):
-        if i not in blocks:
+        b = blocks.get(i)
+        # 拟声词不是对白（轰/咔嚓/嗖）：不参与回合交替。留在回合里会让整串
+        # 「上一个人说的」错位一格——这一句本来就不是人在说。
+        if i not in blocks or (b or {}).get("source") == "拟声":
             gap += 1
             if cur and gap > GAP:
                 out.append(cur)
@@ -493,6 +708,88 @@ def relevel(result, chapters_total=None):
     return levels
 
 
+def _ident_words():
+    """身份/种族/职务词闭集：这些是**类名**，不是某一个人的名字。"""
+    out = set()
+    try:
+        out |= set(getattr(role_rules, "_IDENT", ()) or ())
+    except Exception:
+        pass
+    try:
+        import role_discover as RD
+        out |= set(getattr(RD, "_GENERIC_TITLE", ()) or ())
+    except Exception:
+        pass
+    return out
+
+
+def _ident_plan(alias_path):
+    """身份词退出角色名的执行计划：(要剔的词, {词: 唯一指代})。
+
+    用户口径（12-02）：显示名**优先角色名字**；没有真名，才用**不重复**的别称
+    或身份名。所以身份词只有在台账证明它指多个人时才该从角色表里退出来；
+    台账还没判过的词（新项目、刚建工程）保持原样——不能因为一次升级就把
+    别人的角色表清空。
+
+      · 已判 >=3 处 → 进入处理范围（有样本才敢下结论）；
+      · 其中占比 >=80% 指一个人 → 词级绑成那个真名，台词直接归他；
+      · 占比不足 → 该词确实指多人，只从 names 剔掉，逐处判。
+    """
+    if not alias_path:
+        return set(), {}
+    try:
+        import role_alias as RAL
+    except Exception:
+        return set(), {}
+    path = alias_path
+    if os.path.isdir(path):
+        path = os.path.join(path, "角色别名.json")
+    if not os.path.exists(path):
+        return set(), {}
+    try:
+        table = RAL.Table(path)
+    except Exception:
+        return set(), {}
+    ident = _ident_words()
+    uniq = RAL.ident_unique(table.generic)
+    drop = set()
+    for w, items in (table.generic or {}).items():
+        if w not in ident:
+            continue
+        # 判据用**登记处数**，不是已判处数：模型判不出的词（大萨满 8 处、首相
+        # 5 处全判成未定）会一直停在未判，永远进不了 drop，角色表里就长期挂着
+        # 二十多句的类名。登记 >=3 处只说明「这个词在说话位反复出现」——只有
+        # 类名才会这样，一个人名不会反复以「大萨满」的形式被标注。
+        if len(items or {}) >= RAL.IDENT_UNIQUE_MIN:
+            drop.add(w)
+    return drop, uniq
+
+
+def _ident_speaker(p, unique_map):
+    """本段里站在说话位、且全书只指一个人的身份词 → 返回那个人。
+
+    「国王陛下大笑道：」这种，规则拿不到人名（names 里已经没有「国王」了），
+    但台账证明本书的国王只有柯尔卡迪二世一个，那这就是确定事实，不必问模型。
+    """
+    if not unique_map:
+        return None
+    try:
+        import generic_spot as GS
+    except Exception:
+        return None
+    raw = p.get("action_text")
+    if raw is None:
+        raw = p.get("clean") or ""
+    if not raw or not GS._WORD_RE:
+        return None
+    mask = GS._mask_quotes(raw)
+    for m in GS._WORD_RE.finditer(mask):
+        w = m.group(0)
+        if w in unique_map and GS._is_spot(raw, mask, m):
+            return unique_map[w]
+    return None
+
+
 def assign(data, server=None, chapters=None, progress=None, alias_path=None,
            backend=None, roster_path=None):
     """data = parse_script_docx.load_script() 的结果。
@@ -509,8 +806,15 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     if chapters:
         chs = [chs[i] for i in chapters if 0 <= i < len(chs)]
     use_llm = bool(server or backend)
+    # 身份词（魔女/国王/伯爵…）不当角色名：用户 12-02 定的显示名口径。
+    ident_words = _ident_words()
+    ident_drop, ident_unique_map = _ident_plan(alias_path)
     result, stats = {}, {"blocks": 0, "rule": 0, "model": 0, "cross": 0,
                          "manual": 0, "batches": 0, "model_fail": 0}
+    # 上次用户手改过的块，重判时带回来（规则一改就整本重算，不能让用户白改）。
+    prev_manual = _manual_prev(roster_path)
+    if prev_manual:
+        stats["manual_prev"] = sum(len(v) for v in prev_manual.values())
     catalog = None      # 全书角色发现：只在遇到「无角色表」的原稿时算一次
     used_discover = False   # 走过发现路径才重定档，别覆盖外部层级表的精校结果
     # 全书名册只算一次，之后每批都带上——这是给 4B 模型的「全书视野」。
@@ -540,10 +844,17 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 stats["desc_candidates"] = sum(len(v) for v in desc_hint.values())
         except Exception:
             desc_hint = {}
+    # 待定名的特征核 → 已用名。跨章共用：「身穿兜帽的女子」和「身穿兜帽的人」
+    # 是同一个打扮，模型在不同章可能给出不同的人形名词尾，要归到同一个名字上，
+    # 否则角色表里会凭空多出一个人，后文也没法一次并掉。
+    pn_core = {}
     for ch in chs:
         paras = ch["paragraphs"]
         # 「系统」必须留在名字表里：系统面板要判成系统块，过滤掉会让自动层白丢一类。
         names = [e["name"] for e in (ch.get("cast") or []) if e.get("name")]
+        # 身份词不当显示名：台账证明「魔女/伯爵/公爵」这类词指多个人时，把它们从
+        # 角色表里退出来——否则角色表会多出一条 143 句的「魔女」，而它并不是一个人。
+        # 唯一指代的词（本书事实上只有柯尔卡迪二世一个国王）在这里顺带换成真名。
         if not names:
             # 没有【角色-性别】前缀的纯文本（用户常直接拿 txt 建项目）：
             # 以前整章 continue，界面就只剩空白——没有章节、没有正文、没法标。
@@ -559,6 +870,26 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 stats["discovered"] = stats.get("discovered", 0) + len(found)
             else:
                 stats["no_cast"] = stats.get("no_cast", 0) + 1
+        # 剔除必须放在发现层之后：txt 原稿没有角色前缀，cast 是刚发现的，早一步剔
+        # 等于剔了个空表，发现层再把「魔女/国王」放回来。
+        if ident_drop and names:
+            hit = [n for n in names if n in ident_drop]
+            if hit:
+                keep = [e for e in ch["cast"] if e.get("name") not in ident_drop]
+                have = set(e.get("name") for e in keep)
+                for n in hit:
+                    tgt = ident_unique_map.get(n)
+                    if tgt and tgt not in have:
+                        old_e = next((e for e in ch["cast"]
+                                      if e.get("name") == n), {}) or {}
+                        keep.append({"name": tgt, "cv": "",
+                                     "gender": old_e.get("gender") or "",
+                                     "desc": old_e.get("desc") or "", "lines": "",
+                                     "level": old_e.get("level") or "次要配角"})
+                        have.add(tgt)
+                ch["cast"] = keep
+                names = [e["name"] for e in keep]
+                stats["ident_dropped"] = stats.get("ident_dropped", 0) + len(hit)
         info, freq = _info(ch), {}
         # 泛称（伯爵/魔女…）：本章同时出现两个以上具体称呼时，它们不是角色。
         # 名册发现层已经剔过一次；这里再挡一遍，防止人工角色表/dict 里还留着。
@@ -578,24 +909,74 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             if not _is_block(p):
                 continue
             stats["blocks"] += 1
+            # 拟声词不是对白（用户 12-02）：轰/咔嚓/嗖/噗嗤 是物体、自然或动作
+            # 发出的声音，没有「谁说的」这回事。块本身照原样留着（画本里还要
+            # 出现），只是不判归属、不进回合、不算台词数——它走音效通道。
+            if p.get("speech_kind") == "onomat":
+                blocks[i] = {"line": p["line"], "kind": p["kind"], "text": txt(p)[:160],
+                             "pred": UNK, "source": "拟声", "why": "拟声词，不是对白",
+                             "cand": [], "suggest": UNK, "auto": False,
+                             "labeled": False, "speech_kind": "onomat"}
+                stats["onomat"] = stats.get("onomat", 0) + 1
+                continue
             pred, why = role_rules.decide(p, i, paras, names)
             if pred in generic:
                 pred, why = None, "泛称不判"
+            # 身份词不能占 pred（用户 12-02：同时有人名和身份时优先人名）。
+            # 占了就会被当成一个人名在回合里继承，一路传给后面几十句。
+            # 只用 ident_drop（台账已证明指多人的词）：没证据的词保持原样，
+            # 否则会出现「cast 里挂着这个角色、台词却一句不剩」的空角色。
+            # 群体声部例外：本段/邻段有「士兵们/齐声/纷纷」这类旁证时，pred 稍后
+            # 会被归一成「众士兵」——那是一群人齐声说话的真实声音实体，不是拿
+            # 类名顶替某个人。加了「…道：」的明确归属就不算群体。
+            if pred in ident_drop:
+                as_group = (pred in GROUP_CORE and _plural_near(paras, i)
+                            and not _attributed_here(txt(p)))
+                if not as_group:
+                    pred, why = None, "身份词待定"
+            if not pred:
+                hit = _ident_speaker(p, ident_unique_map)
+                if hit:
+                    pred, why = hit, "身份词唯一指代"
+                    stats["ident_fill"] = stats.get("ident_fill", 0) + 1
             if pred and role_rules.is_vocative(p.get("speech_text") or "", pred):
                 pred, why = None, "呼语否决"
+            # 规则层从台词里认出的人名（「我叫阿普顿.绿叶」）而本章角色表里没有：
+            # 发现层把他记成了泛称「木精灵」，靠自报姓名才浮出来。这是确定事实，
+            # 必须补进 cast——否则页面下拉选不到、角色表缺人、成品画本里这行是
+            # 一个查无此人的名字。层级先给次要配角，relevel 再按台词数重定。
+            if pred and why == "自我介绍" and pred not in names:
+                ch.setdefault("cast", []).append(
+                    {"name": pred, "cv": "", "gender": "", "desc": "",
+                     "lines": "", "level": "次要配角"})
+                names.append(pred)
+                info[pred] = ""
+                stats["intro_new"] = stats.get("intro_new", 0) + 1
             if pred:
                 pred = _full_form(pred, txt(p), names)
             rec = {"line": p["line"], "kind": p["kind"], "text": txt(p)[:160],
                    "pred": pred or UNK, "source": "规则" if pred else UNK,
                    "why": why, "cand": [], "suggest": UNK, "auto": bool(pred),
-                   "labeled": bool((p.get("speakers") or [None])[0])}
+                   "labeled": bool((p.get("speakers") or [None])[0]),
+                   "speech_kind": p.get("speech_kind") or ""}
             if pred:
                 lab[i] = (pred, why)
                 stats["rule"] += 1
             blocks[i] = rec
 
+        # 用户手改过的块：直接恢复，不再交给模型（模型会把它当没判过的重新猜，
+        # 改一条丢一条，用户白改）。放在 unknown 之前，模型就看不见这些行了。
+        man = prev_manual.get(ch["title"]) or {}
+        if man:
+            for b in blocks.values():
+                nm = man.get(b["line"])
+                if nm:
+                    b["pred"], b["source"], b["auto"] = nm, "人工", False
+                    stats["manual_keep"] = stats.get("manual_keep", 0) + 1
+
         unknown = [i for i, b in blocks.items()
-                   if b["pred"] == UNK and b["kind"] != "system"]
+                   if b["pred"] == UNK and b["kind"] != "system"
+                   and b.get("source") != "拟声"]
         text_by_line = {p["line"]: txt(p) for p in paras}
         line2i = {p["line"]: i for i, p in enumerate(paras)}
         k = 0
@@ -631,6 +1012,20 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     if isinstance(who, dict):
                         who = who.get("who") or UNK
                     who = re.sub(r"[^\u4e00-\u9fa5A-Za-z.·]", "", str(who)).strip() or UNK
+                    # 模型判定「这段引号里不是话，是物体发出的声音」。
+                    # 只在规则没判成人声、且不是纯人声（哈哈哈/啊/嗯）时接受——
+                    # 用户口径（12-02）：笑声、惊叫是角色的对白，不能划成拟声。
+                    if who in ("音效", "拟音", "声音"):
+                        if b["pred"] == UNK and b.get("speech_kind") != "voice":
+                            b["source"] = "拟声"
+                            b["why"] = "模型判为拟声，不是对白"
+                            b["speech_kind"] = "onomat"
+                            b["suggest"] = UNK
+                            stats["onomat_model"] = stats.get("onomat_model", 0) + 1
+                        continue
+                    if who in ident_drop:
+                        # 模型写了身份称呼：全书只指一个人时换成真名，否则留空。
+                        who = ident_unique_map.get(who) or UNK
                     if who in generic:
                         who = UNK
                     if who != UNK:
@@ -777,6 +1172,40 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 have.add(n)
             stats["group_new"] = stats.get("group_new", 0) + len(group_add)
 
+        # 待定角色名：还判不出人的对白，按「先外貌、后场景」落一个占位名。
+        # 只写 pred 不动其余字段；后面真名一露，role_alias.feature_merge 会按
+        # 特征把它整体并过去（角色级合并，不逐句回填）。
+        pn_add = []
+        for i, b in blocks.items():
+            if b["kind"] not in ("dialogue", "mixed", "inner", "speech_cont"):
+                continue
+            if b["pred"] != UNK or b["suggest"] != UNK:
+                continue
+            nm = pending_name(paras, i)
+            if not nm:
+                continue
+            core = _pn_core(nm)
+            if core and core in pn_core:
+                nm = pn_core[core]       # 同一特征核复用同一个名字
+            elif core:
+                pn_core[core] = nm
+            b["pred"] = nm
+            b["source"] = "待定"
+            b["why"] = ((b.get("why") or "") + "·待定指称").strip("·")
+            if nm not in pn_add:
+                pn_add.append(nm)
+            stats["pending_named"] = stats.get("pending_named", 0) + 1
+        if pn_add:
+            have = {e.get("name") for e in (ch.get("cast") or [])}
+            for n in pn_add:
+                if n in have:
+                    continue
+                ch.setdefault("cast", []).append(
+                    {"name": n, "cv": "", "gender": "", "lines": "",
+                     "desc": "待定指称（真名后文才出现）", "level": "龙套",
+                     "is_extra": False})
+                have.add(n)
+
         # 统计口径：只把「需要说话人的对白块」算进分母，系统面板/空段不算。
         talk = filled = 0
         for b in blocks.values():
@@ -812,6 +1241,37 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         ast = RAL.resolve({"chapters": result}, data, tab, save=bool(alias_path))
         if ast.get("applied"):
             stats["merged"] = ast["applied"]
+        # 对应表是唯一真源，但判定结果里的 pred/cast 还写着**旧写法**。
+        # 「帕林首相」刚被结构归一并进「帕林子爵」，画本前缀却还是「帕林首相」，
+        # 角色表里就多出一条只有一句台词的重复角色。这里统一走一遍 canon，
+        # 和页面里的改名（renameRole）是同一件事，只是由规则自动做。
+        n_canon = 0
+        for _ch in result.values():
+            keep, have = [], set()
+            for _e in (_ch.get("cast") or []):
+                _n = (_e or {}).get("name")
+                if not _n:
+                    continue
+                _c = tab.canon(_n)
+                if _c != _n:
+                    n_canon += 1
+                if _c in have:
+                    continue
+                have.add(_c)
+                _e["name"] = _c
+                keep.append(_e)
+            _ch["cast"] = keep
+            for _b in (_ch.get("blocks") or {}).values():
+                for _k in ("pred", "suggest"):
+                    _v = (_b or {}).get(_k)
+                    if _v and _v in tab.aliases:
+                        _b[_k] = tab.canon(_v)
+                        n_canon += 1
+                _cand = (_b or {}).get("cand") or []
+                if _cand:
+                    _b["cand"] = [tab.canon(x) for x in _cand]
+        if n_canon:
+            stats["alias_canon"] = n_canon
         stats["alias"] = {k: v for k, v in ast.items() if k != "applied"}
         stats["alias_unresolved"] = len(tab.unresolved)
     except Exception:
@@ -819,11 +1279,59 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         merged = _merge_aliases({"chapters": result})
         if merged:
             stats["merged"] = len(merged)
+    # 收尾兜底：发现层、模型的「名单外名字」、别名合并都可能把身份词又放回
+    # cast 或 pred。这里按同一口径再清一遍——身份词不是人名，不占 pred、
+    # 不占角色表；唯一指代的换成真名，其余留空等人工/下一轮判。
+    # 第二条判据：登记不足 3 处的身份词（银龙/典狱长/高等精灵）台账没有证据，
+    # 但看台词来源就知道——一句「…道：」都没有，全靠交替继承。那不是一个人在
+    # 说话，是被当成锚点一路传下去的类名。要求「零句规则判出」才剔，宁可少剔。
+    _idw = _ident_words()
+    _srcs = {}
+    for ch in result.values():
+        for b in (ch.get("blocks") or {}).values():
+            p = str((b or {}).get("pred") or "").strip()
+            if p:
+                _srcs.setdefault(p, []).append((b or {}).get("source"))
+    extra_drop = set()
+    for n, ss in _srcs.items():
+        if (n in _idw and n not in ident_drop and len(ss) >= 5
+                and not any(x == "规则" for x in ss)):
+            extra_drop.add(n)
+    drop_all = set(ident_drop) | extra_drop
+    if extra_drop:
+        stats["ident_inherited"] = len(extra_drop)
+
+    if drop_all:
+        for ch in result.values():
+            keep, have = [], set()
+            for e in (ch.get("cast") or []):
+                n = (e or {}).get("name")
+                if n in drop_all:
+                    tgt = ident_unique_map.get(n)
+                    if tgt and tgt not in have:
+                        e = dict(e)
+                        e["name"] = tgt
+                        keep.append(e)
+                        have.add(tgt)
+                    continue
+                keep.append(e)
+                have.add(n)
+            ch["cast"] = keep
+            for b in (ch.get("blocks") or {}).values():
+                if not isinstance(b, dict):
+                    continue
+                for k in ("pred", "suggest"):
+                    v = str(b.get(k) or "").strip()
+                    if v in drop_all:
+                        b[k] = ident_unique_map.get(v) or UNK
+                if b.get("source") == "拟声":
+                    b["pred"] = UNK
+                    b["suggest"] = UNK
+
     if used_discover:
         # 纯文本路径：层级要按判定后的真实台词数/出场章数重算一遍，
         # 发现阶段那点数只是句法证据的计数，不是最终的口径。
-        relevel({"chapters": result}, len(data["chapters"]))   # 只判样章时也要按全书章数算档位
-    # 名册复核（用户 11-26 定的流程）：规则给候选 → 模型整体判断「谁是真角色」。
+        relevel({"chapters": result}, len(data["chapters"]))   # 只判样章时也要按全书章数算档位    # 名册复核（用户 11-26 定的流程）：规则给候选 → 模型整体判断「谁是真角色」。
     # 只在云端跑（本地 4B 窗口装不下整块，退回规则名册兜底）；只改 cast，
     # 绝不动上面的 blocks/pred/suggest —— 台词归属判定与准确率基线不变。
     if roster_path and backend is not None and not getattr(backend, "grammar_ok", True):
@@ -851,6 +1359,35 @@ def fingerprint(data):
         for p in ch["paragraphs"]:
             h.update(("%s\x01%s\x02" % (p.get("line"), p.get("text") or "")).encode("utf-8"))
     return h.hexdigest()[:16]
+
+
+def _manual_prev(pdir):
+    """上次判定里用户手改过的块（source=人工）→ {(章标题, 行号): 名字}。
+
+    规则升级会改 VERSION、让缓存失效、整本重判。用户手改的那几句必须带回来，
+    否则每次调规则都把他改过的内容冲一遍——「不改用户数据」是硬约束。
+    这份记录不吃 VERSION 判断：旧版本的结果恰恰是唯一的手改来源。
+    """
+    if not pdir:
+        return {}
+    p = os.path.join(pdir, CACHE_NAME)
+    if not os.path.exists(p):
+        return {}
+    try:
+        d = json.load(io.open(p, encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    chs = d.get("chapters") or {}
+    if isinstance(chs, list):
+        chs = {c.get("title"): c for c in chs}
+    for title, ch in chs.items():
+        bb = out.setdefault(title, {})
+        for b in (ch.get("blocks") or {}).values():
+            nm = b.get("pred")
+            if b.get("source") == "人工" and nm and nm != UNK:
+                bb[b.get("line")] = nm
+    return out
 
 
 def load(pdir):
@@ -925,6 +1462,41 @@ def selftest():
     assert (b2["pred"] if b2["pred"] != UNK else b2["suggest"]) == "众士兵", b2
     assert any(e["name"] == "众士兵" for e in r2["chapters"]["群体"]["cast"])
 
+    # 自我介绍锚点：台词里「我叫X」= 说话人自报姓名，压过叙述推断，也不该被
+    # 呼语规则否掉（「我叫艾伦，魔女大人」里的「艾伦，」不是称呼别人）。
+    paras3 = [
+        {"line": 1, "kind": "mixed",
+         "clean": "男子神色惊喜，忙不迭的回道：“我叫艾伦，魔女大人！”",
+         "text": "男子神色惊喜，忙不迭的回道：“我叫艾伦，魔女大人！”",
+         "speakers": [], "speech_text": "“我叫艾伦，魔女大人！”"},
+        {"line": 2, "kind": "mixed",
+         "clean": "木精灵德鲁伊语气放缓道：“我叫阿普顿.绿叶。”",
+         "text": "木精灵德鲁伊语气放缓道：“我叫阿普顿.绿叶。”",
+         "speakers": [], "speech_text": "“我叫阿普顿.绿叶。”"},
+    ]
+    d3 = {"source": "selftest", "chapters": [
+        {"title": "自报姓名", "line": 1,
+         "cast": [{"name": "木精灵", "gender": "男", "level": "龙套", "desc": ""}],
+         "paragraphs": paras3}]}
+    r3 = assign(d3)
+    b3 = r3["chapters"]["自报姓名"]["blocks"]
+    assert b3["1"]["pred"] == "艾伦" and b3["1"]["source"] == "规则", b3["1"]
+    # 身份词（木精灵）是描述不是人名，不构成"叙述冲突"；自报的全名要顶掉泛称。
+    assert b3["2"]["pred"] == "阿普顿.绿叶", b3["2"]
+    assert any(e["name"] == "阿普顿.绿叶" for e in r3["chapters"]["自报姓名"]["cast"])
+    # 抽取函数的边界：宁漏不错，「我是…」一律不认。
+    assert role_rules.self_intro("“我叫艾伦，魔女大人！”") == "艾伦"
+    assert role_rules.self_intro("“我叫德亚.卡文迪许。”") == "德亚.卡文迪许"
+    assert role_rules.self_intro("“我的名字是阿尔弗雷德。”") == "阿尔弗雷德"
+    assert role_rules.self_intro("“我是个好人。”") is None
+    assert role_rules.self_intro("“我是不会偷看的。”") is None
+    assert role_rules.self_intro("“你叫什么名字？”") is None
+    assert role_rules.self_intro("“我叫你过来。”") is None
+    assert role_rules.self_intro("“我叫声老大怎么了。”") is None
+    # 自报姓名天然不是呼语
+    assert not role_rules.is_vocative("“我叫艾伦，魔女大人！”", "艾伦")
+    assert role_rules.is_vocative("“艾伦，你给我过来！”", "艾伦")
+
     # 模型后端：云端走统一后端（带 Key/模型名），失败必须计数上报而不是静默跳过
     def _bare_case(title="测试3"):
         ps = [
@@ -953,6 +1525,133 @@ def selftest():
     r4 = assign(_bare_case("测试4"), backend=_Bad())
     assert r4["stats"]["model_fail"] == 1, r4["stats"]
     assert "401" in (r4["stats"].get("llm_error") or ""), r4["stats"]
+
+    # 拟声词不是对白（用户 12-02）：块保留（画本还要原样出现），但不判归属、
+    # 不进回合——「轰————」要是算成一句台词，整串交替会错位一格。
+    paras5 = [
+        {"line": 1, "kind": "narration", "clean": "他推开门。", "text": "他推开门。",
+         "speakers": [], "speech_text": "", "speech_kind": ""},
+        {"line": 2, "kind": "dialogue", "clean": "“轰————”", "text": "“轰————”",
+         "speakers": [], "speech_text": "“轰————”", "speech_kind": "onomat"},
+        {"line": 3, "kind": "dialogue", "clean": "“哈哈哈！”", "text": "“哈哈哈！”",
+         "speakers": [], "speech_text": "“哈哈哈！”", "speech_kind": "voice"},
+    ]
+    d5 = {"source": "selftest", "chapters": [
+        {"title": "拟声", "line": 1, "cast": [{"name": "德亚", "gender": "男"}],
+         "paragraphs": paras5}]}
+    r5 = assign(d5)
+    b5 = r5["chapters"]["拟声"]["blocks"]
+    assert b5["2"]["source"] == "拟声" and b5["2"]["pred"] == UNK, b5["2"]
+    assert r5["stats"].get("onomat") == 1
+    assert all(2 not in (t.get("lines") or [])
+               for t in r5["chapters"]["拟声"]["turns"]), r5["chapters"]["拟声"]["turns"]
+    assert b5["3"].get("speech_kind") == "voice"    # 笑声仍算对白，没被一起划走
+
+    # 身份词退出角色名（用户 12-02「同时有人名和身份时优先人名」）。
+    # 台账证明「国王」全书只指一个人 → 换成真名；「魔女」指多人 → 只退出，留未定。
+    import shutil
+    import tempfile
+    tmp2 = tempfile.mkdtemp()
+    try:
+        alias = os.path.join(tmp2, "角色别名.json")
+        gen = {}
+        for i in range(4):
+            gen["%d|%d" % (i, i)] = {"word": "国王", "who": "柯尔卡迪",
+                                     "chapter": "身份", "line": i, "src": "model"}
+        mg = {}
+        for i, n in enumerate(("拉弥娅", "拉弥娅", "梅薇丝")):
+            mg["%d|%d" % (10 + i, 10 + i)] = {"word": "魔女", "who": n,
+                                              "chapter": "身份", "line": 10 + i,
+                                              "src": "model"}
+        json.dump({"version": "3", "aliases": {}, "generic": {"国王": gen, "魔女": mg}},
+                  io.open(alias, "w", encoding="utf-8"), ensure_ascii=False)
+        paras6 = [
+            {"line": 1, "kind": "mixed", "clean": "国王陛下大笑道：“好！”",
+             "text": "国王陛下大笑道：“好！”", "action_text": "国王陛下大笑道：",
+             "speakers": [], "speech_text": "“好！”", "speech_kind": "normal"},
+            {"line": 2, "kind": "mixed", "clean": "魔女神色一怔：“什么？”",
+             "text": "魔女神色一怔：“什么？”", "action_text": "魔女神色一怔：",
+             "speakers": [], "speech_text": "“什么？”", "speech_kind": "normal"},
+        ]
+        d6 = {"source": "selftest", "chapters": [
+            {"title": "身份", "line": 1,
+             "cast": [{"name": "柯尔卡迪"}, {"name": "拉弥娅"}, {"name": "梅薇丝"},
+                      {"name": "国王"}, {"name": "魔女"}],
+             "paragraphs": paras6}]}
+        r6 = assign(d6, alias_path=alias)
+        c6 = r6["chapters"]["身份"]
+        names6 = [e["name"] for e in c6["cast"]]
+        assert "国王" not in names6 and "魔女" not in names6, names6
+        assert c6["blocks"]["1"]["pred"] == "柯尔卡迪", c6["blocks"]["1"]
+        assert c6["blocks"]["1"]["why"] == "身份词唯一指代", c6["blocks"]["1"]
+        # 多指代的词不猜：宁可留未定，也不能把「魔女」当人名传下去
+        assert c6["blocks"]["2"]["pred"] == UNK, c6["blocks"]["2"]
+        assert r6["stats"].get("ident_fill") == 1, r6["stats"]
+    finally:
+        shutil.rmtree(tmp2, ignore_errors=True)
+
+    # ⑰ 待定角色名：先外貌、后场景；证据不唯一就留未定（宁可空着，不可乱起名）。
+    def _pn(text, action=None, kind="dialogue"):
+        return {"line": 1, "kind": kind, "clean": text, "text": text,
+                "action_text": text if action is None else action,
+                "speakers": [], "speech_text": ""}
+
+    ps = [_pn("就在德亚的马车远去时，别墅对面的一片花园中，正有一双眼睛紧紧的盯着这里。",
+              kind="narration"),
+          _pn("“这位少爷总算有所行动了。”", action="")]
+    assert pending_name(ps, 1) == "花园监视者", pending_name(ps, 1)
+
+    ps = [_pn("门口站着一个独眼老者，手里拄着拐杖。", kind="narration"),
+          _pn("“你来晚了。”", action="")]
+    assert pending_name(ps, 1) == "独眼老者", pending_name(ps, 1)
+
+    # 外貌优先于场景：城墙上有士兵巡逻，但说话的是那个披甲的大汉
+    ps = [_pn("城墙上，几名士兵来回巡逻，一个披甲的大汉喊了一声。", kind="narration"),
+          _pn("“站住！”", action="")]
+    assert pending_name(ps, 1) == "披甲的大汉", pending_name(ps, 1)
+
+    # 一段里两个指称 → 分不清，留空
+    ps = [_pn("穿红衣的男人和一个独眼老者对视。", kind="narration"),
+          _pn("“动手吧。”", action="")]
+    assert pending_name(ps, 1) == "", pending_name(ps, 1)
+
+    # 没有任何特征 → 留空（拟声、无主长对白都属于这一类）
+    ps = [_pn("过了一会儿，众人散去了。", kind="narration"), _pn("“……”", action="")]
+    assert pending_name(ps, 1) == ""
+
+    # 特征核相同 = 同一个打扮，跨章要复用同一个名字（「身穿」「穿着」归一）
+    assert _pn_core("身穿兜帽的女子") == _pn_core("穿着兜帽的人") == "穿兜帽"
+    assert _pn_core("身穿紫袍的老者") == _pn_core("穿着紫袍的男子") == "穿紫袍"
+    assert _pn_core("城墙守卫") == ""          # 场景名没有特征核，不参与归并
+    # 假名字必须挡住：数量词、虚词切尾、抽象词
+    assert _pn_mentions("蒙德一个人站在门口") == []
+    assert _pn_mentions("疤被人看到了") == []
+    assert _pn_mentions("更得到女神青睐的人") == []
+    assert _pn_mentions("穿着神职人员的长袍") == []
+    # 「马车」+「车夫」不该叠成「马车车夫」，单字指示词要剥掉
+    assert _pn_scene("马车旁，车夫勒住缰绳。") == "马车夫"
+    assert _pn_short("那手持巨剑的男人") == "手持巨剑的男人"
+
+    # 端到端：落名要进 pred、进 cast，并标成「待定」而不是「规则」
+    d7 = {"source": "selftest", "chapters": [
+        {"title": "待定", "line": 1, "cast": [{"name": "德亚"}, {"name": "费奇"}],
+         "paragraphs": [
+             {"line": 1, "kind": "narration",
+              "clean": "花园里，一个身穿灰袍的老者正盯着门口。",
+              "text": "花园里，一个身穿灰袍的老者正盯着门口。",
+              "action_text": "花园里，一个身穿灰袍的老者正盯着门口。",
+              "speakers": [], "speech_text": ""},
+             {"line": 2, "kind": "dialogue", "clean": "“他来了。”", "text": "“他来了。”",
+              "action_text": "", "speakers": [], "speech_text": "“他来了。”"},
+         ]}]}
+    r7 = assign(d7)
+    b7 = r7["chapters"]["待定"]["blocks"]["2"]
+    assert b7["pred"] == "穿灰袍的老者", b7
+    assert b7["source"] == "待定", b7
+    assert r7["stats"].get("pending_named") == 1, r7["stats"]
+    assert any(e["name"] == "穿灰袍的老者" and e["level"] == "龙套"
+               for e in r7["chapters"]["待定"]["cast"]), r7["chapters"]["待定"]["cast"]
+
     print("role_assign selftest: 通过")
 
 
