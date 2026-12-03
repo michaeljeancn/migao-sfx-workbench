@@ -20,3 +20,22 @@ VERSION.json
 
 # 临时对照表与一次性脚本
 对照_*.xlsx
+
+# 单本书的运行产物与个人数据（仓库是通用工具，不承接某本书的内容）
+engine/*.log
+engine/_t_verify_fb.json
+engine/tone_draft_*.json
+engine/全书核对报告_*.md
+engine/建议文档_*.md
+engine/基调卡_候选.json
+engine/基调样章/
+engine/穿插稿规格_v2.md
+engine/我的处置.json
+engine/评审数据.json
+engine/评审_主书_*.html
+engine/评审_样章_*.html
+engine/script_ch1.json
+engine/style_choice.json
+engine/feedback.json
+engine/feedback_template.json
+shell/.zig-cache/
