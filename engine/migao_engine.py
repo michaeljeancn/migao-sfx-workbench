@@ -1336,6 +1336,16 @@ def write_deliverables(ctx, data, result, tab, st):
     base = source_label(proj, src)
     painted = os.path.join(out_dir, base + "_画本.docx")
     table = os.path.join(out_dir, base + "_角色表.xlsx")
+    final = os.path.join(out_dir, base + "_画本_音效标注.docx")
+
+    # 先确认文稿没被 Word/WPS 打开：三份里只要有一份开着，就整体不动，
+    # 免得写了两份、第三份失败，用户拿到一半新一半旧的结果。
+    _locked = [os.path.basename(p) for p in (painted, table, final)
+               if os.path.exists(p) and RR.office_locked(p)]
+    if _locked:
+        raise EngineError(
+            "这些文稿正在 Word 或 WPS 里打开：%s。请先关闭它们，再点「同步到文稿」。"
+            % "、".join(_locked))
 
     # 演员是后补的：分配单独存「演员分配.json」，这里现并，改人不用重判。
     actor_map = {}
@@ -1424,7 +1434,6 @@ def write_deliverables(ctx, data, result, tab, st):
     # 交付稿还是【德亚-男】，同一个角色两种写法，配音拿到会以为是两个人。
     # 这里只改前缀不重出：重出要跑一遍配乐与音效规则（分钟级），而用户此刻
     # 只是想让名字跟上。
-    final = os.path.join(out_dir, base + "_画本_音效标注.docx")
     if os.path.exists(final) and (actor_map or genders):
         try:
             _fn = RR.rewrite_labels_docx(final, actor_map, genders)
