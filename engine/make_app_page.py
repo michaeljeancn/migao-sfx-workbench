@@ -6,15 +6,38 @@
 - 状态栏右下角显示同一串，截图即可确认版本；
 - `check_stamp(path)` 可校验任意副本是否被改过 / 是不是旧版。
 """
-import io, os, re, time, hashlib, json, base64
+import io, os, re, sys, time, hashlib, json, base64
 import tone_layer
 import tone_schema
 import precision
 import migao_project
 from app_version import STAMP_RE as _STAMP_RE, APP_VERSION
 
-SRC = "评审_主书_第一章.html"
+# 页面骨架真源：入库的空壳模板。带数据的单页（评审_主书_第一章.html）由
+# review_harness 在本机生成、不入库，只用于直接打开评审。两者 DOM 结构完全
+# 相同，区别只有末尾 window.__loadReview(...) 里有没有某一本书的数据。
+SRC_TEMPLATE = "评审_模板.html"
+SRC_DATA = "评审_主书_第一章.html"
 DST = "评审_应用版.html"
+
+
+def _pick_src(argv):
+    """--src 显式指定；否则模板优先，模板不在才退回本机数据页。"""
+    for i, a in enumerate(argv):
+        if a == "--src" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--src="):
+            return a.split("=", 1)[1]
+    if os.path.exists(SRC_TEMPLATE):
+        return SRC_TEMPLATE
+    if os.path.exists(SRC_DATA):
+        print("  · 未找到 %s，退回本机数据页 %s" % (SRC_TEMPLATE, SRC_DATA))
+        return SRC_DATA
+    raise SystemExit("缺少页面骨架：%s 与 %s 都不在 %s"
+                     % (SRC_TEMPLATE, SRC_DATA, os.getcwd()))
+
+
+SRC = _pick_src(sys.argv[1:])
 BRANDING = "branding"
 
 
@@ -1142,7 +1165,7 @@ MIDPANES = """  </div>
   </div>
   <details class="role-paste" id="rolePasteBox" hidden>
     <summary>把「角色名⇥演员」两列贴进来（逗号、制表符、中文逗号都认）</summary>
-    <textarea id="rolePasteText" rows="5" placeholder="角色名,演员&#10;德亚,张三&#10;卡米尔,李四"></textarea>
+    <textarea id="rolePasteText" rows="5" placeholder="角色名,演员&#10;林晚,张三&#10;陈默,李四"></textarea>
     <div class="role-paste-bar">
       <button class="btn btn-outline" id="rolePasteGo">导入这两列</button>
       <span class="ct-hint">龙套可以整批写「龙套（男）,李四」</span>
@@ -2587,7 +2610,7 @@ JS = """
   }
   // ===== 角色选择弹层 =====
   // 为什么要自绘：原生 datalist 只显示「和框里已有的字匹配」的项，框里写着「德亚」时
-  // 下拉只剩「德亚」，用户以为没有龙套/音效可选。这里一次列全，建议项置顶。
+  // 下拉只剩「林晚」，用户以为没有龙套/音效可选。这里一次列全，建议项置顶。
   var rolePopEl=null;
   function castNamePool(){
     var out=[],seen={};
@@ -3339,7 +3362,7 @@ JS = """
     if(col.k==='name'){
       if(!val||val===name){if(!silent)renderRoleGrid();return;}
       // 改成已有的名字 = 把这两个人并成一个。从前一律按「角色名不能重复」拦掉，
-      // 用户想把「伯爵」并进「卡文迪许伯爵」根本改不动（用户 12-01）。
+      // 用户想把「老周」并进「周伯远」根本改不动（用户 12-01）。
       if(roleNameTaken(val,name))mergeRole(name,val);
       else renameRole(name,val);
     }else if(col.k==='alias'){

@@ -24,7 +24,9 @@
 import argparse
 import hashlib
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 
@@ -50,8 +52,13 @@ def _find_book(name):
     return ""
 
 
-def _book_candidates():
-    """自动发现本机书稿（.txt）：仓库根、各级上级、以及 .local/其他书样本/。
+def _book_candidates(extra=()):
+    """自动发现本机书稿（.txt）：仓库根、各级上级、.local/其他书样本/，以及外部指定目录。
+
+    仓库搬出书稿目录后（2026-12-04），自动发现走不到书稿所在的那棵树，
+    主书会静默漏扫。所以额外接受三类来源，按优先级：
+      --book-dir 参数 > 环境变量 MIGAO_BOOK_DIRS > .local/book_dirs.json
+    三者都只影响「去哪找别人的书」，不写死任何路径。
 
     不写死任何书名 —— 这是给其他用户的产品，别人的书放在哪都能扫到；
     仓库本身不含这些文件（.gitignore 已覆盖），所以公开也没关系。
@@ -61,6 +68,7 @@ def _book_candidates():
         roots.append(d)
         roots.append(os.path.join(d, ".local", "其他书样本"))
         d = os.path.dirname(d)
+    roots.extend([x for x in extra if x])
     found, seen = [], set()
     for r in roots:
         if not os.path.isdir(r):
@@ -79,7 +87,9 @@ def _book_candidates():
 # 本机书稿（不进 Git）；自动发现，缺哪本就不扫哪本，不报错
 BOOKS = _book_candidates()
 
-# 评审页产物：脚本自己生成的页面，内联数据由 make_app_page 清空，允许存在于工作区
+# 评审页产物：单页评审由 review_harness 生成、内联本章数据（本机开发用，不入库）；
+# 桌面包里的 评审_应用版.html 由 make_app_page 清空数据后生成。两者都属生成物，
+# 必然含正文，因此不参与「入库文件泄漏」扫描。
 ALLOW = (
     "script_ch1.json",
     "评审_主书_第一章.html",
@@ -121,10 +131,28 @@ def main():
     ap.add_argument("--window", type=int, default=200, help="连续原文阈值（字），默认 200")
     ap.add_argument("--step", type=int, default=40, help="窗口步长，默认 40")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--book-dir", nargs="*",
+                    help="额外书稿目录（仓库不在书稿目录下时用；也可设 MIGAO_BOOK_DIRS）")
     a = ap.parse_args()
 
+    extra = list(a.book_dir or [])
+    if not extra:
+        env = os.environ.get("MIGAO_BOOK_DIRS", "")
+        extra = [x for x in re.split(r"[;；]", env) if x.strip()]
+    if not extra:
+        cfg = os.path.join(ROOT, ".local", "book_dirs.json")
+        if os.path.exists(cfg):
+            try:
+                extra = [x for x in json.load(io.open(cfg, encoding="utf-8")) if x]
+            except Exception:
+                extra = []
+    books_found = (BOOKS + _book_candidates(extra)) if extra else BOOKS
+    seen_paths = set()
     books = {}
-    for name, path in BOOKS:
+    for name, path in books_found:
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
         if not os.path.exists(path):
             continue
         stream = norm(io.open(path, encoding="utf-8", errors="ignore").read())
