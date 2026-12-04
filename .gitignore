@@ -20,6 +20,7 @@ VERSION.json
 
 # 本机工作记忆（日志含书名、角色名、绝对路径，不入库）
 .workbuddy/
+memory/
 
 # 临时对照表与一次性脚本
 对照_*.xlsx
