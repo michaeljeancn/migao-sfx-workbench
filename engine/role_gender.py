@@ -345,6 +345,83 @@ def _dump(pdir, d):
             return False
 
 
+# ---------------------------------------------------------------- 自称（最高优先）
+# 原文会写「画女硬说男」这种反转：拉弥娅前 18 章一律用「她」，第 19 章才自己
+# 说「我是个男的啊」。模型看前文全是「她」就判女——错得很彻底，而且性别错了
+# 演员直接排错声部。角色自己说的话是最高证据，压过模型。
+# 只认第一人称直接断言，且整句没有「如果/要是/假如」这类假设语气：
+# 「如果我是个男人就好了」不能当证据。
+_CLAIM_M = re.compile(
+    r"我(?:其实|真的|可|才|本来|本身|确实|的确)?(?:是|就是|为|乃)"
+    r"(?:一)?(?:个|位|名)?\s*(?:男的|男人|男性|男子|男孩|男儿)")
+_CLAIM_F = re.compile(
+    r"我(?:其实|真的|可|才|本来|本身|确实|的确)?(?:是|就是|为|乃)"
+    r"(?:一)?(?:个|位|名)?\s*(?:女的|女人|女性|女子|女孩)")
+_CLAIM_HYP = re.compile(r"如果|要是|假如|倘若|若|哪怕|即使|就算|除非|万一|是否")
+
+
+def self_claim(result):
+    """角色在自己的台词里报的性别。返回 {名: (男/女, 行号)}。
+
+    只看引号里的内容（有引号时），避免把引导语里的「我」算进来；连续台词
+    没有引号的整段算台词。内心独白也算——那是他自己的话。
+    """
+    out = {}
+    for ch in (result.get("chapters") or {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            if not isinstance(b, dict):
+                continue
+            if b.get("kind") not in ("dialogue", "mixed", "inner", "speech_cont"):
+                continue
+            # 只认**已落定**的归属。suggest 是没经过确认的猜测，拿它当事实
+            # 会把「这句是我说的」按到错误的人头上（12-04：第 19 章「我是个男的
+            # 啊」pred=未定、suggest=拉弥娅，拉弥娅当场被改成男，她 535 行台词
+            # 跟着排错声部）。判不出就跳过——宁缺不错，这本书和别的书一样。
+            who = str(b.get("pred") or "").strip()
+            if not who or who in ("未定", "系统"):
+                continue
+            t = str(b.get("text") or "")
+            quoted = re.findall(r"[\u201c\"]([^\u201d\"]*)[\u201d\"]", t)
+            seg = " ".join(quoted) if quoted else t
+            if not seg or _CLAIM_HYP.search(seg):
+                continue
+            if _CLAIM_M.search(seg):
+                out.setdefault(who, ("男", b.get("line") or ""))
+            elif _CLAIM_F.search(seg):
+                out.setdefault(who, ("女", b.get("line") or ""))
+    return out
+
+
+def apply_claims(pdir, result):
+    """把自称写进台账：优先级 人工 > 自称 > 模型。
+
+    与 `apply()` 的区别：`apply()` 只补空缺，这里要**能纠正**模型的错判。
+    判据仍是「用户有没有手改过」——`genders[k] != auto[k]` 就是手改，绝不动。
+    """
+    claim = self_claim(result)
+    if not claim:
+        return 0
+    d = load_raw(pdir)
+    cur, auto = d.get("genders") or {}, d.get("auto") or {}
+    fixed = 0
+    for k, (g, ln) in claim.items():
+        if g not in ("男", "女"):
+            continue
+        prev_auto = (auto.get(k) or {}).get("g")
+        manual = k in cur and cur[k] != prev_auto
+        if manual:
+            continue                      # 用户手填的是最终答案
+        if cur.get(k) != g:
+            fixed += 1
+        cur[k] = g
+        auto[k] = {"g": g, "why": "第%s行本人自述" % ln, "src": "claim"}
+    d["genders"] = {k: v for k, v in cur.items() if v in ("男", "女")}
+    d["auto"] = auto
+    d["version"] = VERSION
+    _dump(pdir, d)
+    return fixed
+
+
 def asked(pdir):
     """模型看过原文、确实判不出的人（`角色性别.json` 的 unknown 段）。
 
@@ -375,11 +452,17 @@ def mark_unknown(pdir, names):
     return n
 
 
-def run(pdir, data, names, backend=None, progress=None, log=None):
-    """判一轮性别：名字自带证据 → 模型两遍 → 规则兜底。返回 (新增条数, 未知名单)。"""
+def run(pdir, data, names, backend=None, progress=None, log=None, result=None):
+    """判一轮性别：自称 → 名字自带证据 → 模型两遍 → 规则兜底。
+
+    `result` 是角色判定结果，给了才能用「角色自己说的话」这一层。返回
+    (改动条数, 未知名单)。
+    """
     names = [n for n in (names or []) if n]
     if not names:
         return 0, []
+    # 0) 角色自己说的话：最高优先，能纠正模型的错判（画女硬说男）
+    n_claim = apply_claims(pdir, result) if result else 0
     # 1) 名字本身就是证据（众女巫 / 神父 / 龙套（男））
     pre = {n: name_rule(n) for n in names if name_rule(n)}
     n0 = apply(pdir, pre, src="word")[0] if pre else 0

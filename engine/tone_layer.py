@@ -324,6 +324,77 @@ MUSIC_MOOD_WORDS = frozenset({
 
 # 文学性描写/比喻/叙事/身体反应的禁用词。旧卡 feel、旧 scene_modifiers /
 # ENV_HINTS 里还留着这类字，三道出口一律挡住、回退到标签词。
+# ---- 标签词上限（用户 12-04 定） --------------------------------------
+# 音乐行最多 3 个标签词：第 1 个可以是主要配器，第 2、3 个必须是情绪或
+# 氛围词。词一多就搜不到素材，推荐的初衷就没了（旧口径把 cue + 场景修饰
+# + 层次递进串在一起，907 条里有 899 条是 5–6 个词）。
+MUSIC_TAG_MAX = 3
+
+# 主要配器白名单：只收能直接当检索词的具体乐器／编组。风格名（古典、摇滚、
+# 国风）不进——那是「这是什么类型」，不是「用什么乐器」。
+MUSIC_INSTRUMENTS = frozenset({
+    "钢琴", "吉他", "民谣吉他", "电吉他", "贝斯", "萨克斯风", "萨克斯",
+    "琵琶", "二胡", "古筝", "古琴", "竹笛", "箫", "唢呐", "扬琴",
+    "小提琴", "中提琴", "大提琴", "低音提琴", "竖琴", "管风琴", "手风琴",
+    "长笛", "单簧管", "双簧管", "口琴", "手鼓", "战鼓", "定音鼓", "木琴",
+    "马林巴", "弦乐", "弦乐四重奏", "合唱", "合成器", "电子合成器",
+})
+
+# 同族层次词：同一情绪的程度递进（「更空」「渐紧」）。当检索词搜不出东西，
+# 也不该占掉三个名额之一。
+_TIER_WORDS = frozenset({"更压抑", "渐紧", "转沉", "更空", "渐缓", "更冷"})
+
+
+def cap_tags(cue, seg=None, extra=()):
+    """把一段音乐描述收成「最多 3 个标签词」，首词可以是主要配器。
+
+    用户口径（12-04）：最多 3 个；第 1 个可以是主要配器（钢琴、吉他、萨克斯风、
+    琵琶、二胡…），第 2、3 个必须是情绪或氛围词。关键词一多，搜出来的素材
+    就对不上号，推荐等于没有。
+    只保留白名单里的词：情绪/氛围取 MUSIC_MOOD_WORDS，配器取 MUSIC_INSTRUMENTS；
+    其余（织体、声学、文学性描写、层次词）一律丢掉，宁可只剩两个词。
+    """
+    toks = []
+    for src in (cue,) + tuple(extra):
+        for t in re.split("[、,，;；／/\\s]+", str(src or "")):
+            t = t.strip("。.（）()·「」")
+            if t:
+                toks.append(t)
+    if not toks:
+        return ""
+    instr = ""
+    for t in toks:
+        if t in MUSIC_INSTRUMENTS:
+            instr = t
+            break
+    if not instr:
+        bt = str((seg or {}).get("bgm_type") or "").strip()
+        if bt in MUSIC_INSTRUMENTS:
+            instr = bt
+    moods = []
+    for t in toks:
+        if t in _TIER_WORDS or t not in MUSIC_MOOD_WORDS:
+            continue
+        if t not in moods:
+            moods.append(t)
+    tags = (([instr] if instr else []) + moods)[:MUSIC_TAG_MAX]
+    if not tags:
+        # 一个受控词都没有：先把文学性描写剔掉，剩下的前几个词只是兜底；
+        # 全是描写就退到中性词——宁可少说，也不能把一整句比喻当检索词。
+        tags = [t for t in toks if not _is_literary(t)][:MUSIC_TAG_MAX]
+    if not tags:
+        tags = ["中性"]
+    return "、".join(tags)
+
+
+def music_tags(line):
+    """从「（音乐起）：A、B、C（作用域）｜…」里取出标签词列表，供校验用。"""
+    body = str(line or "")
+    body = re.sub(r"^（音乐起）：", "", body)
+    body = re.sub(r"｜.*$", "", body)
+    body = re.sub(r"（[^）]*）", "", body)
+    return [t for t in re.split("[、,，;；\\s]+", body.strip("。 ")) if t]
+
 _LITERARY_PAT = re.compile(
     "像|仿佛|似的|宛如|恍若|不对劲|一凉|喘|压过来|缩|说不出话|说不出|心里|心头"
     "|心口|脸上|脚下|脚底|整个人|一直|不肯|没人|没有|不敢|隔着|坠|往下坠|空气"
@@ -749,7 +820,10 @@ def music_line(seg, card, tone, first=False, text="", vary=0, mood_note="",
         vp = _vary_phrase(1 + (_seed // 7) % (len(_VARY_PHRASES) - 1))
         if vp and vp not in modifier:
             modifier = (modifier + "；" + vp) if modifier else ("；" + vp)
-    parts = ["（音乐起）：" + r["cue"] + modifier]
+    # 标签词收到最多 3 个：cue 里的情绪词优先，scene 修饰与层次词只用来补位，
+    # 且只补受控词。多出来的织体说明宁可丢掉，也不能撑成 6 个词（12-04）。
+    _tags = cap_tags(r["cue"], seg, extra=(modifier, envmod))
+    parts = ["（音乐起）：" + (_tags or r["cue"])]
     # 作用域（角色·描述词）要留：它回答「这段是什么性质」，不是风格说明。
     if scope:
         parts.append("（" + scope + "）")

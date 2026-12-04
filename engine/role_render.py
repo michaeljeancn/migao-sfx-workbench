@@ -496,6 +496,75 @@ def _by_line(comments):
     return out
 
 
+_DLG_OPEN_CH = "“‘「『"
+
+
+def _place_label(node, lab_el, who, colors, W):
+    """把前缀 run 放到**第一处左引号**前，只给引号里的台词上色。
+
+    保真路径（原稿本来就是 docx）从前把前缀一律插在段首：一段「他抬头看了看
+    天，低声道：“走吧。”」整段被当成台词，叙述也跟着染了色，与 txt 源画本的
+    内联写法不一致（用户 12-04 拿两份成品对照指出）。
+    缩进是原稿里的「　　」文字，前缀要落在缩进之后、引号之前。
+    返回 True = 已按内联放好；False = 整段没有引号（内心独白／系统提示），
+    由调用方退回段首。
+    """
+    import copy
+    import xml.etree.ElementTree as ET
+
+    ns = W[1:-1]
+
+    def _styled(src_run, text, fg, bg):
+        """照原 run 复制一份，换成这段文字并加上角色色与字符底纹。"""
+        r = copy.deepcopy(src_run)
+        r.find(W + "t").text = text
+        rpr = r.find(W + "rPr")
+        if rpr is None:
+            rpr = ET.Element(W + "rPr")
+            r.insert(0, rpr)
+        for tag, attrs in (("color", {"val": fg}),
+                           ("shd", {"val": "clear", "color": "auto",
+                                    "fill": bg})):
+            for old in rpr.findall(W + tag):
+                rpr.remove(old)
+            el = ET.SubElement(rpr, W + tag)
+            for k2, v2 in attrs.items():
+                el.set("{%s}%s" % (ns, k2), v2)
+        return r
+
+    fg, bg = (colors or {}).get(who, ("333333", "F2F2F2"))
+    for r in node.findall(W + "r"):
+        ts = r.findall(W + "t")
+        txt = "".join(x.text or "" for x in ts)
+        if txt.lstrip().startswith("【"):
+            return False          # 系统面板：里面的引号是技能名，不内联
+        hits = [txt.find(c) for c in _DLG_OPEN_CH if txt.find(c) >= 0]
+        if not hits:
+            continue
+        k = min(hits)
+        if len(ts) != 1:
+            return False          # 一个 run 里多段 w:t，拆开容易丢格式，退回段首
+        pre, rest = txt[:k], txt[k:]
+        # 只认与左引号配对的那一个右引号：“他说‘走’吧” 不能停在’
+        end = rest.find(_DLG_PAIRS.get(rest[0], "”"))
+        dlg, tail = (rest[:end + 1], rest[end + 1:]) if end >= 0 else (rest, "")
+        ts[0].text = pre
+        cur = list(node).index(r)
+        node.insert(cur + 1, lab_el)
+        cur += 1
+        if dlg:
+            node.insert(cur + 1, _styled(r, dlg, fg, bg))
+            cur += 1
+        if tail:
+            t2 = copy.deepcopy(r)
+            t2.find(W + "t").text = tail
+            node.insert(cur + 1, t2)
+        return True
+    return False
+
+
+_DLG_CLOSE_CH = "”’」』"
+
 def write_painted_docx(script_path, result, out_path, comments=None,
                        actors=None, colors=None, genders=None):
     """复制原稿全部部件，只在每个对白段首放一个着色前缀 run。返回写入数。
@@ -535,7 +604,10 @@ def write_painted_docx(script_path, result, out_path, comments=None,
             if b.get("labeled"):
                 _take_label(node, W)
             continue
-        who = str(b.get("pred") or "").strip()
+        # 与音效标注稿同一口径：pred 没定就用 suggest（role_render.owner_of）。
+        # 从前这里只读 pred，判定期留下的 suggest 被白白丢掉，同一句在画本里
+        # 就成了「未定」、在标注稿里却有名字（12-04 实测 817 行对不上）。
+        who = owner_of(b)
         if not who or who == "未定":
             # 判定期彻底没招的行。从前这里直接跳过，那句对白在画本里就成了
             # 没有前缀的裸段落，配音当它是叙述——整句漏掉（用户 12-01：
@@ -564,7 +636,10 @@ def write_painted_docx(script_path, result, out_path, comments=None,
                 + _prefix_run(lab, who, colors) + "</root>")
         r = list(ET.fromstring(frag))[0]
         ppr = node.find(W + "pPr")
-        node.insert(1 if ppr is not None else 0, r)
+        # 有「叙述 + 引号」的段落：前缀贴到引号前，叙述保持原色；其余（纯对白、
+        # 内心独白）仍放段首。与 txt 源画本同一套位置，两份成品不打架。
+        if not _place_label(node, r, who, colors, W):
+            node.insert(1 if ppr is not None else 0, r)
         inserted += 1
 
     # 批注：只在有内容的段上贴；原稿没有 comments.xml 时整套部件一起补。
@@ -791,22 +866,69 @@ def flat_cast_table(rows, cast=None, colors=None, genders=None,
     return "".join(tbl)
 
 
-def flat_dialogue_p(text, label, fg, bg, c0="", c1=""):
-    """一句对白：整句着色（字符底纹 + 文字同色），前缀加粗紧贴正文。
+_DLG_PAIRS = {"“": "”", "‘": "’", "「": "」", "『": "』"}
+_DLG_OPEN = "".join(_DLG_PAIRS)
+_DLG_CLOSE = "".join(_DLG_PAIRS.values())
 
-    照《完整改稿_对白标注》的写法（用户 12-04 指出三处不对）：
-    · 缩进走段落首行两字，与叙述段对齐——前缀不能顶到左边距；
-    · 前缀后面不留空格，直接接对白（源稿的段首「　　」在这里去掉）；
-    · 底纹是字符底纹（rPr 里的 w:shd，只盖文字），不是段落底纹（会铺满整行）。
-    只给前缀上色又不够——一页十几句对白，谁在说话要看整句的颜色才扫得出来
-    （用户 12-03：「一旦数量多了人是看不过来的」）。
+
+def split_dialogue_spans(text):
+    """把一段话切成 [(是否引号内, 片段)]；没有引号时整段算叙述。
+
+    两条必须守住的边界（12-04 实测各踩过一次）：
+    ① 整段以【开头 = 系统面板（【你使用了0环法术‘抄写术’】），里面的‘’
+      是技能名不是台词，一律不切；
+    ② 引号必须**成对**：“他说‘走’吧” 里的‘’不能提前把“”闭合，
+      否则台词会被切成半句，前缀插进句子中间。
+    """
+    s = str(text or "")
+    if s.lstrip().startswith("【"):
+        return [(False, s)]
+    out, buf, cur = [], [], None
+    for ch in s:
+        if cur is None:
+            if ch in _DLG_PAIRS:
+                if buf:
+                    out.append((False, "".join(buf)))
+                    buf = []
+                cur = ch
+            buf.append(ch)
+        else:
+            buf.append(ch)
+            if ch == _DLG_PAIRS.get(cur):
+                out.append((True, "".join(buf)))
+                buf = []
+                cur = None
+    if buf:
+        out.append((cur is not None, "".join(buf)))
+    return out
+
+def flat_dialogue_p(text, label, fg, bg, c0="", c1=""):
+    """一句对白：前缀紧贴**第一处引号**，只给引号里的台词上色。
+
+    照《完整改稿_对白标注》的实际 run 结构（用户 12-04 拿两份成品对比指出）：
+      ｜　　司祭少年神色呆呆的看着对方的美貌，喃喃自语道：【角色-男】“其实……”
+    叙述文字保持原本黑色，只有台词那几个字上色。从前把前缀顶到段首、整段
+    染色，读起来像是「整段都是这个人说的」——叙述句被算进了台词，配音也
+    分不清哪一句要念（用户：角色标识要对齐台词，不是对齐整段）。
+    · 缩进仍走段落首行两字，与叙述段对齐；段首「　　」在这里去掉；
+    · 前缀后面不留空格；底纹是字符底纹，只盖文字不铺满整行；
+    · 没有引号的对白（内心独白、无引号台词）整段就是台词，前缀贴段首。
     """
     ppr = ('<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>'
            '<w:ind w:firstLineChars="200" w:firstLine="560"/>')
     body = re.sub(r"^[\u3000\s]+", "", str(text or ""))
     head = _flat_run(label, bold=True, color=fg, shd=bg) if label else ""
-    return ('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0 + head
-            + _flat_run(body, color=fg, shd=bg) + c1 + '</w:p>')
+    spans = split_dialogue_spans(body)
+    if not any(q for q, _ in spans):
+        return ('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0 + head
+                + _flat_run(body, color=fg, shd=bg) + c1 + '</w:p>')
+    parts, placed = [], False
+    for quoted, seg in spans:
+        if quoted and not placed:
+            parts.append(head)
+            placed = True
+        parts.append(_flat_run(seg, color=fg, shd=bg) if quoted else _flat_run(seg))
+    return ('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0 + "".join(parts) + c1 + '</w:p>')
 
 
 # 裸着用也说得通的爵位/职务词。它们在名册里同时出现「伯爵」和「卡文迪许伯爵」
@@ -920,7 +1042,7 @@ def write_painted_flat_docx(data, result, out_path, comments=None,
         for p in ch.get("paragraphs") or []:
             text = p.get("clean") or p.get("text") or ""
             b = blocks.get(str(p.get("line"))) or {}
-            who = str(b.get("pred") or "")
+            who = owner_of(b) if isinstance(b, dict) else ""
             onomat = b.get("source") == "拟声"
             if onomat:
                 # 拟声词不是对白：不加前缀、不上角色底色，正文照原样排。原稿自带

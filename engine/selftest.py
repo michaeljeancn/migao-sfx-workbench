@@ -667,6 +667,147 @@ def run_role_colors():
     return ok, n
 
 
+def run_delivery_rules():
+    """出稿四条硬约束：前缀内联、标签词上限、演员别名归一、对白不留空。
+
+    这几条都是 12-04 成品事故的复现点，必须锁死在自检里——上一次坏掉的
+    身份台账 824 行零覆盖，才让假角色名一路走到成品。
+    """
+    print("=== ⑩ 出稿硬约束（前缀位置 / 标签词 / 演员别名 / 对白不留空）===")
+    ok = n = 0
+
+    def check(desc, cond, got=""):
+        nonlocal ok, n
+        n += 1
+        if cond:
+            ok += 1
+            print("[PASS] " + desc, got)
+        else:
+            print("[FAIL] " + desc, got)
+
+    import re
+    import role_render as rr
+    import tone_layer as tl
+    import actor_cast as AC
+
+    # ① 前缀贴在引号前，叙述不上色
+    x = rr.flat_dialogue_p(
+        "司祭少年神色呆呆的看着对方的美貌，喃喃自语道：“其实……男的也不是不行。”",
+        "【司祭少年-男】", "3F5368", "EDF1F5")
+    runs = re.findall(r"<w:r>(?:<w:rPr>(.*?)</w:rPr>)?<w:t[^>]*>(.*?)</w:t>", x, re.S)
+    shaded = [t for r, t in runs if "w:shd" in (r or "")]
+    plain = [t for r, t in runs if "w:shd" not in (r or "")]
+    check("前缀贴在引号前（段首是叙述，不是前缀）",
+          runs and "【" not in runs[0][1] and runs[0][1].startswith("司祭少年"),
+          runs[0][1][:12] if runs else "")
+    check("叙述不上色（只有前缀与台词带底纹）",
+          len(shaded) == 2 and plain and plain[0].startswith("司祭少年"),
+          "上色 %d 段 / 不上色 %d 段" % (len(shaded), len(plain)))
+    check("引号后的叙述也不上色",
+          rr.flat_dialogue_p("“嗯？”德亚疑惑的看向魔女。", "【德亚-男】",
+                             "3F5368", "EDF1F5").count("w:shd") == 2)
+    sysp = rr.flat_dialogue_p("【你使用了0环法术‘抄写术’】",
+                             "【系统-米线-女】", "3F5368", "EDF1F5")
+    check("系统面板不往【】里面插前缀",
+          sysp.count("<w:r>") == 2, sysp.count("<w:r>"))
+    nest = rr.split_dialogue_spans("他说：“他说‘走’吧。”")
+    check("嵌套单引号不会提前闭合",
+          len(nest) == 2 and nest[1][0] and nest[1][1].endswith("”"), nest)
+    check("纯对白（无叙述）前缀在最前",
+          rr.flat_dialogue_p("“嗯？”", "【德亚-男】", "3F5368",
+                             "EDF1F5").startswith("<w:p><w:pPr>"))
+
+    # ①b 同一个位置规则也要覆盖「原稿本来就是 docx」的保真路径
+    import tempfile
+    import zipfile
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    tmp = tempfile.mkdtemp(prefix="sfx_fix_")
+    src = os.path.join(tmp, "src.docx")
+    dst = os.path.join(tmp, "out.docx")
+    NS = ("<w:document xmlns:w=\"%s\"><w:body>" % W)
+    body = ("<w:p><w:r><w:t>第一章 测试</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t xml:space=\"preserve\">　　他抬头看了看天，低声道：“走吧。”</w:t></w:r></w:p>")
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("word/document.xml", NS + body + "<w:sectPr/></w:body></w:document>")
+    res = {"chapters": {"第一章 测试": {
+        "blocks": {"2": {"line": 2, "kind": "dialogue", "pred": "甲",
+                        "source": "规则", "text": "x"}},
+        "cast": [{"name": "甲", "gender": "男"}]}}}
+    rr.write_painted_docx(src, res, dst, actors={"甲": "声一"},
+                          genders={"甲": "男"})
+    fx = zipfile.ZipFile(dst).read("word/document.xml").decode("utf-8")
+    fruns = re.findall(r"<w:r>(?:<w:rPr>(.*?)</w:rPr>)?<w:t[^>]*>(.*?)</w:t>", fx, re.S)
+    fshaded = [t for rp, t in fruns if "w:shd" in (rp or "")]
+    # fruns[0] 是章标题，正文段从 fruns[1] 起
+    check("docx 源：前缀落在缩进之后、引号之前",
+          len(fruns) >= 4 and fruns[1][1].startswith("　　")
+          and "【" not in fruns[1][1] and fruns[2][1].startswith("【"),
+          [t[:14] for rp, t in fruns])
+    check("docx 源：叙述不上色，只染引号里的台词",
+          fshaded == ["【甲-声一-男】", "“走吧。”"], fshaded)
+
+    # ② 标签词最多 3 个；首位可配器，其余必须是情绪/氛围词
+    long_cue = "惶恐、阴冷；辽阔、苍茫；更空"
+    got = tl.cap_tags(long_cue)
+    check("6 个词的旧 cue 收到 3 个以内", len(tl.music_tags("（音乐起）：" + got)) <= 3, got)
+    check("层次词不当检索词", "更空" not in got, got)
+    got2 = tl.cap_tags("肃穆、庄严；神圣、崇敬", {"bgm_type": "钢琴"})
+    tags2 = tl.music_tags("（音乐起）：" + got2)
+    check("首位可以用主要配器", tags2 and tags2[0] == "钢琴", got2)
+    check("第 2、3 位都是情绪/氛围词",
+          all(t in tl.MUSIC_MOOD_WORDS for t in tags2[1:]), tags2)
+    bad = tl.cap_tags("温暖的钢琴像水一样漫过来，压得人喘不过气")
+    check("文学性描写不放行（退到中性词）",
+          not tl._is_literary(bad) and len(tl.music_tags("（音乐起）：" + bad)) == 1, bad)
+
+    # ③ 演员分配按别名表归一：写简称能落到全名那个人身上
+    idx = {"德亚.卡文迪许": {"level": "主角", "gender": "男"},
+           "卡米尔": {"level": "主角", "gender": "女"}}
+    amap = {"德亚": {"to": "德亚.卡文迪许", "src": "auto", "why": "西式全名"}}
+    got3 = AC.expand({"德亚": "米糕", "卡米尔": "米线"}, idx, aliases=amap)
+    check("写简称「德亚」能对到「德亚.卡文迪许」",
+          got3.get("德亚.卡文迪许") == "米糕", got3)
+    check("对不上的角色不会被硬塞演员",
+          AC.expand({"不存在的人": "甲"}, idx, aliases=amap) == {})
+
+    # ④ 兜底：任何对白都不能留空
+    import role_assign as RA
+    paras = []
+    blocks = {}
+    for i in range(6):
+        kind = "dialogue" if i in (1, 2, 4) else "narration"
+        paras.append({"kind": kind, "text": "“第%d句”" % i, "line": i})
+        blocks[i] = {"line": i, "kind": kind, "pred": "甲" if i == 1 else RA.UNK,
+                     "suggest": RA.UNK, "source": "未定", "text": "“第%d句”" % i}
+    st = {}
+    RA._fill_unowned(paras, blocks, st, set())
+    left = [i for i, b in blocks.items()
+            if b["kind"] == "dialogue" and b["pred"] == RA.UNK]
+    check("无主对白全部接上最近说话人", not left, "剩余 %d 条" % len(left))
+    check("兜底结果记了低置信来源", blocks[2].get("source") in ("接续", "后接", "兜底"),
+          blocks[2].get("source"))
+
+    # ④b 身份词清理把 pred 打回未定之后，终补必须再补一遍并补回名单
+    res = {"t": {
+        "cast": [{"name": "甲", "level": "主角"}],
+        "blocks": {
+            "1": {"line": 1, "kind": "dialogue", "pred": "甲", "suggest": "甲", "source": "规则"},
+            "2": {"line": 2, "kind": "dialogue", "pred": "未定", "suggest": "卫兵", "source": "未定"},
+            "3": {"line": 3, "kind": "dialogue", "pred": "未定", "suggest": "未定", "source": "未定"},
+            "4": {"line": 4, "kind": "narration", "pred": "未定", "suggest": "未定", "source": "未定"}}}}
+    st2 = {}
+    RA._final_fill(res, st2)
+    bl = res["t"]["blocks"]
+    check("终补：suggest 提成 pred", bl["2"]["pred"] == "卫兵", bl["2"]["pred"])
+    check("终补：仍空的接最近说话人", bl["3"]["pred"] == "卫兵", bl["3"]["pred"])
+    check("终补：补位名字回到角色表",
+          "卫兵" in {e["name"] for e in res["t"]["cast"]},
+          [e["name"] for e in res["t"]["cast"]])
+    check("终补：叙述段不受影响", bl["4"]["pred"] == "未定", bl["4"]["pred"])
+
+    print(f"小计：{ok}/{n} 通过\n")
+    return ok, n
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -677,9 +818,10 @@ def main():
     o, p = run_bgm_env_boundary()
     q, r = run_human_review_learn()
     s1, s2 = run_role_colors()
+    t1, t2 = run_delivery_rules()
     run_book_snapshots()
-    passed, total = (a + c + e + g + i + m + o + q + s1,
-                     b + d + f + h + k + n + p + r + s2)
+    passed, total = (a + c + e + g + i + m + o + q + s1 + t1,
+                     b + d + f + h + k + n + p + r + s2 + t2)
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

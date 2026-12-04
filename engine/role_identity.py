@@ -1,0 +1,824 @@
+# -*- coding: utf-8 -*-
+"""角色身份台账：全书唯一的事实来源。
+
+以前的做法是「每一句各自猜一个人名」——规则猜、模型猜、交替猜、猜不出就落
+一个待定名；猜完再在事后用别名表、特征合并、身份词唯一化这些补丁把同一个人
+缝回去。补丁一层层加，规则就再也说不清：同一个「神秘少女」，在不同环节既可
+能是三个人，也可能一个人都不是（12-04 第 19 章：她的两句被标给了旁边一声
+不吭的拉弥娅）。
+
+这一层把归属变成一件事：**台账**。
+
+  · 从第一章起，按行号顺序往下走；
+  · 每章先认出「本章出场的人」：有真名的按真名，没有真名的按原文写的外貌、
+    身份、环境指称各立一条；
+  · 每一句对白必须落到某一条上——落不上就当场按指称立一条，绝不留空；
+  · 后面章节出现真名、或出现指向同一个人的别的身份，就把这条改名并合并；
+    条目里的引用存的是 id，不是名字，所以前面几十章的对白会自动跟着改；
+  · 显示名 = 真名；没有真名 = 第一次出现的可区分指称（再没有才用环境指称）。
+
+判定「两处指称是同一个人」只用三条可解释的规则，不靠模型猜：
+  ① 同样的特征（银发 / 司祭 / 独眼）——特征词重合即同一人；
+  ② 裸指称（少女 / 少年 / 他）沿「焦点」回溯，只看性别与类属相容的那一条；
+  ③ 明写等同（「这个少年的耳朵是尖的……这是一只高等精灵」）——后者并入前者。
+
+模型能做的只有一件事：在两三条候选里挑一条，且必须给得出原文依据。模型说
+「都是同一个人」这种整体聚类，实测不可靠（12-04：hy4-flash 与 deepseek 都把
+拉弥娅并进了少女组，而原文写着拉弥娅「不发一言」），所以这里不采用。
+"""
+
+import re
+
+VERSION = 1
+
+TALK = ("dialogue", "mixed", "inner", "speech_cont")
+
+# 人形名词尾：长的排前面，剥掉它剩下的才是「这个人的特征」。
+_HEAD = ("中年人", "年轻人", "男人", "女人", "少年", "少女", "青年", "老者",
+         "老人", "老头", "男子", "女子", "身影", "汉子", "大汉", "壮汉",
+         "姑娘", "婆婆", "妇人", "女孩", "男孩", "孩童", "孩子", "家伙", "人")
+
+# 身份称呼：本身就能当指称用（司祭少年 / 高等精灵 / 精灵先生）。
+_IDENT = ("大主教", "红衣主教", "司祭", "祭司", "司铎", "神父", "主教", "牧师",
+          "修士", "修女", "侍从", "侍女", "仆从", "管家", "车夫", "守卫",
+          "卫兵", "士兵", "水手", "商人", "摊主", "工匠", "学徒", "酒保",
+          "掌柜", "传令兵", "副官", "书记官", "法师", "骑士", "贵族", "精灵",
+          "矮人", "兽人", "亡灵", "骷髅", "魔女", "女巫", "教宗", "教皇",
+          "国王", "女王", "公主", "王子", "伯爵", "子爵", "男爵", "公爵")
+
+# 只收性别无歧义的人形名词：用它们判断「这个裸指称能不能指那条」。
+_CLS = {}
+for _w in ("少女", "女孩", "女子", "女人", "姑娘", "妇人", "修女", "侍女",
+           "魔女", "女巫", "女王", "公主", "婆婆", "老太"):
+    _CLS[_w] = "女"
+for _w in ("少年", "男孩", "男子", "男人", "汉子", "大汉", "壮汉", "老头",
+           "老者", "老人", "修士", "司祭", "神父", "国王", "王子", "伯爵"):
+    _CLS[_w] = "男"
+
+# 显著的「可区分特征」：发色、瞳色、衣着、身体标记、种族/职业。同类词才算
+# 同一人；「娇小」「神秘」「秀丽」这种泛形容不算——它们能形容任何人。
+_FEAT_RX = re.compile(
+    r"(银白|雪白|乌黑|金黄|花白|红|黑|白|银|金|青|灰|绿|蓝|紫|褐|棕|粉)"
+    r"(?:色)?(?:的)?(?:长|短|卷|直|披肩)?(?:发|须)"
+    r"|(?:独眼|独臂|断臂|断腿|跛脚|疤脸|刀疤|纹身|光头|秃头)")
+_FEAT_IDENT = re.compile("|".join(_IDENT))
+# 「有着…的」「穿着一身…的」这类出场描写
+_INTRO_RX = re.compile(
+    r"(?:有着|长着|生着|披着|穿着|身穿|身披|一身|戴着|手持|拄着|裹着)"
+    r"[^。！？]{1,18}?的([^\s，。！？、：；“”]{2,12})")
+
+
+def _clean(s):
+    return re.sub(r"[\s\u3000]+", "", s or "")
+
+
+def _head(s):
+    """剥掉人形名词尾，返回 (特征部分, 词尾)。"""
+    for h in _HEAD:
+        if s.endswith(h):
+            return s[:-len(h)], h
+    return "", ""
+
+
+def _feats(s):
+    """可区分特征集：发色/瞳色/标记 + 身份词 + 有实义的修饰语。"""
+    s = _clean(s)
+    out = set()
+    for m in _FEAT_RX.finditer(s):
+        out.add(m.group(0).replace("色", ""))
+    for m in _FEAT_IDENT.finditer(s):
+        out.add(m.group(0))
+    core, _h = _head(s)
+    for w in ("司祭", "精灵", "魔女", "法师", "骑士"):
+        if w in s:
+            out.add(w)
+    return out
+
+
+def _cls_of(s):
+    """性别/类属：只认无歧义的人形名词。"""
+    for h in _HEAD:
+        if s.endswith(h):
+            return _CLS.get(h, "")
+    for w in _IDENT:
+        if w in s:
+            return _CLS.get(w, "")
+    return ""
+
+
+def _bare_ident(s):
+    """整个词就是一个身份称呼（司祭/魔女/守卫），不是名字。"""
+    return _clean(s) in _IDENT
+
+
+def _ident_of(s):
+    """身份词：司祭 / 精灵 / 守卫。"""
+    for w in _IDENT:
+        if w in s:
+            return w
+    return ""
+
+
+# ---------------------------------------------------------------- 条目
+
+class Entry(object):
+    __slots__ = ("id", "name", "surf", "feats", "cls", "ident", "desc",
+                 "first", "chapters", "lines", "merged_into")
+
+    def __init__(self, eid, desc, line):
+        self.id = eid
+        self.name = ""          # 真名；空＝还没有真名
+        self.surf = {desc} if desc else set()
+        self.feats = _feats(desc) if desc else set()
+        self.cls = _cls_of(desc) if desc else ""
+        self.ident = _ident_of(desc) if desc else ""
+        self.desc = desc        # 第一次出现时原文怎么写的
+        self.first = (line, desc)
+        self.chapters = []
+        self.lines = 0
+        self.merged_into = None
+
+    def display(self):
+        """显示名：真名优先；没有真名就用第一次出现的可区分指称。"""
+        return self.name or self.desc
+
+    def add_surface(self, s):
+        if s and len(s) <= 12:
+            self.surf.add(s)
+        for f in _feats(s or ""):
+            self.feats.add(f)
+        if not self.cls:
+            self.cls = _cls_of(s or "")
+        if not self.ident:
+            self.ident = _ident_of(s or "")
+
+    def as_dict(self):
+        return {"id": self.id, "name": self.name, "display": self.display(),
+                "desc": self.desc, "surfaces": sorted(self.surf),
+                "feats": sorted(self.feats), "cls": self.cls,
+                "chapters": self.chapters, "lines": self.lines,
+                "first": self.first}
+
+
+class Ledger(object):
+    """一本书的台账。条目 id 稳定，合并只改指针，不改引用。"""
+
+    def __init__(self):
+        self.entries = []       # 按建立顺序
+        self._by_surf = {}
+        self._by_feat = {}
+        self.merges = 0
+
+    # -- 查 ---------------------------------------------------------
+    def alive(self, e):
+        while e.merged_into is not None:
+            e = e.merged_into
+        return e
+
+    def find_surface(self, s):
+        e = self._by_surf.get(_clean(s))
+        return self.alive(e) if e else None
+
+    def find_feats(self, feats, cls=""):
+        """特征重合最多、且不冲突的那一条。"""
+        best, best_n = None, 0
+        for f in feats:
+            for e in self._by_feat.get(f, ()):
+                e = self.alive(e)
+                if e.name and not e.desc:
+                    pass
+                if cls and e.cls and cls != e.cls and not (e.feats & feats):
+                    continue
+                n = len(feats & e.feats)
+                if n > best_n:
+                    best, best_n = e, n
+        return best
+
+    def new(self, desc, line):
+        e = Entry(len(self.entries) + 1, desc, line)
+        self.entries.append(e)
+        for s in e.surf:
+            self._by_surf.setdefault(s, e)
+        for f in e.feats:
+            self._by_feat.setdefault(f, []).append(e)
+        return e
+
+    def rename(self, e, name):
+        """给条目一个真名（原来只有指称）。改名不动 id。"""
+        e = self.alive(e)
+        if not name or e.name == name:
+            return e
+        other = self.find_surface(name)
+        if other is not None and other is not e:
+            return self.merge(e, other)
+        e.name = name
+        e.add_surface(name)
+        self._by_surf[name] = e
+        for f in _feats(name):
+            self._by_feat.setdefault(f, []).append(e)
+        return e
+
+    def merge(self, a, b):
+        """b 并入 a（a 保留 id 与显示名）。"""
+        a, b = self.alive(a), self.alive(b)
+        if a is b:
+            return a
+        keep, drop = a, b
+        if not keep.name and drop.name:
+            keep.name = drop.name
+            keep.desc = keep.desc or drop.desc
+        if not keep.cls:
+            keep.cls = drop.cls
+        if not keep.ident:
+            keep.ident = drop.ident
+        keep.surf |= drop.surf
+        keep.feats |= drop.feats
+        keep.lines += drop.lines
+        drop.merged_into = keep
+        drop.lines = 0
+        for s in keep.surf:
+            self._by_surf[s] = keep
+        for f in keep.feats:
+            self._by_feat.setdefault(f, []).append(keep)
+        self.merges += 1
+        return keep
+
+
+# 场景指称：没有外貌、也没有名字时，用「哪儿 + 什么身份」立一条。
+# 「神殿里…」「落日女士的神殿」→「神殿监视者」这种叫法，原文可能通篇不写名字。
+_PLACE = ("神殿", "教堂", "大厅", "走廊", "庭院", "花园", "牢房", "地牢", "马车",
+          "酒馆", "集市", "城墙", "城门", "书房", "卧室", "厨房", "码头", "船",
+          "森林", "洞穴", "塔楼", "祭坛", "广场", "营帐", "军帐")
+_ROLE = ("监视者", "守卫", "侍者", "掌事", "主事", "执事", "主持", "祭司",
+         "司祭", "声音", "众人")
+
+
+def scene_desc(text):
+    """从叙述里拼一个场景指称：「神殿」+「监视者」→「神殿监视者」。"""
+    t = _clean(text)
+    place = ""
+    for w in _PLACE:
+        if w in t:
+            place = w
+            break
+    if not place:
+        return ""
+    for w in _ROLE:
+        if w in t:
+            return place + w
+    return place + "中的声音"
+
+
+# ---------------------------------------------------------------- 指称抽取
+
+_SUBJ_SPLIT = re.compile(r"[，,。！？；：\s]")
+_THOUGHT = re.compile(r"^[‘'“\"]{0,2}[‘']")
+# 「人」「身影」「家伙」太泛：任何句子都能撞上，不能拿来认主语。
+_VAGUE = ("人", "身影", "家伙")
+_TERMS = tuple(sorted({w for w in tuple(_HEAD) + tuple(_IDENT)
+                       if w not in _VAGUE}, key=len, reverse=True))
+_LEAD = re.compile(r"^(?:这时|此时|然后|随后|于是|而|但|却|便|就|又|也|只|"
+                   r"那个|这个|那位|这位|一位|一个|两个|几个|某个)+")
+
+
+def subject_phrase(action_text):
+    """引导语里的主语：「少女檀口微张，首先开口道：」→「少女」。
+
+    取第一个小句里**最早出现**的人形名词或身份词，连同它前面的修饰一起算：
+    「神秘的少女碧青石般的美眸突然望向德亚」→「神秘的少女」；
+    「那个年轻司祭这时才像是慢半拍一样」→「年轻司祭」。
+
+    不取整句作主语：句子后半是动作和宾语，混进来就成了不存在的指称。
+    「德亚的话无疑更让人有信任感」这种没有术语的句子直接返回空——它不是
+    一句引导语，落名交给焦点。
+    """
+    t = _clean(action_text)
+    if not t:
+        return ""
+    first = _SUBJ_SPLIT.split(_LEAD.sub("", t))[0]
+    best = None
+    for term in _TERMS:
+        i = first.find(term)
+        if i < 0 or i > 6:
+            continue
+        j = i + len(term)
+        # 「少年司祭」= 人形名词再缀一个身份词，取全
+        for t2 in _IDENT:
+            if first[j:j + len(t2)] == t2:
+                j += len(t2)
+                break
+        cand = first[:j]
+        if best is None or i < best[0] or (i == best[0] and len(cand) > len(best[1])):
+            best = (i, cand)
+    return best[1] if best else ""
+
+
+def intro_phrases(text):
+    """叙述里的出场描写：「有着一头华丽银白色长发的少年」→「银发少年」。"""
+    out = []
+    t = _clean(text)
+    for m in _INTRO_RX.finditer(t):
+        tail = m.group(1)
+        core = m.group(0)
+        head = ""
+        for h in _HEAD:
+            if tail.endswith(h):
+                head = h
+                break
+        if not head:
+            continue
+        color = _FEAT_RX.search(core)
+        if color:
+            c = color.group(0)
+            c = c.replace("银白", "银").replace("雪白", "白").replace("乌黑", "黑")
+            c = re.sub(r"(色)?(的)?(长|短|卷|直|披肩)?(发|须)$", "", c)
+            out.append(c + "发" + head)
+        else:
+            ident = _FEAT_IDENT.search(core)
+            if ident:
+                out.append(ident.group(0) + head)
+    return out
+
+
+_INTRO1 = re.compile(r"我(?:叫做|叫|名叫|名字是|名字叫)\s*([^\s，。！？、；“”]{2,8})")
+_INTRO2 = re.compile(
+    r"我(?:就)?是\s*([\u4e00-\u9fa5]{1,4}(?:[.·•][\u4e00-\u9fa5]{1,8}){1,2})")
+_INTRO_BAD = re.compile(r"^(?:一个|个|你们|你|他|她|这|那|谁|什么|法师|骑士|男人|女人)")
+
+
+def self_intro(speech):
+    """台词里自报的名字：「我是亚伯.杜瓦尔」→「亚伯.杜瓦尔」。
+
+    只认带间隔号的姓名，或「我叫X」这种明确句式——「我是一个法师」不是名字。
+    """
+    t = _clean(speech)
+    if not t:
+        return ""
+    m = _INTRO2.search(t)
+    if m and not _INTRO_BAD.match(m.group(1)):
+        return m.group(1)
+    m = _INTRO1.search(t)
+    if m and not _INTRO_BAD.match(m.group(1)):
+        return m.group(1)
+    return ""
+
+
+def _short(n):
+    """姓名简称：德亚.卡文迪许 → 德亚。原文多数时候只写名。"""
+    for sep in (".", "·", "•"):
+        if sep in (n or ""):
+            head = n.split(sep)[0]
+            return head if len(head) >= 2 else n
+    return n
+
+
+_CLAUSE = re.compile(r"[，,。！？；：\s]+")
+_SAY = re.compile(r"道|说|问|答|喊|叫|笑道|冷笑|开口|低语|喃喃|冷哼|怒吼|沉声|"
+                  r"轻声道|出声|补充|解释|自语")
+
+
+def speaker_subject(act, names):
+    """引导语里「谁在说话」：只看说话动词所在那一小句的主语。
+
+    「德亚认真的聆听着，只听拉弥娅道：」——整句里第一个出现的人名是德亚，
+    但说话的是拉弥娅。取全句第一个名字就会把两个人的台词对调（12-04 实测
+    第 244 章、第 231 章都是这么错的）。所以：
+      ① 找到最后一个说话动词；
+      ② 在它所在的小句里取主语；那一句没有主语，就往回找最近一个有小句主语的；
+      ③ 一句都没有，才退回整句的第一个名字。
+    """
+    t = _clean(act)
+    if not t:
+        return ""
+    cls = [c for c in _CLAUSE.split(t) if c]
+    if not cls:
+        return ""
+    vi = None
+    for i, c in enumerate(cls):
+        if _SAY.search(c):
+            vi = i
+    order = list(range(vi, -1, -1)) if vi is not None else list(range(len(cls)))
+    order += [i for i in range(len(cls)) if i not in order]
+    for i in order:
+        c = cls[i]
+        # 只认出现在小句开头附近的人名：句中的名字多是宾语（「用手指着德亚」），
+        # 拿它当主语会把两个人的台词对调。开头没有名字就继续看描写/身份。
+        for h in named_in(c, names):
+            if c.find(h) <= 4 or c.find(_short(h)) <= 4:
+                return h
+        ph = intro_phrases(c)
+        if ph:
+            return ph[0]
+        sp = subject_phrase(c)
+        if sp:
+            return sp
+    for c in cls:
+        hit = named_in(c, names)
+        if hit:
+            return hit[0]
+    return ""
+
+
+def named_in(text, names):
+    """原句里出现的已知真名（长的优先，避免「亚伯」抢「亚伯.杜瓦尔」）。
+
+    同时认简称：原文写「德亚」的地方不会写全名「德亚.卡文迪许」，只比全名
+    等于永远认不出主角——第 19 章的视角人物因此判空，内心独白全落到别人身上。
+    """
+    t = text or ""
+    hit = [n for n in names if n and (n in t or _short(n) in t)]
+    hit.sort(key=len, reverse=True)
+    out = []
+    for n in hit:
+        if any(n in o and n != o for o in out):
+            continue
+        out.append(n)
+    return out
+
+
+# ---------------------------------------------------------------- 逐章解析
+
+class ChapterScan(object):
+    """一章的前向扫描：给出每句对白落在台账哪一条上。"""
+
+    def __init__(self, ledger, title, names, muted=None):
+        self.L = ledger
+        self.title = title
+        self.names = list(names or [])
+        self.muted = set(muted or ())
+        self.focus = []          # 焦点栈：最近出场的主体，栈顶最新
+        self.by_line = {}        # line -> {"entry": Entry, "conf": 确定/推断, "ev": str}
+        self.last = None         # 本章最近一个确定的说话人
+        self.pov = None          # 本章视角人物：叙述里出现最多的名字
+
+    # -- 焦点 -------------------------------------------------------
+    def _push(self, e):
+        if e is None:
+            return
+        self.focus = [x for x in self.focus if x is not e]
+        self.focus.append(e)
+
+    def _from_focus(self, want_cls="", want_head=""):
+        for e in reversed(self.focus):
+            e = self.L.alive(e)
+            if want_cls and e.cls and e.cls != want_cls:
+                continue
+            if want_head and e.desc and not e.desc.endswith(want_head) and \
+                    not any(s.endswith(want_head) for s in e.surf):
+                continue
+            return e
+        return None
+
+    # -- 指称 → 条目 ------------------------------------------------
+    def resolve(self, phrase, line, allow_new=True):
+        """把一个指称落到台账条目上。返回 (entry, conf, why)。"""
+        p = _clean(phrase)
+        if not p:
+            return None, "", ""
+        # ① 真名
+        if p in self.names:
+            e = self.L.find_surface(p) or self.L.new(p, line)
+            e.add_surface(p)
+            self.L.rename(e, p)
+            return self.L.alive(e), "确定", "原文名字"
+        # ② 同名（以前记过的同一个指称）
+        e = self.L.find_surface(p)
+        if e is not None:
+            return e, "确定", "同一指称"
+        # ③ 特征重合：银发少女 / 银发少年 / 高等精灵
+        feats = _feats(p)
+        if feats:
+            e = self.L.find_feats(feats, _cls_of(p))
+            if e is not None and (feats & e.feats):
+                e.add_surface(p)
+                return e, "确定", "特征相同（%s）" % "、".join(sorted(feats & e.feats))
+        # ④ 身份词：司祭少年 / 那个年轻司祭 / 高等精灵
+        ident = _ident_of(p)
+        if ident:
+            cand = [x for x in self.L.entries
+                    if self.L.alive(x) is x and ident in x.surf | x.feats]
+            if len(cand) == 1:
+                e = cand[0]
+                e.add_surface(p)
+                return e, "确定", "身份相同（%s）" % ident
+        # ⑤ 裸指称/泛修饰：沿焦点回溯，只看性别相容的那条
+        core, head = _head(p)
+        if head:
+            e = self._from_focus(_cls_of(p), head)
+            if e is not None:
+                e.add_surface(p)
+                return e, "推断", "沿焦点（%s）" % head
+            e = self._from_focus("", head)
+            if e is not None:
+                e.add_surface(p)
+                return e, "推断", "沿同类焦点（%s）" % head
+        elif p in ("他", "她"):
+            e = self._from_focus("男" if p == "他" else "女")
+            if e is not None:
+                return e, "推断", "代词"
+        if not allow_new:
+            return None, "", ""
+        e = self.L.new(p, line)
+        return e, "确定", "新出现的指称"
+
+    # -- 段落 -------------------------------------------------------
+    def scan(self, paras, blocks):
+        # 视角人物：叙述里出现最多的名字。内心独白没有引导语，只能归他——
+        # 「拉弥娅也是安安静静站在一旁」这种叙述提及不是视角转换（12-04：
+        # 第 19 章三句内心独白被顺着焦点判给了拉弥娅）。
+        cnt = {}
+        for p in paras:
+            if (p.get("kind") or "") not in ("narration", "mixed"):
+                continue
+            for nm in named_in(p.get("clean") or "", self.names):
+                if nm not in self.muted:
+                    cnt[nm] = cnt.get(nm, 0) + 1
+        if cnt:
+            self.pov = max(cnt.items(), key=lambda kv: kv[1])[0]
+        self.rec = {}
+        for _ln, _b in (blocks or {}).items():
+            if isinstance(_b, dict) and _b.get("line") is not None:
+                self.rec[_b["line"]] = _b
+        for i, p in enumerate(paras):
+            kind = p.get("kind") or ""
+            line = p.get("line")
+            if kind == "system":
+                continue
+            act = p.get("action_text") or ""
+            text = p.get("clean") or p.get("text") or ""
+            # 1) 叙述里的出场描写与新名字：更新焦点
+            if kind == "narration":
+                for nm in named_in(text, self.names):
+                    e = self.L.find_surface(nm) or self.L.new(nm, line)
+                    e.add_surface(nm)
+                    self.L.rename(e, nm)
+                    # 原文明写他这一段不说话（「拉弥娅…不发一言」）：在场，但不进
+                    # 焦点——否则下一句的「少女」会被顺着焦点落到他身上（就是
+                    # 12-04 第 19 章那处错标）。
+                    if nm not in self.muted:
+                        self._push(self.L.alive(e))
+                for ph in intro_phrases(text):
+                    e, _c, _w = self.resolve(ph, line)
+                    if e is not None:
+                        self._push(e)
+                continue
+            if kind not in TALK:
+                continue
+            if p.get("speech_kind") == "onomat":
+                continue
+            # 2) 说话行：先看引导语主语，再退回焦点
+            if self._is_mute_line(act):
+                continue
+            # 台词里报了名字（「我是亚伯.杜瓦尔」「我叫X」）：这是这个人自己说的，
+            # 排在一切推断之前，也算台账里最硬的一条证据。
+            said = self_intro(p.get("speech_text") or "")
+            if said:
+                e = self.L.find_surface(said) or self.L.new(said, line)
+                e.add_surface(said)
+                self.L.rename(e, said)
+                self.by_line[line] = {"entry": self.L.alive(e), "conf": "确定",
+                                      "ev": "本人自报姓名", "subj": said}
+                self.last = self.L.alive(e)
+                self.by_line[line]["entry"].lines += 1
+                self._push(self.L.alive(e))
+                continue
+            # 「有着一头华丽银白色长发的少年，他并不生气…温和笑道：」——主语是
+            # 一句出场描写，取不到紧凑指称；先按「颜色+毛发+人形名词」重组。
+            subj = speaker_subject(act, self.names)
+            ent, conf, why = None, "", ""
+            if subj:
+                ent, conf, why = self.resolve(subj, line)
+            if ent is None:
+                # 续行一定是上一句的说话人；纯对白是「谁在说」，没有引导语时
+                # 只能认焦点；内心独白归视角人物。
+                # 单引号包起来的是心里话（原文习惯）：归视角人物，不归焦点。
+                # 「'两人都是神职人员……'」——这一段是德亚在想，顺着焦点会判给
+                # 旁边站着的拉弥娅（12-04 第 19 章）。
+                thought = _THOUGHT.match(text.lstrip()) or kind == "inner"
+                if kind == "speech_cont":
+                    ent, conf, why = self.last, "确定", "续上一句"
+                elif thought and self.pov:
+                    ent = self.L.find_surface(self.pov)
+                    if ent is None:
+                        ent = self.L.new(self.pov, line)
+                        self.L.rename(ent, self.pov)
+                    ent, conf, why = ent, "推断", "视角人物"
+                if ent is None:
+                    ent, conf, why = self._from_focus(), "推断", "焦点"
+                if ent is None:
+                    ent, conf, why = self.last, "推断", "上一说话人"
+                if ent is None:
+                    # 台账之外已经有人给过归属（规则/模型）：沿用，并登记进台账，
+                    # 后面「续上一句」「同一个人」才接得上。
+                    prev = str((self.rec.get(line) or {}).get("pred") or "")
+                    if prev and prev != "未定":
+                        ent, conf, why = self.resolve(prev, line)
+                        conf, why = "推断", "沿用已有归属"
+            if ent is None:
+                continue
+            ent = self.L.alive(ent)
+            ent.lines += 1
+            if self.title not in ent.chapters:
+                ent.chapters.append(self.title)
+            self.by_line[line] = {"entry": ent, "conf": conf, "ev": why,
+                                  "subj": subj or "", "act": act}
+            self.last = ent
+            if self.muted and ent.name in self.muted:
+                # 原文明写他这一段不发一言：不算他说的，撤掉
+                ent.lines -= 1
+                del self.by_line[line]
+                continue
+            self._push(ent)
+
+    @staticmethod
+    def _is_mute_line(act):
+        return False
+
+
+# ---------------------------------------------------------------- 对外
+
+def build(result, data=None, log=None):
+    """建台账并把归属写回结果。返回 {"entries", "stats"}。
+
+    写回口径：
+      · 台账给「确定」→ 覆盖 pred（源：指代）；
+      · 台账给「推断」且这块原本没归属 → 补上（源：指代推断）；
+      · 台账给「推断」但原本有归属 → 保留原判，只记条目 id（合并时一起改）；
+      · 台账也落不上的对白 → 按本章场景立一条，保证没有空行。
+    """
+    chapters = (result or {}).get("chapters") or {}
+    L = Ledger()
+    stats = {"entries": 0, "filled": 0, "override": 0, "merged": 0,
+             "unresolved": 0}
+    paras_by_title = {}
+    if data is not None:
+        for ch in data.get("chapters") or []:
+            paras_by_title[ch.get("title")] = ch.get("paragraphs") or []
+
+    for title, ch in chapters.items():
+        blocks = ch.get("blocks") or {}
+        paras = paras_by_title.get(title) or _paras_from_blocks(blocks)
+        names = [e.get("name") for e in (ch.get("cast") or []) if e.get("name")]
+        # 身份词（司祭/魔女/伯爵）不是真名：它在叙述里到处都是，当名字用会把
+        # 别人的对白吸过来（12-04 第 20 章整章被判给「司祭」）。
+        names = [n for n in names if n not in ("系统",) and not _bare_ident(n)]
+        scan = ChapterScan(L, title, names)
+        # 上一章在场的人：本章继续在场（作者常整章只写「少年」）
+        scan.scan(paras, blocks)
+        for ln, b in blocks.items():
+            if not isinstance(b, dict):
+                continue
+            if b.get("kind") not in TALK:
+                continue
+            got = scan.by_line.get(b.get("line"))
+            cur = str(b.get("pred") or "")
+            cur = "" if cur in ("", "未定") else cur
+            sug = str(b.get("suggest") or "")
+            sug = "" if sug in ("", "未定") else sug
+            if got is None:
+                continue
+            e = got["entry"]
+            b["eid"] = e.id
+            disp = e.display()
+            # 改写已有归属只有一种情况站得住：**引导语里写明了是谁，而原判那个人
+            # 在这句引导语里根本没出现**。那是原文与判断直接矛盾，不是两个猜测
+            # 对冲（第 19 章：「神秘的少女……笑着道」判给拉弥娅，可这一句里没有
+            # 拉弥娅，而原文上一段刚写她「不发一言」）。
+            # 反过来，只要原判的人在这句里出现过——哪怕只是宾语——就不动：那是
+            # 有原文依据的判断，台账没有资格拿一个指代推断盖掉它。12-04 我上一版
+            # 不分青红皂白地盖，把「只听拉弥娅道」判成了德亚，改了 1693 行。
+            old_pick = cur or sug
+            _act = got.get("act") or ""
+            conflict = (bool(got.get("subj")) and got["conf"] == "确定"
+                        and got.get("ev") in ("原文名字", "特征相同", "身份相同",
+                                              "同一指称", "本人自报姓名")
+                        and bool(old_pick) and old_pick not in ("未定", "系统")
+                        and _clean(old_pick) not in _clean(_act)
+                        and _short(_clean(old_pick)) not in _clean(_act))
+            if conflict:
+                # 只登记，不改。原文与判断矛盾时，谁对不是我一个人拍脑袋定的：
+                # 记下这一行、原判、以及引导语里写的说话人，交给人确认。
+                # 12-04 上一版就是在这里直接覆盖，一次改错 1693 行。
+                b["conflict"] = {"picked": old_pick, "text_says": disp,
+                                 "ev": got["ev"], "act": _act[:80]}
+                stats["conflict"] = stats.get("conflict", 0) + 1
+            if not cur and not sug:
+                # 只在**两个字段都空**时才补：模型已经给了建议的行，说明证据链
+                # 还在，补上一句焦点推断只会把它盖掉（实测会改写 4500 行）。
+                b["pred"] = disp
+                b["source"] = "指代"
+                b["why"] = got["ev"]
+                stats["filled"] += 1
+        # 最后一档：本章一句都没落上的纯对白（没有引导语、没有焦点），按本章
+        # 场景立一条「哪儿 + 什么身份」的指称。宁可给他一个「神殿中的声音」，
+        # 也不能让这一行在标注稿里变成没有前缀的裸段落——那是配音直接漏掉一句。
+        _pool = _scene_entries(scan, paras, title, L)
+        _prev = None
+        _k = 0
+        for ln, b in blocks.items():
+            if not isinstance(b, dict) or b.get("kind") not in TALK:
+                continue
+            if b.get("source") == "拟声":
+                continue
+            p0 = str(b.get("pred") or "")
+            s0 = str(b.get("suggest") or "")
+            if p0 not in ("", "未定") or s0 not in ("", "未定"):
+                continue
+            if not _pool:
+                _nm = "不明身份的声音"
+                _scene = L.find_surface(_nm) or L.new(_nm, b.get("line"))
+            elif len(_pool) == 1:
+                _scene = _pool[0]
+            else:
+                # 甲/乙/丙 轮着来，不要连续两句给同一条
+                if _prev is not None:
+                    _k = (_pool.index(_prev) + 1) % len(_pool) if _prev in _pool else _k
+                _scene = _pool[_k % len(_pool)]
+                _prev = _scene
+            b["pred"] = _scene.display()
+            b["source"] = "场景"
+            b["why"] = ((b.get("why") or "") + "·场景指代").strip("·")
+            b["eid"] = _scene.id
+            _scene.lines += 1
+            if title not in _scene.chapters:
+                _scene.chapters.append(title)
+            stats["scene_fill"] = stats.get("scene_fill", 0) + 1
+        # cast 补全：本章每个说话人都要在角色表里
+        _sync_cast(ch, L, stats)
+    stats["entries"] = len([e for e in L.entries if e.merged_into is None])
+    stats["merged"] = L.merges
+    if log:
+        log("身份台账：%d 人，合并 %d 处，补全 %d 行，改写 %d 行"
+            % (stats["entries"], stats["merged"], stats["filled"],
+               stats["override"]))
+    return {"entries": [e.as_dict() for e in L.entries if e.merged_into is None],
+            "stats": stats}
+
+
+_TITLE_HEAD = re.compile(r"^第[一二三四五六七八九十百零\d]+章\s*")
+
+
+def _title_noun(title):
+    """章名里的场景名词：「卫道者与暗杀小队」→「暗杀小队」。
+
+    一章从头到尾没有叙述、只有一串纯对白时（冷开场：暗杀小队在报目标），
+    连地点都写不出来，章名是唯一能指向「这是谁在说话」的原文信息。
+    """
+    t = _TITLE_HEAD.sub("", title or "")
+    t = re.split(r"[：:，,。！？]", t)[0]
+    parts = [x for x in re.split(r"[与和、]", t) if x.strip()]
+    return (parts[-1].strip() if parts else t).strip()
+
+
+def _scene_entries(scan, paras, title, L, n=3):
+    """本章的场景指称条目：「神殿」+「监视者」；写不出地点就用章名 + 甲乙丙。
+
+    一串没有名字的纯对白（「队长，看到任务目标了。」「注意一下，不要失手了。」）
+    是几个人在轮流说，不是一个人自言自语。给甲乙丙而不是全部塞给同一条，
+    演员才能按行分人；同一条只会让整段变成一个人的台词。
+    """
+    if getattr(scan, "_scene_pool", None):
+        return scan._scene_pool
+    blob = " ".join((p.get("clean") or "") for p in (paras or [])
+                    if (p.get("kind") or "") in ("narration", "mixed"))
+    base = scene_desc(blob)
+    pool = []
+    if base:
+        e = L.find_surface(base)
+        pool.append(e or L.new(base, (paras[0].get("line") if paras else 0)))
+    else:
+        noun = _title_noun(title)
+        if noun:
+            for i in range(n):
+                nm = noun + "成员" + "甲乙丙丁戊"[i]
+                e = L.find_surface(nm)
+                pool.append(e or L.new(nm, (paras[0].get("line") if paras else 0)))
+    scan._scene_pool = pool
+    return pool
+
+
+def _paras_from_blocks(blocks):
+    out = []
+    for ln, b in sorted(blocks.items(), key=lambda kv: int(kv[0])):
+        out.append({"line": b.get("line"), "kind": b.get("kind"),
+                    "clean": b.get("text") or "", "action_text": "",
+                    "speech_text": ""})
+    return out
+
+
+def _sync_cast(ch, L, stats):
+    cast = ch.setdefault("cast", [])
+    have = {e.get("name") for e in cast}
+    for b in (ch.get("blocks") or {}).values():
+        if not isinstance(b, dict) or b.get("eid") is None:
+            continue
+        e = L.entries[b["eid"] - 1] if 0 < b["eid"] <= len(L.entries) else None
+        if e is None:
+            continue
+        e = L.alive(e)
+        n = e.display()
+        if n and n not in have:
+            cast.append({"name": n, "cv": "", "gender": "", "desc": e.desc,
+                         "lines": "", "level": "次要配角"})
+            have.add(n)
+            stats["cast_added"] = stats.get("cast_added", 0) + 1

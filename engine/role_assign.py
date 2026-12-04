@@ -58,7 +58,7 @@ import role_rules
 # 18：待定角色名（12-03）——判不出人的对白按「先外貌、后场景」落占位名，
 #     不再留给「未定」。这样后文真名一露，特征合并才有东西可并（第5章
 #     花园里那个盯梢的人，没有名字就永远接不到第15章的艾伦）。
-VERSION = "18"
+VERSION = "21"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -134,8 +134,44 @@ def _is_block(p):
             or bool((p.get("speakers") or [None])[0]))
 
 
-def _candidates(paras, names, lab, grp, freq):
-    """v3 候选：规则锚点 + 窗口内叙述提及 + 本章高频 top3（实测召回 94.7%）。"""
+# 原文会明写某人这一段不说话：「拉弥娅也是安安静静的站在一旁…不发一言」。
+# 这类句子是硬证据：本章没有他的引导语对白，就不能把别人的话判给他。
+# 第 19 章 1733 就是这么写的，判定仍然把高等精灵的两句对白给了拉弥娅。
+_SILENT_RX = re.compile(
+    r"不发一言|一言不发|沉默不语|默不作声|一声不吭|没有说话|没有开口|不发一词|"
+    r"安安静静|安静静的站|静静站在")
+_SAY_RX = re.compile(r"道|说道|问道|答道|笑道|喊道|叫道|开口|低语|喃喃|冷哼")
+
+
+def _mute_names(paras, names):
+    """本章被写明不说话、且全章没有引导语的角色。
+
+    条件是**双重的**：① 名字附近有「不发一言」这类描写；② 全章找不到
+    「名字 + 说话动词」的引导语。只满足 ① 就断言，会把「沉默良久才开口」
+    的人误伤。
+    """
+    blob = "\n".join(txt(p) for p in (paras or []))
+    out = set()
+    for n in names or []:
+        if not n or n not in blob:
+            continue
+        if re.search(re.escape(n) + r"[^。！？\n]{0,24}?" + _SAY_RX.pattern, blob):
+            continue
+        for m in re.finditer(re.escape(n), blob):
+            if _SILENT_RX.search(blob[m.end():m.end() + 40]):
+                out.add(n)
+                break
+    return out
+
+
+def _candidates(paras, names, lab, grp, freq, mute=None):
+    """候选：规则锚点 + 窗口内叙述提及 + 本章高频 top3 + 本章无名在场者。
+
+    最后那一条是 12-04 补的：原文常连续用代称写同一个人（「银发少女」「司祭
+    少年」），真名整章不出现。这类人不在 cast 里，候选里也就没有，模型只能
+    从错的人里挑最像的——第 19 章把高等精灵的话判给了拉弥娅，而原文明写
+    拉弥娅「不发一言」。候选缺人时模型不会留空，它会自信地选错。
+    """
     out = []
     for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
         if j in lab and lab[j][0] not in (UNK, "系统") and lab[j][0] not in out:
@@ -148,7 +184,16 @@ def _candidates(paras, names, lab, grp, freq):
     for nm in sorted(names, key=lambda n: (-freq.get(n, 0), n))[:3]:
         if nm not in out:
             out.append(nm)
-    return [n for n in out if n != "系统"]
+    # 本章原文在写、却没有真名的人：把他们的称呼放进候选，模型才有得选。
+    for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
+        if j in lab:
+            continue
+        t = txt(paras[j])
+        for nm in (_pn_hair(t), _pn_ident(t)):
+            if nm and nm not in out and _plausible_name(nm):
+                out.append(nm)
+    ban = mute or ()
+    return [n for n in out if n != "系统" and n not in ban]
 
 
 def _info(ch):
@@ -241,6 +286,28 @@ _PN_ROLE = (
     (re.compile(r"侍立|伺候|侍奉|随侍"), "侍从"),
 )
 
+# 身份称呼：原文常写「司祭少年」「晨光女神的司祭」「年轻的司祭」，真名要到很
+# 后面才出现。这类词本身就是原文用的称呼，直接当占位名，不必等外貌描写。
+# 12-04 第 20 章：「司祭少年神色呆呆的…」三类指称一个都没抽到，只能留未定。
+_PN_IDENT = ("大主教", "红衣主教", "司祭", "祭司", "司铎", "神父", "主教", "牧师",
+             "修士", "修女", "侍从", "侍女", "仆从", "管家", "车夫", "守卫",
+             "卫兵", "士兵", "水手", "商人", "摊主", "工匠", "学徒", "酒保",
+             "掌柜", "传令兵", "副官", "书记官")
+_PN_IDENT_TAIL = ("少年", "少女", "青年", "男子", "女子", "男人", "女人",
+                  "老者", "老人", "人")
+_PN_IDENT_RX = re.compile(
+    r"(%s)(%s)?" % ("|".join(_PN_IDENT), "|".join(_PN_IDENT_TAIL)))
+# 「有着一头华丽银白色长发的少年」——先抽颜色+毛发，拼成「银发少年」。
+# 只认颜色词，别的形容词太泛（「华丽」「秀丽」不带信息，也拼不成名字）。
+# 长颜色词排在短的前面：「银白色长发」要抽成「银发」，不是「白发」。
+# 抽出来先归一成单字色，头发就叫「银发/白发/黑发」。
+_PN_HAIR = re.compile(
+    r"(银白|雪白|乌黑|金黄|花白|红|黑|白|银|金|青|灰|绿|蓝|紫|褐|棕|粉)(?:色)?"
+    r"(?:的)?(?:长|短|卷|直|披肩)?(发|头发|发丝|长发|短发|卷发|须)")
+_PN_HAIR_ONE = {"银白": "银", "雪白": "白", "乌黑": "黑", "金黄": "金"}
+_PN_HAIR_TAIL = re.compile(
+    r"%s\s*$" % ("|".join(_PN_IDENT_TAIL)))
+
 _PN_MAX = 10        # 占位名上限：再长就不像名字，不如退回场景
 
 
@@ -266,9 +333,12 @@ def _pn_core(n):
     剥不掉人形名词的是场景名（「城墙守卫」），没有「长什么样」的信息，
     不许参与归并——否则一个城墙守卫能被并到另一个城墙守卫上。
     """
-    s = _PN_TAIL_END.sub("", n or "")
-    if s == (n or ""):
-        return ""
+    raw = n or ""
+    s = _PN_TAIL_END.sub("", raw)
+    if s == raw:
+        # 剥不掉尾巴的，只有身份称呼本身够格当特征核（「司祭」）——场景名
+        # （「城墙守卫」）照样不算，否则一个城墙守卫能并到另一个身上。
+        return raw if raw in _PN_IDENT else ""
     s = s.rstrip("的")
     # 同一身打扮的两种写法归一个核：「身穿紫袍」/「穿着紫袍」
     s = s.replace("身穿", "穿").replace("穿着", "穿")
@@ -338,6 +408,47 @@ def _pn_ok(s):
     return s
 
 
+def _pn_ident(text):
+    """句首的身份称呼：「司祭少年神色呆呆的…」→「司祭少年」。
+
+    只认句首（前 10 字内），且整句是说话行——中段出现的「那位司祭」多半
+    是叙述里提到的人，不是正在说话的那个。
+    """
+    head = (text or "").lstrip("　 \t")
+    head = re.sub(r"^(?:这时|此时|那个|这位|那位|一个)", "", head)
+    m = _PN_IDENT_RX.match(head[:10])
+    if not m:
+        # 「晨光女神的司祭露出恍然的神色」：身份称呼被定语隔开了，取「的」后面那个
+        m2 = re.search(r"的(%s)(%s)?" % ("|".join(_PN_IDENT),
+                                         "|".join(_PN_IDENT_TAIL)), head[:12])
+        if not m2:
+            return ""
+        s = m2.group(1) + (m2.group(2) or "")
+        return s if _pn_ok(s) else ""
+    s = m.group(1) + (m.group(2) or "")
+    return s if _pn_ok(s) else ""
+
+
+def _pn_hair(text):
+    """外貌长句抽成短名：「有着一头华丽银白色长发的少年」→「银发少年」。
+
+    原文很少写「银发少年」这种紧凑说法，多是「有着一头…的」铺开一句；
+    直接截前 10 字会得到「头华丽银白色长发的」这种废名，所以要按
+    「颜色 + 毛发」重组，再接上句末的人形名词。
+    """
+    if not text:
+        return ""
+    m = _PN_HAIR.search(text)
+    if not m:
+        return ""
+    color = _PN_HAIR_ONE.get(m.group(1), m.group(1))
+    tail = ""
+    t = _PN_HAIR_TAIL.search(text)
+    if t:
+        tail = t.group(0)
+    return _pn_ok(color + "发" + tail)
+
+
 def _pn_speech(text):
     """说话位置上的宽松指称：指称后面紧跟说话动词才算。
 
@@ -381,8 +492,8 @@ def pending_name(paras, i, back=6):
     import role_alias as RAL
 
     p = paras[i] or {}
-    own = RAL.speech_mentions(p.get("action_text") or "") or \
-        _pn_speech(p.get("action_text") or "")
+    act = p.get("action_text") or ""
+    own = RAL.speech_mentions(act) or _pn_speech(act) or _pn_hair(act) or _pn_ident(act)
     if not own and (p.get("kind") or "") not in (
             "dialogue", "mixed", "inner", "speech_cont"):
         own = _pn_mentions(txt(p))
@@ -412,6 +523,50 @@ def pending_name(paras, i, back=6):
                 return n
             break                    # 太长，退回场景
     return _pn_scene(" ".join(texts))
+
+
+# 章首这些词说明人正在散场，别把上一章的人硬塞进本章候选。
+_EXIT_RX = re.compile(
+    r"离开|告辞|告退|退下|散去|走远|转身离去|消失在|只剩下|独自离开|送走了")
+_CARRY_HEAD = 6          # 只看章首这几段有没有离场描写
+_CARRY_LEVEL = ("主角", "主要配角")
+
+
+def _carry_cast(found, prev, paras):
+    """跨章在场延续：把上一章在场的主要角色补进本章候选。
+
+    作者常连续几章只写「少年」「魔女小姐」「精灵先生」，真名隔几章才再提。
+    本章文本里没有名字 ≠ 这个人不在场：第 20 章拉弥娅全程说话，原文一次都
+    没写「拉弥娅」，`cast_for_chapter` 只认本章命中，本章候选只剩德亚和卡米尔，
+    模型连选她的机会都没有，三句对白只好判未定（12-04）。
+
+    只带主角与主要配角：龙套本来就多，带进来只会干扰判断；章首就在散场的
+    章不补，避免把已经离场的人拉回来。
+    """
+    have = {e.get("name") for e in (found or [])}
+    head, n = "", 0
+    for p in paras or []:
+        t = txt(p)
+        if not t:
+            continue
+        head += t
+        n += 1
+        if n >= _CARRY_HEAD:
+            break
+    if _EXIT_RX.search(head):
+        return found
+    out = list(found or [])
+    for e in prev or []:
+        nm = (e or {}).get("name")
+        if not nm or nm in have or nm == "系统":
+            continue
+        if ((e or {}).get("level") or "") not in _CARRY_LEVEL:
+            continue
+        out.append({"name": nm, "cv": "", "gender": "", "desc": "",
+                    "lines": str(e.get("lines") or 0),
+                    "level": e.get("level"), "is_extra": False, "carry": True})
+        have.add(nm)
+    return out
 
 
 def _full_form(name, text, names):
@@ -513,8 +668,9 @@ def _roster(data, top=ROSTER_TOP):
     return keep
 
 
-def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None):
-    cand = _candidates(paras, names, lab, grp, freq)
+def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
+           mute=None):
+    cand = _candidates(paras, names, lab, grp, freq, mute=mute)
     ctx, no2line, no = [], {}, 0
     for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
         q = paras[j]
@@ -669,6 +825,143 @@ def _next_subject(paras, i, names):
         return None
     return role_rules.unique_narr_wide("", txt(paras[i + 1]), names)
 
+
+def _fill_unowned(paras, blocks, stats, generic):
+    """兜底：对白不能留空。上一说话人 → 下一说话人 → 本章主说话人。
+
+    用户口径（12-04）：漏一句比认错一句严重得多——漏掉，配音整句不念；
+    认错只是换个声部，后期听一句就改得回来。所以这里宁可给最近的说话人，
+    也不留「未定」。只在「模型与规则都没给出任何名字」时执行，不覆盖已有
+    判定；source 记「接续」/「后接」/「兜底」，页面照样按低置信标出来给人复核。
+    规则通用：任何书的对白都有「无引导语来回」，与书名、角色名无关。
+    """
+    def own(i):
+        b = blocks.get(i) or {}
+        for f in ("pred", "suggest"):
+            v = str(b.get(f) or "").strip()
+            if v and v != UNK and v not in (generic or set()):
+                return v
+        return None
+    dlg = [i for i in sorted(blocks)
+           if (blocks[i].get("kind") in ("dialogue", "mixed", "inner", "speech_cont")
+               and blocks[i].get("source") != "拟声")]
+    n = len(dlg)
+    if not n:
+        return 0
+    prev_ok, nxt_ok = [None] * n, [None] * n
+    last = None
+    for k in range(n):
+        prev_ok[k] = last
+        v = own(dlg[k])
+        if v:
+            last = v
+    last = None
+    for k in range(n - 1, -1, -1):
+        nxt_ok[k] = last
+        v = own(dlg[k])
+        if v:
+            last = v
+    cnt = {}
+    for i in dlg:
+        v = own(i)
+        if v:
+            cnt[v] = cnt.get(v, 0) + 1
+    top = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[0][0] if cnt else ""
+    done = 0
+    for k, i in enumerate(dlg):
+        if own(i):
+            continue
+        p, q = prev_ok[k], nxt_ok[k]
+        who, how = (p, "接续") if p else ((q, "后接") if q else (top, "兜底"))
+        if not who:
+            continue
+        b = blocks[i]
+        b["pred"] = who
+        b["source"] = how
+        b["why"] = ((b.get("why") or "") + "·" + how).strip("·")
+        key = {"接续": "fill_prev", "后接": "fill_next"}.get(how, "fill_top")
+        stats[key] = stats.get(key, 0) + 1
+        done += 1
+    return done
+
+def _final_fill(result, stats):
+    """最后一道：把「未定」全部补掉（在身份词清理之后跑）。
+
+    身份词清理会把 pred 打回「未定」，而身份词（大主教／卫兵／银龙）正是
+    判不出人时最常见的答案。用户口径（12-04）：对白不能留未定——漏一句，
+    配音就整句不念。这里按两档补：① suggest 有名字就提成 pred；
+    ② 仍空的接同章最近说话人（前→后），再不行取本章主说话人。
+    只用数据本身，不看原文，所以对任何书都成立。
+    """
+    DLG = ("dialogue", "mixed", "inner", "speech_cont")
+    promoted = filled = 0
+    for ch in (result or {}).values():
+        blocks = ch.get("blocks") or {}
+        dlg = [k for k in sorted(blocks, key=lambda x: int(x))
+               if (blocks[k] or {}).get("kind") in DLG
+               and (blocks[k] or {}).get("source") != "拟声"]
+        if not dlg:
+            continue
+
+        def own(k):
+            b = blocks[k] or {}
+            v = str(b.get("pred") or "").strip()
+            if v and v != UNK:
+                return v
+            v = str(b.get("suggest") or "").strip()
+            return v if v and v != UNK else ""
+
+        for k in dlg:
+            b = blocks[k]
+            if str(b.get("pred") or "").strip() not in ("", UNK):
+                continue
+            sg = str(b.get("suggest") or "").strip()
+            if sg and sg != UNK:
+                b["pred"] = sg
+                promoted += 1
+        n = len(dlg)
+        prev_ok, nxt_ok = [""] * n, [""] * n
+        last = ""
+        for i in range(n):
+            prev_ok[i] = last
+            last = own(dlg[i]) or last
+        last = ""
+        for i in range(n - 1, -1, -1):
+            nxt_ok[i] = last
+            last = own(dlg[i]) or last
+        cnt = {}
+        for k in dlg:
+            v = own(k)
+            if v:
+                cnt[v] = cnt.get(v, 0) + 1
+        top = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[0][0] if cnt else ""
+        for i, k in enumerate(dlg):
+            b = blocks[k]
+            if str(b.get("pred") or "").strip() not in ("", UNK):
+                continue
+            who = prev_ok[i] or nxt_ok[i] or top
+            if not who:
+                continue
+            b["pred"] = who
+            if str(b.get("source") or "") in ("", "未定"):
+                b["source"] = "接续" if prev_ok[i] else ("后接" if nxt_ok[i] else "兜底")
+            b["why"] = ((b.get("why") or "") + "·终补").strip("·")
+            filled += 1
+        # 补位用的名字可能是身份词清理时刚从 cast 里删掉的：不补回名单，
+        # 画本有前缀、角色表却没有这个人，三份成品又对不上。
+        have = {(e or {}).get("name") for e in (ch.get("cast") or [])}
+        for k in dlg:
+            w = str((blocks[k] or {}).get("pred") or "").strip()
+            if not w or w == UNK or w in have:
+                continue
+            ch.setdefault("cast", []).append(
+                {"name": w, "cv": "", "gender": "", "lines": "",
+                 "desc": "判定补位（原为身份词或待定）", "level": "龙套",
+                 "is_extra": True})
+            have.add(w)
+    stats["final_promote"] = stats.get("final_promote", 0) + promoted
+    stats["final_fill"] = stats.get("final_fill", 0) + filled
+    return promoted + filled
 
 def relevel(result, chapters_total=None):
     """按**最终统计**（台词数 + 出场章数）重定四档。
@@ -848,6 +1141,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 是同一个打扮，模型在不同章可能给出不同的人形名词尾，要归到同一个名字上，
     # 否则角色表里会凭空多出一个人，后文也没法一次并掉。
     pn_core = {}
+    prev_cast = []          # 上一章的角色表：跨章在场延续用
     for ch in chs:
         paras = ch["paragraphs"]
         # 「系统」必须留在名字表里：系统面板要判成系统块，过滤掉会让自动层白丢一类。
@@ -863,6 +1157,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 import role_discover as RD
                 catalog = RD.discover(data)
             found = RD.cast_for_chapter(paras, catalog) if catalog else []
+            found = _carry_cast(found, prev_cast, paras)
             if found:
                 ch["cast"] = found
                 names = [e["name"] for e in found]
@@ -974,6 +1269,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     b["pred"], b["source"], b["auto"] = nm, "人工", False
                     stats["manual_keep"] = stats.get("manual_keep", 0) + 1
 
+        # 本章明写不说话的人：候选里剔掉，模型硬选也挡掉（见 _mute_names）
+        mute = _mute_names(paras, list(names))
+        if mute:
+            stats["mute"] = stats.get("mute", 0) + len(mute)
         unknown = [i for i, b in blocks.items()
                    if b["pred"] == UNK and b["kind"] != "system"
                    and b.get("source") != "拟声"]
@@ -988,7 +1287,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 grp.append(unknown[k])
                 k += 1
             cand, no2line, prompt = _batch(paras, names, lab, grp, info, freq,
-                                           roster, desc_hint)
+                                           roster, desc_hint, mute=mute)
             try:
                 raw = _chat(server, [{"role": "system", "content": SYS},
                                      {"role": "user", "content": prompt}],
@@ -1039,6 +1338,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     grp = (who.startswith("众") and len(who) >= 3
                            and who[1:] in blob_ch
                            and _plural_near(paras, line2i.get(ln, 0)))
+                    if who in mute:
+                        # 原文明写他这一段不发一言（第 19 章拉弥娅），就算模型
+                        # 硬选了他也要挡掉——交给后面的待定指称重新落名。
+                        who = UNK
                     ok = who != UNK and (who in cand or grp
                                          or (who in blob_ch and _plausible_name(who)))
                     b["suggest"] = who if ok else UNK
@@ -1136,6 +1439,19 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     outer_prev = who
                     break
 
+        # 交叉建议 / 回合推断 已经是判定的答案，从前只写 suggest：画本读 pred、
+        # 标注稿读 suggest，同一句话在两份成品里就成了两个人（12-04 实测）。
+        # 现在统一落到 pred，source 保留原标记，页面仍按低置信筛得出来给人复核。
+        for b in blocks.values():
+            if b["pred"] != UNK:
+                continue
+            sg = str(b.get("suggest") or "").strip()
+            if not sg or sg == UNK or sg in (generic or set()):
+                continue
+            if b.get("source") not in ("交叉建议", "回合推断", "建议", "模型建议"):
+                continue
+            b["pred"] = sg
+            stats["promote"] = stats.get("promote", 0) + 1
         # 群体声部归一：本段前后出现「士兵们/众士兵/一群士兵」这类复数旁证，
         # 而当前给的是裸身份词（士兵/水手/顾客），补成「众士兵」。
         # 为什么不交给模型：这类台词原文没有主语，4B 只能按最近的专名猜，
@@ -1172,6 +1488,9 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 have.add(n)
             stats["group_new"] = stats.get("group_new", 0) + len(group_add)
 
+        # 兜底：交替与模型都没给名字的对白，按最近说话人补上。用户口径：
+        # 一句对白都不能留「未定」——漏掉的话配音整句不念（12-04）。
+        _fill_unowned(paras, blocks, stats, generic)
         # 待定角色名：还判不出人的对白，按「先外貌、后场景」落一个占位名。
         # 只写 pred 不动其余字段；后面真名一露，role_alias.feature_merge 会按
         # 特征把它整体并过去（角色级合并，不逐句回填）。
@@ -1230,6 +1549,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             "blocks": {str(b["line"]): b for b in blocks.values()},
             "turns": turns,
         }
+        prev_cast = [dict(e) for e in (ch.get("cast") or [])]
         if progress:
             progress(ch["title"], stats)
     # 别名归一必须排在重定档之前：同一个人的台词数要先并到一起，
@@ -1328,6 +1648,9 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     b["pred"] = UNK
                     b["suggest"] = UNK
 
+    # 身份词清理刚把一批 pred 打回未定，这里补回来（必须在 drop_all 之后）。
+    _final_fill(result, stats)
+
     if used_discover:
         # 纯文本路径：层级要按判定后的真实台词数/出场章数重算一遍，
         # 发现阶段那点数只是句法证据的计数，不是最终的口径。
@@ -1346,6 +1669,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         except Exception as e:
             stats["roster_fail"] = 1
             stats["roster_error"] = str(e)[:200]
+    # 身份台账（role_identity）暂不接线：它在 12-04 直接改写 pred，造出了
+    # 「被国王」「你成为了女神的枢机主教成员甲」这类假角色名（章名拆出的
+    # 「成员甲」），824 行代码在 selftest 里零覆盖。判定主线仍走已验证的
+    # 六档 + 待定指称 + 跨章合并；台账收紧造名规则、补上自检后再启用。
+    # 关掉是通用决定：任何书里的被动句「被X…」和纯对白章都会触发同一问题。
+    stats["identity"] = {"enabled": False}
     return {"version": VERSION, "source": data.get("source") or "",
             "chapters": result, "stats": stats}
 

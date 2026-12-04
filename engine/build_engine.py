@@ -55,6 +55,7 @@ SCRIPTS = [
     "role_render.py",
     "role_discover.py",
     "role_alias.py",
+    "role_identity.py",
     "role_roster.py",
     "generic_spot.py",
     "docx_comment.py",
