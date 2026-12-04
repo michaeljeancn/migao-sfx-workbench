@@ -1154,13 +1154,13 @@ MIDPANES = """  </div>
 </section>
 <section id="pane-cast" class="pane">
   <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、小传。
-    「保存」只存角色表；要让已生成的成品（画本、角色表、音效标注稿）跟着变，点「同步到文稿」。</div>
+    这一页只定「谁是谁」：同一个人的几种叫法归到一个人，认错人的在这里改。表里改的角色名、称呼、声音演员、性别、小传、每句对白归谁，都会在「同步到文稿」时一起写进画本、角色表、音效标注。保存只记住表里的修改，不动已经生成的文稿。</div>
   <div class="cast-tools">
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
     <span class="ct-hint" id="roleStat"></span>
     <button class="btn btn-outline" id="roleGender" hidden>补齐档案</button>
-    <button class="btn btn-outline" id="roleSync">同步到文稿</button>
+    <button class="btn btn-outline" id="roleSync" hidden>同步到文稿</button>
     <button class="btn btn-primary" id="castSave">保存</button>
   </div>
   <details class="role-paste" id="rolePasteBox" hidden>
@@ -1723,7 +1723,7 @@ JS = """
     analyze:{t:'正在分析样章',
       d:'只读你选的前几章：分章节、标音效点。全书留到出稿时一次读完，现在不重复烧算力。'},
     render:{t:'正在同步到文稿',
-      d:'按你刚改的角色表重写画本、角色表与录制清单；判定结果与对白归属一个字不动。'},
+      d:'按你在角色表里的修改，更新画本、角色表、音效标注和录制清单；对白归属的其他内容不动。'},
     cast:{t:'正在标注角色与对白',
       d:'规则先写确定的，模型给预选；建工程后就后台开跑，状态栏「查看进度」随时能看。'
         +'画本与角色表放到原稿同级，剩下的到「角色确认」和「样章对白检查」里改。'}
@@ -1964,19 +1964,23 @@ JS = """
       jobEl('jobReveal').onclick=function(){if(out)reveal(out);};
       PROJ.stage='delivered';
       PROJ.files=PROJ.files||{};if(out)PROJ.files['成品']=out;
+      rememberDocs(res);
+      PROJ.sync_pending=false;   // 刚出的全套成品就是最新的
       writeProjectFile().catch(function(){});
       renderFlow();paintProject();
       stat('全书成品已生成 → '+out,'var(--ok)');
     }else if(step==='render'){
+      rememberDocs(res);  // 同一次会话里也要知道文稿已经生成
+      markDocSynced();    // 三份文稿已按最新角色表重写，按钮可以收起
       var didG=!!res.genders,didB=!!res.bios,bs=[];
       if(didG)bs.push('按原文判了 '+res.genders+' 人的性别');
       if(didB)bs.push('给 '+res.bios+' 人写了小传');
       var left=(res.unknown||0)+(res.bios_missing||0);
       jobEl('jobTitle').textContent=(didG||didB)?'角色档案补上了':'文稿已同步';
       jobEl('jobDesc').textContent=(didG||didB)
-        ?(bs.join('，')+'；画本前缀与角色表都已重写。'
+        ?(bs.join('，')+'；画本、角色表、音效标注都已更新。'
           +(left?('还有 '+left+' 项原文里没线索，表里留空可手填——点角色名前的 ▸ 看原文自己定。'):''))
-        :'画本里的角色前缀、角色表 xlsx、演员录制清单都按最新角色表重写了。';
+        :'画本、角色表、音效标注和录制清单都按你在角色表里的修改更新了。';
       jobEl('jobWait').textContent=(res.painted||'')+(res.table?'\\n'+res.table:'');
       jobEl('jobReveal').hidden=false;
       jobEl('jobReveal').onclick=function(){if(res.painted)reveal(res.painted);};
@@ -1994,6 +1998,8 @@ JS = """
       });
       stat('已同步到文稿 → '+(res.painted||''),'var(--ok)');
     }else if(step==='cast'){
+      rememberDocs(res);  // 刚写出的画本/角色表路径，供同步按钮判断
+      markDocSynced();    // 这次刚写出画本与角色表，内容就是最新的
       var wasSilent=!!JOB.silent;
       jobEl('jobTitle').textContent='角色确认好了';
       jobEl('jobDesc').textContent='画本和角色表放在源稿同级；演员录制清单留在项目目录；剩下的到「角色确认」「样章对白检查」里改。';
@@ -2060,6 +2066,7 @@ JS = """
     // 引擎是子进程，它报的错页面 error 事件根本捕不到 → 「报告问题」里只剩
     // 「没有捕获到异常」，用户看到的正是「点了没带上出错信息」。这里主动记一笔。
     if(typeof pushErr==='function')pushErr('engine',msg,String((s&&s.log)||'').slice(-1600));
+    paintSyncButton();   // 同步失败时按钮要回来，用户关掉文档可以再试
   }
   function closeJobModal(){var m=jobEl('jobModal');if(m)m.hidden=true;}
   // 页面重载 / 切回来：上一次还在跑就接着看，别让进度凭空消失
@@ -2733,6 +2740,12 @@ JS = """
   function actorSet(nm,v){
     if(!ACTORS.assign)ACTORS.assign={};
     v=String(v||'').trim();
+    // 已经分配演员的角色不允许清空：清空会让三份文稿对同一个角色给出不同写法。
+    // 要换人就直接填新演员名，不能删成空。
+    if(!v&&actorNameOf(nm)){
+      stat('「'+nm+'」已经有声音演员了，不能清空；要换人，直接输入新的演员名','var(--warn)');
+      return Promise.resolve();
+    }
     if(v)ACTORS.assign[nm]=v;else delete ACTORS.assign[nm];
     return saveActors();
   }
@@ -2740,6 +2753,82 @@ JS = """
     if(!PROJ)return Promise.resolve();
     return writeJson(actorPath(),ACTORS).catch(function(e){
       stat('演员分配没存上：'+((e&&e.message)||e),'var(--warn)');
+    });
+  }
+  // ===== 同步按钮：有文稿 + 有改动才出现 =====
+  // 保存只写项目里的角色资料；要让已经生成的文稿跟着变，才需要「同步到文稿」。
+  // 没生成过文稿、或生成后没改过东西，按钮都不出现，免得用户以为点了没反应。
+  function syncDocPaths(){
+    var f=(PROJ&&PROJ.files)||{};
+    return [f['画本.docx'],f['角色表.xlsx'],f['成品']].filter(Boolean);
+  }
+  function pathParts(p){
+    p=String(p||'');
+    var i=Math.max(p.lastIndexOf(BS),p.lastIndexOf('/'));
+    return i<0?['',p]:[p.slice(0,i),p.slice(i+1)];
+  }
+  // Word/WPS 打开文稿时在同目录留 ~$ 锁文件；LibreOffice 用 .~lock.<名>#。
+  // Word 对长文件名会把前 1–2 个字替换成 ~$，所以几种写法都查。
+  function officeLockPaths(p){
+    var q=pathParts(p),d=q[0],b=q[1],out=[pjoin(d,'~$'+b)];
+    if(b.length>1)out.push(pjoin(d,'~$'+b.slice(1)));
+    if(b.length>2)out.push(pjoin(d,'~$'+b.slice(2)));
+    out.push(pjoin(d,'.~lock.'+b+'#'));
+    return out;
+  }
+  var SYNC_CHECK_TOKEN=0;
+  function paintSyncButton(){
+    var btn=document.getElementById('roleSync');
+    if(!btn)return;
+    var pending=!!(PROJ&&(PROJ.sync_pending||ROLE_DIRTY||CAST_DIRTY));
+    if(!pending||JOB.busy){btn.hidden=true;return;}
+    var docs=syncDocPaths();
+    if(!docs.length){btn.hidden=true;return;}
+    var tok=++SYNC_CHECK_TOKEN;
+    Promise.all(docs.map(function(p){
+      return native('migao.fs.exists',{path:p}).then(function(r){return !!(r&&r.exists);})
+        .catch(function(){return false;});
+    })).then(function(ok){
+      if(tok!==SYNC_CHECK_TOKEN)return;
+      btn.hidden=!ok.some(Boolean);   // 少于一份文稿就说明还没生成
+    });
+  }
+  function markSyncPending(){
+    if(!PROJ)return;
+    PROJ.sync_pending=true;
+    writeProjectFile().catch(function(){});
+    paintSyncButton();
+  }
+  function markDocSynced(){
+    if(PROJ&&PROJ.sync_pending){
+      PROJ.sync_pending=false;
+      writeProjectFile().catch(function(){});
+    }
+    paintSyncButton();
+  }
+  // 生成/同步完成后把这次写出的文稿路径记进当前页面内存；
+  // 只等下次打开项目读 项目.json 的话，同一次会话里同步按钮会误以为“还没有文稿”。
+  function rememberDocs(res){
+    if(!PROJ||!res)return;
+    PROJ.files=PROJ.files||{};
+    if(res.painted)PROJ.files['画本.docx']=res.painted;
+    if(res.table)PROJ.files['角色表.xlsx']=res.table;
+    if(res.recording)PROJ.files['演员录制清单.csv']=res.recording;
+    if(res.docx)PROJ.files['成品']=res.docx;
+  }
+  function firstOpenDoc(){
+    var docs=syncDocPaths();
+    if(!docs.length)return Promise.resolve('');
+    var checks=[];
+    docs.forEach(function(p){
+      officeLockPaths(p).forEach(function(lp){
+        checks.push(native('migao.fs.exists',{path:lp}).then(function(r){
+          return (r&&r.exists)?p:'';
+        }).catch(function(){return '';}));
+      });
+    });
+    return Promise.all(checks).then(function(hits){
+      return hits.filter(Boolean)[0]||'';
     });
   }
   function actorStats(){
@@ -2798,6 +2887,8 @@ JS = """
     });
     ACTORS.unknown=un;
     return saveActors().then(function(){
+      ROLE_DIRTY=true;      // 导入即改动，提醒用户点「同步到文稿」
+      markSyncPending();
       renderRoleGrid();
       stat('导入 '+rows.length+' 行：认下 '+ok+' 个角色'+
         (un.length?('，'+un.length+' 个名字这本书里没有'):''),un.length?'var(--warn)':'var(--ok)');
@@ -3171,6 +3262,7 @@ JS = """
     paintRoleSel();
     paintRoleStat(all);   // 状态行 + 缺什么 + 导入时认不出的名字，都在这里出
     paintRoleFill();
+    paintSyncButton();
   }
   // 取消选中：红点（填充柄）跟着一起消失。从前只有重新渲染整张表才会去掉，
   // 点空白、按 Esc 都不动，红点就一直挂在屏幕上（用户 12-01）。
@@ -3369,6 +3461,13 @@ JS = """
       setAliases(name,val);
     }else if(col.k==='actor'){
       if(!ACTORS.assign)ACTORS.assign={};
+      // 已经填过演员的角色不能清空（包括龙套通过分组继承来的演员）。
+      // 清空后画本/角色表会去掉演员、音效稿却保留旧前缀，三份稿会不一致。
+      if(!val&&actorNameOf(name)){
+        stat('「'+name+'」已经有声音演员了，不能清空；要换人，直接输入新的演员名','var(--warn)');
+        if(!silent)renderRoleGrid();
+        return;
+      }
       if(val)ACTORS.assign[name]=val;else delete ACTORS.assign[name];
       ROLE_DIRTY=true;
     }else if(col.k==='gender'){
@@ -3911,10 +4010,19 @@ JS = """
       })
       .then(function(){return saveActors();})
       .then(function(){
+        var dirty=ROLE_DIRTY||CAST_DIRTY;
         ROLE_DIRTY=false;CAST_DIRTY=false;
-        stat(castBig?('已保存（角色判定 '+(byteLen(txt)/1048576).toFixed(1)
-          +'MB，分片写，下次生成时由引擎拼回）'):'已保存','var(--ok)');
-        return true;
+        var f=(PROJ&&PROJ.files)||{};
+        var hasDocs=!!(f['画本.docx']||f['角色表.xlsx']||f['成品']);
+        if(dirty&&hasDocs)PROJ.sync_pending=true;
+        function afterSave(){
+          paintSyncButton();
+          stat(castBig?'已保存（角色很多，分几段保存，下次同步会自动拼好）':'已保存','var(--ok)');
+          return true;
+        }
+        if(dirty&&hasDocs)
+          return writeProjectFile().catch(function(){}).then(afterSave);
+        return afterSave();
       })
       .catch(function(e){stat('保存失败：'+(e&&e.message||e),'var(--bad)');return false;});
   }
@@ -4002,11 +4110,23 @@ JS = """
   if(roleSyncBtn)roleSyncBtn.onclick=function(){
     if(!PROJ||!CAST){roleNote('角色判定还没出，先跑一次','var(--warn)');return;}
     if(JOB.busy){roleNote('正在生成中，等这一步跑完再同步','var(--warn)');return;}
-    roleNote('正在同步到文稿：先存角色表，再重写画本与角色表（约 10 秒）…','var(--ink-60)');
-    saveCast({light:true}).then(function(){
-      // 存不下来也要继续同步：引擎读的是磁盘上已有的档案，账号级别的改动不该
-      // 因为一次写盘失败就整条链路停住。真正的写盘错误已经落在状态栏。
-      runJob('render');
+    roleNote('正在保存并准备同步，约 10 秒…','var(--ink-60)');
+    // 先完整保存一次再同步：否则引擎读到的还是上一次保存的角色表，
+    // 用户明明点了同步，文稿里却还是旧内容。
+    saveCast().then(function(ok){
+      if(!ok)return false;
+      return firstOpenDoc().then(function(openDoc){
+        if(openDoc){
+          alert('「'+pathParts(openDoc)[1]+'」正在 Word 或 WPS 里打开。请先关闭这份文档，再点「同步到文稿」。');
+          roleNote('文稿还开着：先关闭文档，再同步','var(--warn)');
+          paintSyncButton();
+          return false;
+        }
+        return runJob('render').then(function(started){
+          paintSyncButton();
+          return started;
+        });
+      });
     });
   };
   var castLineSaveBtn=document.getElementById('castLineSave');
@@ -4176,6 +4296,7 @@ JS = """
     if(nf)nf.textContent=(PROJ&&PROJ.sources)?PROJ.sources.length:0;
     var nc=document.getElementById('navCount');
     if(nc)paintNavCount((PROJ&&REVIEW.ready)?REVIEW.count:0);
+    paintSyncButton();
   }
 
   // ===== 最近项目索引（放在应用数据目录，跨项目）=====

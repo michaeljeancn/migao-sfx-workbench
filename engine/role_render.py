@@ -405,6 +405,29 @@ def relabel_xml(xml, actors=None, genders=None):
     return "".join(out), n
 
 
+def office_lock_paths(path):
+    """Word/WPS/LibreOffice 打开文档时可能留在同目录的锁文件。
+
+    Word 对长文件名会把前两个字换成 `~$`（实测：「我就是大灾变！…」→
+    「~$是大灾变！…」），所以原样和去头两字两种都要查；LibreOffice 用
+    `.~lock.<文件名>#`。同步前查到任何一个，就先让用户关文档。
+    """
+    d = os.path.dirname(path)
+    b = os.path.basename(path)
+    out = [os.path.join(d, "~$" + b)]
+    if len(b) > 1:
+        out.append(os.path.join(d, "~$" + b[1:]))
+    if len(b) > 2:
+        out.append(os.path.join(d, "~$" + b[2:]))
+    out.append(os.path.join(d, ".~lock." + b + "#"))
+    return out
+
+
+def office_locked(path):
+    """返回这份文稿现存的锁文件列表；空列表表示没发现它被打开。"""
+    return [p for p in office_lock_paths(path) if os.path.exists(p)]
+
+
 def rewrite_labels_docx(path, actors=None, genders=None):
     """就地改一份现成 docx 的段首前缀，其余部件原样搬。
 
@@ -1333,6 +1356,22 @@ def selftest():
     with zipfile.ZipFile(src) as z:
         assert "【甲-张三-男】" in z.read("word/document.xml").decode("utf-8")
     os.remove(src)
+    # Office/WPS 打开文稿时会在同目录留下锁文件；同步前必须认出来
+    d = tempfile.mkdtemp()
+    doc = os.path.join(d, "测试_画本.docx")
+    open(doc, "w").close()
+    assert office_locked(doc) == []
+    # Word 对长文件名会把前两个字换成 ~$（实测：我就是大灾变！… → ~$是大灾变！…）
+    lock = os.path.join(d, "~$试_画本.docx")
+    open(lock, "w").close()
+    assert office_locked(doc) == [lock]
+    os.remove(lock)
+    lock2 = os.path.join(d, ".~lock.测试_画本.docx#")
+    open(lock2, "w").close()
+    assert office_locked(doc) == [lock2]
+    os.remove(lock2)
+    os.remove(doc)
+    os.rmdir(d)
     print("role_render selftest: 通过")
 
 
