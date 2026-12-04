@@ -54,7 +54,8 @@ ENV_VOCAB = ["雨", "风", "雷", "火", "海", "河", "湖", "山", "森林",
 #   类型=编制；风格=叙事色彩；作用域+描述词=这段音乐「干什么用」。
 BGM_TYPE_VOCAB = ["交响乐", "交响金属", "钢琴", "弦乐", "电子", "合唱", "管风琴",
                   "民谣吉他", "战鼓", "环境音景", "弦乐四重奏", "独奏大提琴",
-                  "管乐"]
+                  "管乐", "摇滚", "爵士", "流行", "民谣", "国风", "金属",
+                  "管弦乐", "古典", "小提琴", "蓝调", "乡村", "史诗"]
 BGM_GENRE_VOCAB = ["史诗", "黑暗", "氛围", "神圣", "诡谲", "悲壮", "伤感", "欢快",
                    "紧张", "空灵", "工业", "民俗", "古典"]
 # 作用域（第三维的角色分类，模型必选其一，无则空）
@@ -70,6 +71,11 @@ ROLE_WORD_VOCAB = ROLE_ENV_WORDS + ROLE_ATMO_WORDS + ROLE_EMO_WORDS
 VOCAB = {"action": ACTION_VOCAB, "env": ENV_VOCAB,
          "role": ROLE_VOCAB, "role_word": ROLE_WORD_VOCAB,
          "bgm_type": BGM_TYPE_VOCAB, "bgm_genre": BGM_GENRE_VOCAB}
+
+# 两个 prompt（首轮混合判定 / 校验后重问）共用同一句 bgm_type 约束；
+# 各抄一份必然漂移，改首位口径时只改这里。
+_BGM_TYPE_RULE = ("bgm_type 只填一个主乐器或主风格（如 钢琴/小提琴/弦乐，或 交响乐/摇滚/爵士/国风），"
+                  "不确定留空；不要同时填两个。\n\n")
 
 # 规则预筛用的关键词（Mock/真实都先跑一遍，减负）
 _RULE_ACTION = {
@@ -398,7 +404,7 @@ def build_messages(slice_lines):
         "作用域-氛围 描述词: " + "/".join(ROLE_ATMO_WORDS) + "\n"
         "作用域-情绪 描述词: " + "/".join(ROLE_EMO_WORDS) + "\n"
         "音乐类型词表: " + "/".join(BGM_TYPE_VOCAB) + "\n"
-        "音乐风格词表: " + "/".join(BGM_GENRE_VOCAB) + "\n\n"
+        "音乐风格词表: " + "/".join(BGM_GENRE_VOCAB) + "\n" + _BGM_TYPE_RULE +
         "【示例】\n"
         "输入：\n"
         "L1: 夜风穿过森林，远处传来狼嚎。\n"
@@ -725,7 +731,7 @@ def build_messages_hybrid(tagged, exclusions=None):
         "作用域-氛围 描述词: " + "/".join(ROLE_ATMO_WORDS) + "\n"
         "作用域-情绪 描述词: " + "/".join(ROLE_EMO_WORDS) + "\n"
         "音乐类型词表: " + "/".join(BGM_TYPE_VOCAB) + "\n"
-        "音乐风格词表: " + "/".join(BGM_GENRE_VOCAB) + "\n\n"
+        "音乐风格词表: " + "/".join(BGM_GENRE_VOCAB) + "\n" + _BGM_TYPE_RULE +
         "输出**严格 JSON 数组**，元素：\n"
         "{\"line\":<行号整数>, \"action\":[<校验后动作>], \"env\":[<校验后环境>], "
         "\"role\":\"<环境|氛围|情绪|空>\", \"role_word\":\"<对应描述词或空>\", "

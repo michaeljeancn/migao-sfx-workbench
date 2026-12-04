@@ -10,8 +10,10 @@
   1. 原稿前缀是确定事实，最高（role_render.scan_genders 已经扫过，本模块不碰）；
   2. 用户手改的一次就够（`角色性别.json` 里已有值的一律不动）；
   3. 其余交给模型：给「角色名 + 全书首/中/末几句原文」，判 男/女，拿不准写「未知」；
-  4. 模型不可用（没 Key、4B 连不上）时退回规则：只认「X 是个少女」「X 的男子」这类
-     明确称谓——实测纯规则覆盖 34%、准确 70%，当兜底可以，不能当主判。
+  4. 模型不可用（没 Key、4B 连不上）时退回本地规则：先认「X 是个少女」这类贴名字
+     的强称谓，再看全书代称（她/他，目标必须是句子主语、同向 ≥2 句且反向 ≤1 句），
+     最后才按姓名做一般判断（英文名/译名尾字/中文高频字）。旧版把任何他/她都算进来，
+     实测准确率只有 70%；现在这三层都按「宁缺勿错」加护栏，判不出就留空。
 
 实测（2026-12-01，本书 36 人、原稿前缀做真值）：云端 97.1%（34 对 1 错 1 未知）。
 所以主判一定是模型，规则只在模型缺席时用。
@@ -24,7 +26,7 @@ import json
 import os
 import re
 
-VERSION = 1
+VERSION = 2
 
 BATCH = 10
 MAX_CTX = 4          # 每个角色给模型看几句
@@ -71,6 +73,87 @@ _NAME_M = ("神父", "牧师", "修士", "国王", "王子", "皇帝", "老者",
            "男仆", "教皇", "教宗", "大主教", "主教")
 
 
+# 代称证据：只认单数人称代词。他们/她们/其 他 都不算——群体或旁指会把
+# 别人的性别算到目标角色头上。引号内台词先剥掉：那是角色在说别人。
+# 再加三道保守护栏：
+#   ① 目标角色必须是句子主语（句首或时间状语之后），「看到玛雅，他……」不算；
+#   ② 代词必须位于分句开头或状语之后，「玛雅对他点头」不算（宾语）；
+#   ③ 同一句里只要有一个代词位置不合法，整句跳过——避免把宾语代词当成主语。
+_SENT_SPLIT = re.compile(r"[。！？!?；;]+")
+_CLAUSE_SPLIT = re.compile(r"[，,、：:]+")
+_QUOTE_SEG = re.compile(r"“[^”]*”|\"[^\"]*\"|「[^」]*」")
+_PRON_F = re.compile(r"她(?!们|俩)")
+_PRON_M = re.compile(r"(?<!其)他(?!们|俩|人)")
+# 句首允许的时间/承接状语
+_LEAD_WORDS = ("后来", "随后", "于是", "这时", "那时", "此时", "此刻", "片刻",
+               "终于", "忽然", "突然", "随即", "然后", "当下", "闻言", "见状",
+               "说完", "说罢", "话落", "话音")
+_LEAD_PAT = "|".join(re.escape(w) for w in _LEAD_WORDS)
+# 分句内代词前面允许出现的状语字；出现别的字就说明它可能是宾语/定语
+_PRON_LEAD = frozenset("也又却便就还仍正已终忽慢缓轻悄于然即随后闻言见是")
+# 非人物声部：系统/旁白之类的「他」不是角色性别
+_NON_PERSON = frozenset({"系统", "旁白", "音效", "画外音", "作者"})
+
+
+def _strip_quotes(text):
+    # 用句号占位而不是删空：否则「玛雅说：“雷恩，你走吧。”他转身」会被粘成
+    # 一句，雷恩的名字消失、后面的「他」被算到玛雅头上。
+    return _QUOTE_SEG.sub("。", str(text or ""))
+
+
+def _split_sentences(text):
+    return [s.strip() for s in _SENT_SPLIT.split(str(text or "")) if s.strip()]
+
+
+def _pronoun_counts(text, name, all_names):
+    """含角色名的句子里的男/女代称句数；归因不确定就跳过。"""
+    if not name or name in _NON_PERSON or name.startswith("众"):
+        return 0, 0
+    f = m = 0
+    for sent in _split_sentences(_strip_quotes(text)):
+        if name not in sent:
+            continue
+        if any(o != name and o in sent for o in (all_names or ())):
+            continue
+        # 目标角色必须是这句的主语：句首或时间状语之后，不能是「看到X」的宾语
+        if not re.match(r"^(?:(?:%s)[，,]?)?%s" % (_LEAD_PAT, re.escape(name)), sent):
+            continue
+        kinds, ok = [], True
+        for cl in _CLAUSE_SPLIT.split(sent):
+            cl = cl.strip()
+            if not cl:
+                continue
+            for rx, kind in ((_PRON_F, "f"), (_PRON_M, "m")):
+                for mm in rx.finditer(cl):
+                    pre = cl[:mm.start()]
+                    # 代词只认分句开头或状语之后；「对他」「看着他」都不算
+                    if pre and not all(ch in _PRON_LEAD for ch in pre[-2:]):
+                        ok = False
+                        break
+                    kinds.append(kind)
+                if not ok:
+                    break
+            if not ok:
+                break
+        if not ok or not kinds:
+            continue
+        s = set(kinds)
+        if s == {"f"}:
+            f += 1
+        elif s == {"m"}:
+            m += 1
+    return f, m
+
+
+def _pronoun_verdict(f, m):
+    """代称证据的判定阈值：同向至少 2 句、反向最多 1 句；否则不下结论。"""
+    if f >= 2 and m <= 1:
+        return "女"
+    if m >= 2 and f <= 1:
+        return "男"
+    return ""
+
+
 def name_rule(name):
     """从角色名本身判性别；判不出返回空。"""
     n = str(name or "").strip()
@@ -92,6 +175,114 @@ def name_rule(name):
         if n == w or n.endswith(w) or (n.startswith(w) and len(n) <= len(w) + 2):
             return "男"
     return ""
+
+
+# ---------------------------------------------------------------- 姓名一般判断
+# 只收通用姓名，不写死任何一本书的角色名。英文名查中译名表/拉丁名；
+# 中文名查高置信性别字。正反冲突、模糊、群体名一律留空。
+
+_EN_F = frozenset("玛丽 玛莉 玛丽亚 安娜 安妮 伊丽莎白 爱丽丝 艾丽丝 露西 莉莉 "
+                  "艾米 艾玛 凯特 凯瑟琳 简 珍妮 苏珊 莎拉 萨拉 罗丝 艾琳 "
+                  "海伦 南希 贝蒂 黛安娜 维多利亚 索菲亚 奥利维亚 艾娃 米娅 "
+                  "克洛伊 格蕾丝 佐伊 汉娜 瑞秋 蕾切尔 贝拉 莫妮卡 菲比 朱莉 "
+                  "朱丽叶 凯蒂 琳达 诺拉 艾拉 塞西莉亚 维奥拉 伊芙 莉迪亚 艾达 "
+                  "布丽姬特 杰西卡 丽贝卡 罗拉 安吉拉 辛德瑞拉 克拉拉 莉拉 "
+                  "莱拉 宝拉 卡米拉".split())
+_EN_M = frozenset("约翰 杰克 汤姆 威廉 詹姆斯 迈克尔 大卫 丹尼尔 约瑟夫 查尔斯 "
+                  "亨利 乔治 爱德华 亚瑟 罗伯特 理查德 托马斯 马克 保罗 彼得 "
+                  "弗兰克 史蒂芬 斯蒂芬 安东尼 本杰明 塞缪尔 亚历山大 克里斯托弗 "
+                  "马修 卢卡斯 奥利弗 伊森 诺亚 利亚姆 哈里 哈利 威尔 比尔 鲍勃 "
+                  "尼克 亚当 卡尔 路易斯 菲利普 霍华德 布鲁斯 克拉克 韦恩 迪克 "
+                  "托尼 史蒂夫 艾伦 埃文 加文 欧文 柯林 肖恩 布莱恩 凯文 贾森 "
+                  "杰森 杰弗里 罗恩 帕特里克".split())
+_EN_F_LATIN = frozenset("mary anna annie elizabeth alice lucy lily emily emma "
+                        "kate catherine jane jenny susan sarah rose helen nancy "
+                        "betty diana victoria sophia olivia eva mia chloe grace "
+                        "zoe hannah rachel bella monica phoebe julie juliet linda "
+                        "nora ella cecilia viola eve lydia ada".split())
+_EN_M_LATIN = frozenset("john jack tom william james michael david daniel joseph "
+                        "charles henry george edward arthur robert richard thomas "
+                        "mark paul peter frank stephen anthony benjamin samuel "
+                        "alexander christopher matthew lucas oliver ethan noah "
+                        "liam harry will bill bob nick adam carl louis philip "
+                        "howard bruce clark wayne dick tony steve alan evan gavin "
+                        "owen colin sean brian kevin jason jeffrey".split())
+
+# 高置信译名尾字：只收几乎不会出现在男性译名里的字。
+# 「拉」不在里面：尼古拉/德古拉/哥斯拉/曼德拉都是反例，女性「罗拉」等走姓名表。
+_TRANS_F_TAIL = frozenset("娅娜玛莎莉薇琳妮蕾露丝")
+# 译名常见用字：出现这些字说明多半是音译名，不能再按中文名的性别字硬判。
+# 例：「卡兰希斯」含「兰」，但这是音译，不能判女；「王芳」没有这些字，照常判。
+_TRANS_MARK = frozenset("卡尔斯尔特勒希克德坦丁顿森逊翰姆夫治")
+# 中文名高频性别字（只在名字部分命中，且正反不冲突时使用）
+_HAN_F = frozenset("芳丽娜婷静雪梅兰菊萍玲燕霞娟秀美莉莎薇蕾露蓉瑶琪琳婉妍嫣娇"
+                   "媛婧怡欣悦颖慧敏洁倩珊琦璐彤蕊萱芸菲茜妮娅玛")
+_HAN_M = frozenset("强伟军勇刚毅峰磊涛斌超鹏辉浩宇杰俊凯龙虎建国明亮武雄豪飞"
+                   "翔波宏兵权鑫岩松柏山")
+_TITLE_TAIL = re.compile(r"(伯爵|公爵|子爵|男爵|大人|殿下|陛下|将军|队长|团长|会长|老板)$")
+# 职业/生物/群体名的结尾：这些不是个人姓名，不能按字面的性别字硬判。
+_ROLE_TAIL = re.compile(
+    r"(兵|龙|王|臣|长|员|灵|手|保|师|者|人|骑士|法师|术士|巫师|巫妖|助理|干部"
+    r"|主教|教宗|神父|修女|守卫|侍从|仆人|管家|佣兵|海盗|盗贼|刺客|猎人|商人"
+    r"|农夫|铁匠|工匠|长老|祭司|先知)$")
+# 西式复合名：「布丽姬特.奥斯丁」只看前面的本名段，封号/族名不参与性别判断。
+_NAME_SEP = re.compile(r"[.·・]")
+
+
+def name_hint(name):
+    """从姓名本身做一般判断；不确定返回空。"""
+    n = str(name or "").strip()
+    if not n or n.startswith("众"):
+        return ""
+    if re.fullmatch(r"[A-Za-z][A-Za-z .'-]*", n):
+        key = n.lower().split()[0].replace(".", "")
+        if key in _EN_F_LATIN:
+            return "女"
+        if key in _EN_M_LATIN:
+            return "男"
+        return ""
+    n = _TITLE_TAIL.sub("", n)
+    if _NAME_SEP.search(n):
+        n = _NAME_SEP.split(n)[0]
+    # 先查姓名表：表里的「简」是一字名，不能被长度门槛挡掉；「杰西卡」等
+    # 含译名常见字，但表里已确认，应在译名护栏之前命中。
+    if n in _EN_F:
+        return "女"
+    if n in _EN_M:
+        return "男"
+    if len(n) < 2:
+        return ""
+    if _ROLE_TAIL.search(n):
+        return ""
+    if any(ch in _TRANS_MARK for ch in n):
+        return ""
+    if n[-1] in _TRANS_F_TAIL:
+        return "女"
+    given = n[1:]
+    f = any(ch in _HAN_F for ch in given)
+    m = any(ch in _HAN_M for ch in given)
+    if f and not m:
+        return "女"
+    if m and not f:
+        return "男"
+    return ""
+
+
+def local_resolve(data, names, all_names=None):
+    """本地规则能定的性别：身份词 → 强称谓/代称 → 姓名。只返回有结论的人。"""
+    names = [n for n in (names or []) if n]
+    if not names:
+        return {}
+    pool = list(all_names or names)
+    seen = set()
+    got = rules(data, names, all_names=pool, seen=seen)
+    out = {}
+    for n in names:
+        # 姓名层是最低置信兜底：只要出现过代称/称谓证据（哪怕互相冲突），就不补。
+        g = name_rule(n) or got.get(n) or ("" if n in seen else name_hint(n))
+        if g:
+            out[n] = g
+    return out
 
 
 def _contexts(data, names, mode=1):
@@ -127,7 +318,7 @@ def _contexts(data, names, mode=1):
 
 # ---------------------------------------------------------------- 模型
 
-def _parse_obj(raw):
+def parse_obj(raw):
     if not raw:
         return {}
     m = re.search(r"\{.*\}", raw, re.S)
@@ -161,7 +352,7 @@ def judge(data, names, backend, progress=None, mode=1):
             raw = backend.complete(_SYS, usr)
         except Exception as e:
             err = str(e)
-        got = _parse_obj(raw)
+        got = parse_obj(raw)
         if not got:
             failed += 1
         for n in grp:
@@ -186,32 +377,43 @@ _MALE = ("少年", "青年", "男子", "男人", "男孩", "老头", "老者", "
          "弟弟", "先生", "老爷", "少爷", "大叔", "汉子", "丈夫", "男仆", "国王",
          "王子", "祖父", "神父", "修士")
 
-# 只认「明确称谓」：角色名后面紧跟 是/个/位/名 + 称谓，或「称谓 + 角色名」。
-# 这一层宁缺毋滥——实测把「他/她」算进来会让准确率掉到 70%。
-_STRONG_F = re.compile(r"(?:是|个|位|名|作为|这位|那位)?\s*(?:%s)" % "|".join(_FEM))
-_STRONG_M = re.compile(r"(?:是|个|位|名|作为|这位|那位)?\s*(?:%s)" % "|".join(_MALE))
+# 强称谓只认「X 是/个/位 + 少女」这类贴名字的写法；「他/她」走下面的
+# _pronoun_counts 严格归因，两者分开计数、分开定门槛。
 
 
-def rules(data, names):
-    """模型不可用时的兜底：只认画面里写死的称谓，判不出就留空。
+def rules(data, names, all_names=None, seen=None):
+    """强称谓优先，其次代称证据；判不出就留空。
 
     兜底要扫**全部**出现句，不能只扫给模型看的那 4 句——「X 是个少女」全书往往
     只出现一次，取样取不到就等于没规则。
+    all_names：全书角色名（含已有性别的），用于「同句有别人名字就跳过」的护栏；
+    不给时退回本次要判的名字。seen：收集「有证据但没下结论」的人，调用方据此
+    决定还要不要用姓名层兜底。
     """
     hits = _index(data, names)
+    pool = list(all_names or hits)
     out = {}
     for n, rows in hits.items():
-        f = m = 0
+        f = m = 0          # 强称谓：一次命中即可
+        pf = pm = 0        # 代称：门槛更高，单独计数
         for ln, t in rows:
             kind = _rule_hit(t, n)
             if kind == "女":
                 f += 1
             elif kind == "男":
                 m += 1
+            a, b = _pronoun_counts(t, n, pool)
+            pf += a
+            pm += b
+        if seen is not None and (f or m or pf or pm):
+            seen.add(n)
+        g = _pronoun_verdict(pf, pm)
         if f and f > m:
             out[n] = "女"
         elif m and m > f:
             out[n] = "男"
+        elif g:
+            out[n] = g
     return out
 
 
@@ -452,28 +654,56 @@ def mark_unknown(pdir, names):
     return n
 
 
-def run(pdir, data, names, backend=None, progress=None, log=None, result=None):
-    """判一轮性别：自称 → 名字自带证据 → 模型两遍 → 规则兜底。
+def resolve_asked(pdir, data, names):
+    """模型问过没线索的人：本地新规则能定的补上，返回 {名: 性别}。
 
-    `result` 是角色判定结果，给了才能用「角色自己说的话」这一层。返回
-    (改动条数, 未知名单)。
+    新规则（代称/姓名）上线后，旧工程里已经记进 unknown 的人不该被永远跳过；
+    但也不该重新烧一遍模型调用——本地能定就定，定不了继续留空。
+    """
+    names = [n for n in (names or []) if n]
+    if not names:
+        return {}
+    known = load_raw(pdir).get("genders") or {}
+    asked_names = asked(pdir)
+    todo = [n for n in names if n not in known and n in asked_names]
+    got = local_resolve(data, todo, all_names=names)
+    if got:
+        apply(pdir, got, src="local")
+    return got
+
+
+def run(pdir, data, names, backend=None, progress=None, log=None, result=None,
+        all_names=None):
+    """判一轮性别：自称 → 身份词 → 模型两遍 → 强称谓 → 代称 → 姓名。
+
+    `result` 是角色判定结果，给了才能用「角色自己说的话」这一层。
+    `all_names` 是全书角色名，用于代称层的「同句有别人名字就跳过」护栏；
+    不传时退回本次要判的名字。返回 (改动条数, 未知名单)。
     """
     names = [n for n in (names or []) if n]
     if not names:
         return 0, []
+    pool = list(all_names or names)
     # 0) 角色自己说的话：最高优先，能纠正模型的错判（画女硬说男）
     n_claim = apply_claims(pdir, result) if result else 0
     # 1) 名字本身就是证据（众女巫 / 神父 / 龙套（男））
-    pre = {n: name_rule(n) for n in names if name_rule(n)}
+    pre = {n: g for n in names if (g := name_rule(n))}
     n0 = apply(pdir, pre, src="word")[0] if pre else 0
     rest = [n for n in names if n not in pre]
 
     if backend is None:
-        got = rules(data, rest)
+        seen = set()
+        got = rules(data, rest, all_names=pool, seen=seen)
         n1 = apply(pdir, got, src="rule")[0] if got else 0
+        left = [n for n in rest if n not in got]
+        # 代称/称谓都没有时，再从姓名做一般判断（英文名、译名尾字、高频性别字）
+        hints = {n: g for n in left if n not in seen and (g := name_hint(n))}
+        n2 = apply(pdir, hints, src="name")[0] if hints else 0
+        left = [n for n in left if n not in hints]
         if log:
-            log("性别：没连上模型，按原文称谓判出 %d 人（其余留空可手填）" % (n0 + n1))
-        return n0 + n1, [n for n in rest if n not in got]
+            log("性别：没连上模型，按原文称谓/姓名判出 %d 人（其余留空可手填）"
+                % (n0 + n1 + n2))
+        return n0 + n1 + n2, left
 
     # 2) 模型第一遍
     res = judge(data, rest, backend, progress=progress)
@@ -495,16 +725,21 @@ def run(pdir, data, names, backend=None, progress=None, log=None, result=None):
             n1 += n2
             fail += res2.get("failed") or 0
             left = [n for n in left if n not in res2["genders"]]
-    # 4) 还没有的，退回「X 是个少女」这类写死的称谓
-    got = rules(data, left) if left else {}
+    # 4) 还没有的，退回「X 是个少女」这类写死的称谓 + 代称
+    seen = set()
+    got = rules(data, left, all_names=pool, seen=seen) if left else {}
     n3 = apply(pdir, got, src="rule")[0] if got else 0
     left = [n for n in left if n not in got]
+    # 5) 最后从姓名做一般判断：只在完全没有代称/称谓证据时兜底
+    hints = {n: g for n in left if n not in seen and (g := name_hint(n))}
+    n4 = apply(pdir, hints, src="name")[0] if hints else 0
+    left = [n for n in left if n not in hints]
     if log:
-        log("性别：判出 %d 人（名字自带 %d、模型 %d、原文称谓 %d），%d 人留空"
-            % (n0 + n1 + n3, n0, n1, n3, len(left)))
+        log("性别：判出 %d 人（名字自带 %d、模型 %d、原文称谓 %d、姓名 %d），%d 人留空"
+            % (n0 + n1 + n3 + n4, n0, n1, n3, n4, len(left)))
     if not fail:
         mark_unknown(pdir, left)   # 问过、确实判不出的记下来，下次不再烧一遍
-    return n0 + n1 + n3, left
+    return n0 + n1 + n3 + n4, left
 
 
 def selftest():
@@ -519,6 +754,94 @@ def selftest():
     r = rules(data, ["玛雅", "雷恩", "无名"])
     assert r.get("玛雅") == "女" and r.get("雷恩") == "男", r
     assert "无名" not in r
+    # 代称证据：同句有别人名字跳过、引号内台词不算、正反冲突留空
+    pron = {"chapters": [{"paragraphs": [
+        {"line": 10, "clean": "玛雅抬起头，她看了看四周。"},
+        {"line": 11, "clean": "玛雅笑了笑，她又低下头。"},
+        {"line": 12, "clean": "雷恩握紧剑，他走向门口。"},
+        {"line": 13, "clean": "雷恩停住，他没有回头。"},
+        {"line": 14, "clean": "玛雅看着雷恩，他笑了。"},
+        {"line": 15, "clean": "玛雅说：“他是个好人。”"},
+        {"line": 16, "clean": "无名抬头，她叹了口气。"},
+        {"line": 17, "clean": "无名低头，他握紧拳头。"},
+    ]}]}
+    pr = rules(pron, ["玛雅", "雷恩", "无名"])
+    assert pr.get("玛雅") == "女" and pr.get("雷恩") == "男", pr
+    assert "无名" not in pr, pr
+    assert _pronoun_counts("玛雅看着雷恩，他笑了。", "玛雅", ["玛雅", "雷恩"]) == (0, 0)
+    assert _pronoun_counts("玛雅说：“他是个好人。”", "玛雅", ["玛雅"]) == (0, 0)
+    # 姓名一般判断：英文名中译名、拉丁名、中文高频字；冲突/模糊留空
+    assert name_hint("玛丽") == "女" and name_hint("约翰") == "男"
+    assert name_hint("Mary") == "女" and name_hint("JOHN") == "男"
+    assert name_hint("王芳") == "女" and name_hint("李强") == "男"
+    assert name_hint("德亚") == "" and name_hint("众士兵") == ""
+    assert name_hint("王芳强") == ""          # 正反冲突
+    # 职业/生物/群体名不是个人姓名，不能按字面性别字硬判
+    assert name_hint("卫兵") == "" and name_hint("红龙") == ""
+    assert name_hint("海军大臣") == "" and name_hint("海军助理") == ""
+    # 复合译名只看前面的本名段；封号/族名不参与判断
+    assert name_hint("布丽姬特.奥斯丁") == "女"
+    assert name_hint("卡兰希斯.翡翠之冠") == ""
+    # 正反代称接近时不算「确定」，必须留空
+    mixed = {"chapters": [{"paragraphs": [
+        {"line": 30, "clean": "古老之灵开口，他说道。"},
+        {"line": 31, "clean": "古老之灵停顿，他又开口。"},
+        {"line": 32, "clean": "古老之灵叹息，他沉默。"},
+        {"line": 33, "clean": "古老之灵低语，她回应。"},
+        {"line": 34, "clean": "古老之灵回望，她等待。"},
+    ]}]}
+    assert "古老之灵" not in rules(mixed, ["古老之灵"])
+    # 句子以别的角色为宾语时，他/她不算目标角色的证据
+    assert _pronoun_counts("看到玛雅，他愣了一下。", "玛雅", ["玛雅"]) == (0, 0)
+    assert _pronoun_counts("玛雅对他点了点头。", "玛雅", ["玛雅"]) == (0, 0)
+    # 引号剥离不能把后面的旁白粘进同一句
+    assert _pronoun_counts("玛雅说：“雷恩，你走吧。”他转身离开。", "玛雅",
+                           ["玛雅", "雷恩"]) == (0, 0)
+    # 非人物/群体名不进代称层
+    assert _pronoun_counts("系统提示：目标已逃脱，他跑不远。", "系统", ["系统"]) == (0, 0)
+    grp = {"chapters": [{"paragraphs": [
+        {"line": 40, "clean": "众士兵中，他第一个冲上去。"},
+        {"line": 41, "clean": "众士兵里，他又喊了一声。"},
+    ]}]}
+    assert "众士兵" not in rules(grp, ["众士兵"])
+    # 判定池要含全书已知角色：同句有别的名字就跳过代称
+    pool = {"chapters": [{"paragraphs": [
+        {"line": 42, "clean": "玛雅看着雷恩，他笑了。"},
+        {"line": 43, "clean": "玛雅朝雷恩点头，他又笑了。"},
+    ]}]}
+    assert "玛雅" not in rules(pool, ["玛雅"], all_names=["玛雅", "雷恩"])
+    # 姓名层只在没有代称/称谓证据时兜底；冲突证据下不能补
+    conf = {"chapters": [{"paragraphs": [
+        {"line": 50, "clean": "艾琳娜抬头，她叹了口气。"},
+        {"line": 51, "clean": "艾琳娜低头，她又叹了口气。"},
+        {"line": 52, "clean": "艾琳娜转身，他握紧拳头。"},
+        {"line": 53, "clean": "艾琳娜停住，他没有回头。"},
+        {"line": 54, "clean": "艾琳娜沉默，他先开口。"},
+    ]}]}
+    assert local_resolve(conf, ["艾琳娜"], all_names=["艾琳娜"]) == {}
+    # 强称谓仍要进 local_resolve（asked 名单也能靠它补）
+    strong = {"chapters": [{"paragraphs": [
+        {"line": 60, "clean": "阿兹是个少女，才十四岁。"},
+        {"line": 61, "clean": "阿兹是个少女，胆子很大。"},
+    ]}]}
+    assert local_resolve(strong, ["阿兹"], all_names=["阿兹"]) == {"阿兹": "女"}
+    # 拉尾/译名冲突不能硬判；常见英文名要能命中
+    assert name_hint("尼古拉") == "" and name_hint("德古拉") == ""
+    assert name_hint("哥斯拉") == "" and name_hint("罗斯") == ""
+    assert name_hint("简") == "女" and name_hint("杰西卡") == "女"
+    assert name_hint("罗拉") == "女"
+    lr = local_resolve(pron, ["玛雅", "雷恩", "无名"], all_names=["玛雅", "雷恩", "无名"])
+    assert lr.get("玛雅") == "女" and lr.get("雷恩") == "男", lr
+    assert "无名" not in lr, lr
+    # 问过没线索的人，本地新规则能定的直接补，不再调模型
+    d2 = tempfile.mkdtemp()
+    mark_unknown(d2, ["玛雅"])
+    got_local = resolve_asked(d2, pron, ["玛雅", "雷恩", "无名"])
+    assert got_local == {"玛雅": "女"}, got_local
+    assert load_raw(d2)["genders"].get("玛雅") == "女"
+    for f in os.listdir(d2):
+        os.remove(os.path.join(d2, f))
+    os.rmdir(d2)
     # 名字自带性别证据：群体声部、身份词、行内龙套括号
     assert name_rule("众女巫") == "女" and name_rule("神父") == "男"
     assert name_rule("龙套（男）") == "男" and name_rule("黑袍人") == ""
