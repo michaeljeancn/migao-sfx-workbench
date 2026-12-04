@@ -48,4 +48,8 @@ tools/     运行时与权重的引导脚本
 
 ## 许可
 
-尚未指定开源许可证。在明确之前，保留所有权利。
+**Apache License 2.0**，全文见 [LICENSE](LICENSE)。
+
+随包分发或下载的第三方组件（Native SDK、WebView2 加载器、Qwen3.5-4B 权重、llama.cpp、Python 运行时、字体与素材站）各自的许可与义务，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+Apache License 2.0 第 6 条不授予商标或产品名称的使用权。
