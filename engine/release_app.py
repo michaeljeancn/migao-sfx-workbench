@@ -2,7 +2,9 @@
 """一条命令完成发布：重生成页面 -> 校验指纹 -> 同步 -> 构建 -> 清旧包 -> 打包 -> 归位 -> 验版。
 
 设计原则（针对"打包里是旧版本"这类事故）：
-1. 页面只有一个真源：评审_主书_第一章.html + make_app_page.py，产物是 评审_应用版.html。
+1. 页面只有一个真源：评审_模板.html + make_app_page.py，产物是 评审_应用版.html。
+   模板是入库的空壳（不含任何一本书的数据）；评审_主书_第一章.html 只是本机开发时
+   由 review_harness 生成的带数据单页，缺了不影响打包。
 2. 产物带指纹 `<meta name="app-build">`，指纹 = 正文哈希前 12 位，任何改动都会变。
 3. 打包**就地覆盖**（2026-11-12 改）：旧包整目录移入 _trash 在 Windows 上会 WinError 5
    —— 目录内文件都可写，但目录本身被进程 cwd / WebView2 句柄占着不能 rename。
@@ -180,7 +182,10 @@ def expected_scripts():
 _EXTRA_PAGE = tuple(n for n in expected_scripts()
                     if n not in MD_ENGINE_FILES and n not in PAGE_ENGINE_FILES)
 PAGE_ENGINE_FILES = PAGE_ENGINE_FILES + _EXTRA_PAGE
+# 页面骨架：入库的空壳模板是打包链唯一依赖；带数据的单页只在本机、可缺。
+PAGE_TEMPLATE = os.path.join(PROTO, "评审_模板.html")
 REVIEW_PAGE = os.path.join(PROTO, "评审_主书_第一章.html")
+PAGE_SRC = PAGE_TEMPLATE if os.path.exists(PAGE_TEMPLATE) else REVIEW_PAGE
 
 # 纯输出语句不参与计算；改这些函数里的提示文案不该触发新鲜度闸门。
 _OUTPUT_FUNCS = frozenset(("print", "log", "die", "warn", "error", "info", "debug"))
@@ -294,6 +299,8 @@ def review_meta():
     不能直接 json.loads，所以按字段抠——meta 的键在整页里是唯一的。
     """
     import re
+    if not os.path.exists(REVIEW_PAGE):
+        return {}
     s = io.open(REVIEW_PAGE, encoding="utf-8").read()
     out = {}
     for name in ("md", "script", "grade", "tone", "book", "chapter"):
@@ -457,7 +464,8 @@ def step_freshness(regen=False):
         log("· 评审页引用的建议文档不在本机（%s）：跳过样例数据新鲜度检查；"
             "交付包不携带任何项目的建议文档或正文" % (os.path.basename(md) or "无路径"))
 
-    page_snapshot = git_snapshot(os.path.getmtime(REVIEW_PAGE))
+    page_mtime = os.path.getmtime(PAGE_SRC)
+    page_snapshot = git_snapshot(page_mtime)
     page_changed = engine_changes(page_snapshot, PAGE_ENGINE_FILES)
     if page_changed:
         log("· 提示（不中止）：评审页/出稿引擎在页面生成后有语义变化：%s"
@@ -466,16 +474,19 @@ def step_freshness(regen=False):
             "--grade 精配 --sfx fantastic --tone auto"
             % (os.path.basename(md) if have_md else "<建议文档.md>"))
 
-    page_mtime = os.path.getmtime(REVIEW_PAGE)
-    if have_md and page_mtime < md_mtime:
-        die("评审页比建议文档旧，先重生成评审页：\n"
-            "      python review_harness.py --md %s --chapter 1 --grade 精配 --sfx fantastic --tone auto"
-            % os.path.basename(md))
-    if have_md:
+    # 建议文档新鲜度只在「本机有带数据的评审页」时才有得比：打包链只依赖空壳模板，
+    # 模板里没有任何建议数据，拿它的 mtime 跟建议文档比没有意义。
+    if have_md and os.path.exists(REVIEW_PAGE):
+        data_mtime = os.path.getmtime(REVIEW_PAGE)
+        if data_mtime < md_mtime:
+            die("评审页比建议文档旧，先重生成评审页：\n"
+                "      python review_harness.py --md %s --chapter 1 --grade 精配 --sfx fantastic --tone auto"
+                % os.path.basename(md))
         log("· 评审页 %s ≥ 建议文档，第 0 步通过"
-            % time.strftime("%m-%d %H:%M", time.localtime(page_mtime)))
+            % time.strftime("%m-%d %H:%M", time.localtime(data_mtime)))
     else:
-        log("· 评审页第 0 步通过（样例数据不随包发布）")
+        log("· 页面骨架 %s 通过第 0 步（样例数据不随包发布）"
+            % os.path.basename(PAGE_SRC))
 
 
 def step_sync():

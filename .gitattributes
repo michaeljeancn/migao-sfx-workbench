@@ -1,0 +1,7 @@
+# 页面与产物的行尾必须锁死为 LF。
+# 原因：版本指纹是「去掉指纹行后的全文 sha256 前 12 位」，按字节算。
+# core.autocrlf=true 的机器（Windows 默认）checkout 时若把页面转成 CRLF，
+# 生成的 评审_应用版.html 就会带着 CRLF，指纹与别处对不上。
+# 源码 .py 保持 CRLF（项目既有约定），这里只约束 HTML。
+engine/*.html text eol=lf
+shell/frontend/dist/*.html text eol=lf
