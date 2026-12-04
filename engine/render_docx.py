@@ -516,7 +516,13 @@ def build_plan(chapter, bgms, cfg, max_items=6, dedup_window=3, tone=None, addit
             b, tone, first=(mi == 0), text=_txt, vary=_vary,
             mood_note=mood_note, mood_feel=mood_feel)
         if line is None:                      # 未启用基调：v3 原逻辑，逐字节零回归
-            desc = "·".join(x for x in (b["bgm_type"], b["bgm_genre"], b["role_word"]) if x)
+            # 没有基调卡也要守住「最多 3 个标签词」：bgm_type/genre/role_word
+            # 三个字段直接串起来会变成 3 个词以上，且 genre 常是风格名（12-04）。
+            _desc = tone_layer.cap_tags(
+                "、".join(x for x in (b["bgm_genre"], b["role_word"]) if x),
+                b, extra=(b.get("bgm_type"),))
+            desc = _desc or "·".join(
+                x for x in (b["bgm_type"], b["bgm_genre"], b["role_word"]) if x)
             line = "（音乐起）：" + desc + "（" + b["role"] + "）"
         if b["ref"]:
             line += "（参考：" + b["ref"] + "）"
@@ -947,7 +953,8 @@ def actor_maps(pdir):
                 result = json.load(f)
         _ac = AC.load(pdir)
         if _ac.get("assign"):
-            actors = AC.expand(_ac["assign"], AC.cast_index(result))
+            actors = AC.expand(_ac["assign"], AC.cast_index(result),
+                               aliases=AC.alias_table(pdir))
     except Exception:
         pass
     return actors, genders
@@ -980,8 +987,27 @@ def line_labels(pdir):
     for ch in (d.get("chapters") or {}).values():
         for ln, b in (ch.get("blocks") or {}).items():
             who = role_render.owner_of(b)
-            if who and who not in idw:
+            # 不再按身份词过滤：画本照写「【大主教-男】」，标注稿却判成「待定」，
+            # 同一句在两份成品里对不上（12-04 实测 47 行：银龙 23、大主教 19…）。
+            # 两份成品必须同源同口径——画本有名字，标注稿就得是同一个名字。
+            if who:
                 out[str(ln)] = (who, (b or {}).get("kind") == "inner")
+            elif (b or {}).get("kind") == "system":
+                # 画本给系统面板挂【系统】（判定期 pred 常是空，靠 kind 认），
+                # 标注稿少了这一条，同一段在两份成品里就一个有名字一个没名字
+                # （12-04 实测 79 段）。系统面板也是要念的，不能裸着。
+                out[str(ln)] = ("系统", False)
+            elif ((b or {}).get("kind") in ("dialogue", "mixed", "inner",
+                                           "speech_cont")
+                  # 拟声词也是 dialogue（「啪！」「咔嚓——」），它没有发言人。
+                  # 给它挂「待定」等于让配音去念拟声，还白占一个角色槽位
+                  # （12-04：全书 128 个拟声块全被标成待定对白）。
+                  and (b or {}).get("source") != "拟声"):
+                # 判不出是谁，也绝不能让这一行退化成裸段落：标注稿里没有前缀，
+                # 配音会把整句当成叙述直接漏掉（12-04 第 20 章实测）。
+                # 这里给「待定」是**兜底**，真正的修法在判定层——判不出就该落
+                # 一个待定指称（role_assign.pending_name），而不是留空。
+                out[str(ln)] = ("待定", (b or {}).get("kind") == "inner")
     return out
 
 

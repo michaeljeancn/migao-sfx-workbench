@@ -94,12 +94,46 @@ def _gender_of(meta):
     return "男" if "男" in g else ("女" if "女" in g else "")
 
 
-def expand(assign, index):
+def alias_table(pdir):
+    """项目里的角色别名表（role_alias.Table）；读不到返回 None。
+
+    演员是按「人」填的，判定是按「称呼」记的：用户填「德亚」，画本里写的是
+    「德亚.卡文迪许」，不查这张表就永远对不上（12-04 实测 1188 行没有演员）。
+    「不同称呼 / 特征代称要合并到同一个人」本来就是别名表的职责，演员分配
+    只是复用它的结果，不再自己造一套匹配规则。
+    """
+    try:
+        import role_alias
+        return role_alias.Table(os.path.join(str(pdir or ""), role_alias.CACHE_NAME))
+    except Exception:
+        return None
+
+
+def expand(assign, index, aliases=None):
     """{角色或组键: 演员} → {角色: 演员}。
 
     组键只展开到 cast 里层级是「龙套」的人；具体角色直接写谁就是谁。
     没登记的龙套不硬塞——那是统筹还没想到的人，硬填一个演员反而要人工再挑出来。
+    aliases 传 role_alias.Table（或它的 aliases 字典）时，先按别名表归一再匹配，
+    简称、全名、特征代称只要合并过，写哪一个都能落到同一个人身上。
     """
+    amap = getattr(aliases, "aliases", aliases) or {}
+
+    def _canon(name):
+        seen, cur = set(), str(name or "")
+        while cur in amap and cur not in seen:
+            seen.add(cur)
+            rec = amap[cur]
+            nxt = (rec.get("to") if isinstance(rec, dict) else rec) or cur
+            if nxt == cur:
+                break
+            cur = str(nxt)
+        return cur
+
+    group_of = {}
+    if amap:
+        for nm in index:
+            group_of.setdefault(_canon(nm), []).append(nm)
     direct, groups = {}, {}
     for k, v in (assign or {}).items():
         k, v = str(k or "").strip(), str(v or "").strip()
@@ -109,6 +143,11 @@ def expand(assign, index):
             groups[_GROUP_GENDER[k]] = v
         elif k in index:
             direct[k] = v
+        else:
+            # 写的是别名／简称：归一到正名，这个人的所有称呼一起挂上演员，
+            # 免得换个称呼的台词又变成没演员（12-04 德亚 1188 行）。
+            for nm in group_of.get(_canon(k), []):
+                direct.setdefault(nm, v)
     if groups:
         for nm, meta in index.items():
             if nm in direct or (meta.get("level") or "") != "龙套":

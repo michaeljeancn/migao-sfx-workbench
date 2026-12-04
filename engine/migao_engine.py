@@ -1342,7 +1342,8 @@ def write_deliverables(ctx, data, result, tab, st):
     try:
         _ac = AC.load(pdir)
         if _ac.get("assign"):
-            actor_map = AC.expand(_ac["assign"], AC.cast_index(result))
+            actor_map = AC.expand(_ac["assign"], AC.cast_index(result),
+                                  aliases=AC.alias_table(pdir))
             _as = AC.stats(result, _ac["assign"])
             st.push("演员分配：%d 个角色已指派（%d 位演员%s），写进画本前缀、角色表与录制清单"
                     % (_as["assigned"], _as["actors"],
@@ -1551,6 +1552,11 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
         return _be[0]
 
     if "gender" in want:
+        # 自称先落，且**无条件**执行：性别已经齐了的工程也要过一遍，否则
+        # 模型早先判错的人（画女硬说男）永远不会被纠正。
+        _nf = RG.apply_claims(pdir, result)
+        if _nf:
+            st.push("按本人自述更正了 %d 人的性别" % _nf)
         known = RL.load_genders(pdir)
         asked = RG.asked(pdir)
         # 「问过但没线索」的不再烧调用，但名字本身就写着性别的（女侍者 / 修女）
@@ -1569,7 +1575,8 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
                 st.stage = "判性别 %d/%d（%s）" % (done, total, who)
                 st.flush(force=True, pct=lo + (hi - lo) * 0.4 * done / max(1, total))
 
-            n, unk = RG.run(pdir, data, todo, backend(), progress=gprog, log=st.push)
+            n, unk = RG.run(pdir, data, todo, backend(), progress=gprog,
+                            log=st.push, result=result)
             out["genders"], out["unknown"] = n, len(unk)
 
     if "bio" in want:
