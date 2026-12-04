@@ -20,6 +20,8 @@ import json
 import os
 import re
 
+from role_gender import parse_obj as _parse_obj
+
 VERSION = 1
 NAME = "角色档案.json"
 
@@ -142,19 +144,6 @@ def samples(data, names, per=PER, seg=SEG):
 
 
 # ---------------------------------------------------------------- 小传
-
-def _parse_obj(raw):
-    if not raw:
-        return {}
-    m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        return {}
-    try:
-        d = json.loads(m.group(0))
-    except Exception:
-        return {}
-    return d if isinstance(d, dict) else {}
-
 
 def _clean_age(v):
     s = str(v or "").strip()

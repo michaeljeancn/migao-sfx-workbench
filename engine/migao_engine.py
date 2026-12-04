@@ -1557,12 +1557,14 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
         _nf = RG.apply_claims(pdir, result)
         if _nf:
             st.push("按本人自述更正了 %d 人的性别" % _nf)
-        known = RL.load_genders(pdir)
         asked = RG.asked(pdir)
-        # 「问过但没线索」的不再烧调用，但名字本身就写着性别的（女侍者 / 修女）
-        # 例外：这类走本地规则，一次调用都不用，早该补上（12-01 实测被漏掉）。
-        todo = [n for n in names if n not in known
-                and (n not in asked or RG.name_rule(n))]
+        # 「问过但没线索」的不再烧调用；但代称/姓名这类本地新规则能定的要补上，
+        # 一次调用都不用（12-01 女侍者、12-04 代称/英文名都曾被永远跳过）。
+        _local = RG.resolve_asked(pdir, data, names)
+        if _local:
+            st.push("按代称/姓名补上 %d 人的性别（模型未再调用）" % len(_local))
+        known = RL.load_genders(pdir)
+        todo = [n for n in names if n not in known and n not in asked]
         if asked:
             st.push("另有 %d 人模型看过原文确实没线索（不重复问，表里直接填）"
                     % len([n for n in names if n in asked and n not in known]))
@@ -1576,7 +1578,7 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
                 st.flush(force=True, pct=lo + (hi - lo) * 0.4 * done / max(1, total))
 
             n, unk = RG.run(pdir, data, todo, backend(), progress=gprog,
-                            log=st.push, result=result)
+                            log=st.push, result=result, all_names=names)
             out["genders"], out["unknown"] = n, len(unk)
 
     if "bio" in want:

@@ -756,6 +756,34 @@ def run_delivery_rules():
     check("首位可以用主要配器", tags2 and tags2[0] == "钢琴", got2)
     check("第 2、3 位都是情绪/氛围词",
           all(t in tl.MUSIC_MOOD_WORDS for t in tags2[1:]), tags2)
+    # 首位可以是主乐器，也可以是主风格（用户 12-04：一件乐器盖不住时放宽到风格）
+    check("风格词在闭集里", "摇滚" in tl.MUSIC_STYLES and "交响乐" in tl.MUSIC_STYLES,
+          sorted(tl.MUSIC_STYLES))
+    rock = tl.cap_tags("肃穆、庄严", {"bgm_type": "摇滚"})
+    check("首位可以用主风格", tl.music_tags("（音乐起）：" + rock)[0] == "摇滚", rock)
+    sym = tl.cap_tags("肃穆、庄严", {"bgm_type": "交响乐"})
+    check("交响乐也能当首位", tl.music_tags("（音乐起）：" + sym)[0] == "交响乐", sym)
+    mixed = tl.cap_tags("摇滚、肃穆、庄严、阴冷", None)
+    mt = tl.music_tags("（音乐起）：" + mixed)
+    check("风格占首位时仍是 3 个以内", len(mt) <= 3 and mt[0] == "摇滚", mt)
+    check("第 2/3 位仍只收情绪/氛围词",
+          all(t in tl.MUSIC_MOOD_WORDS for t in mt[1:]), mt)
+    check("分析词表含风格词",
+          all(w in la.BGM_TYPE_VOCAB for w in ("摇滚", "交响乐", "爵士", "国风")),
+          la.BGM_TYPE_VOCAB)
+    _sys, _usr = la.build_messages_hybrid(
+        [(1, "王宫花园里，乐队奏起庄严的乐曲。", [], [])])
+    check("提示词要求主乐器或主风格", "主乐器或主风格" in _sys, _sys[:80])
+    # 模型给的主乐器不能被 cue 里的风格词挤掉；两个词表必须能互相对上
+    prio = tl.cap_tags("古典、庄严", {"bgm_type": "钢琴"})
+    check("模型给的主乐器优先于风格词",
+          tl.music_tags("（音乐起）：" + prio)[0] == "钢琴", prio)
+    check("分析词表都能当首位", set(la.BGM_TYPE_VOCAB) <= tl.MUSIC_PRIMARY,
+          sorted(set(la.BGM_TYPE_VOCAB) - tl.MUSIC_PRIMARY))
+    check("提示词示例词都在词表里",
+          all(w in la.BGM_TYPE_VOCAB for w in
+              ("钢琴", "小提琴", "弦乐", "交响乐", "摇滚", "爵士", "国风")),
+          la.BGM_TYPE_VOCAB)
     bad = tl.cap_tags("温暖的钢琴像水一样漫过来，压得人喘不过气")
     check("文学性描写不放行（退到中性词）",
           not tl._is_literary(bad) and len(tl.music_tags("（音乐起）：" + bad)) == 1, bad)
