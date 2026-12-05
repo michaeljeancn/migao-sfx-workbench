@@ -6,5 +6,5 @@
 // 为什么需要它：Zig 的 rc 缓存只跟踪本文件的内容，不跟踪它引用的 .ico 文件。
 // 换了图标而本文件一字不改时，构建会直接复用旧 exe —— 打出来的还是旧图标，
 // 而且日志显示 cached，很容易误以为已经生效。
-#define MIGAO_ICON_STAMP "9d74ed78cb83e37a"
+#define MIGAO_ICON_STAMP "fa9a181385262e44"
 1 ICON "app.ico"

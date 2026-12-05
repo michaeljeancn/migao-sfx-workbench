@@ -3,7 +3,7 @@
 import io, re, hashlib
 
 # 应用版本号：页面「关于」与 shell/app.json 同一口径，发版只改这里。
-APP_VERSION = "0.6.4"
+APP_VERSION = "0.6.5"
 
 STAMP_RE = re.compile(r'<meta name="app-build" content="([^"]*)">\n?')
 
