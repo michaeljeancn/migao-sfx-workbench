@@ -331,9 +331,9 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 /* 工具条吸顶：改到页面任何位置都能保存，不用滚回顶部找按钮（用户 11-28） */
 .cast-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0;padding:10px 0;
   position:sticky;top:0;z-index:22;background:var(--cream);border-bottom:1px solid var(--oat)}
-/* 底部操作条：页面最下方常驻。评审页是 flex 满高，改成静态压在最后 */
+/* 底部操作条：普通页脚，排在内容后面。以前用 sticky 常驻，会盖住表格最后几行 */
 .pane-foot{display:flex;align-items:center;gap:12px;justify-content:space-between;
-  position:sticky;bottom:0;z-index:22;background:var(--cream);
+  position:static;background:var(--cream);
   border-top:1px solid var(--oat);padding:10px 0;margin-top:20px}
 .pane-foot .foot-note{font-size:13px;color:var(--ink-50);line-height:1.5}
 .pane-foot .foot-acts{display:flex;align-items:center;gap:12px;flex:0 0 auto}
@@ -1153,8 +1153,7 @@ MIDPANES = """  </div>
   </div>
 </section>
 <section id="pane-cast" class="pane">
-  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里可以直接改演员、性别、小传。
-    这一页只定「谁是谁」：同一个人的几种叫法归到一个人，认错人的在这里改。表里改的角色名、称呼、声音演员、性别、小传、每句对白归谁，都会在「同步到文稿」时一起写进画本、角色表、音效标注。保存只记住表里的修改，不动已经生成的文稿。</div>
+  <div class="pane-head" id="castHead">角色确认：这一页只定「谁是谁」——同一个人的几种叫法归到一个人，认错人的在这里改。表里改的角色名、称呼、声音演员、性别、小传、每句对白归谁，都会在「同步到文稿」时一起写进画本、角色表、音效标注。保存只记住表里的修改，不动已经生成的文稿。</div>
   <div class="cast-tools">
     <button class="btn btn-outline" id="roleActorPick">导入分配表</button>
     <button class="btn btn-outline" id="roleActorPaste">粘贴两列</button>
@@ -2780,17 +2779,31 @@ JS = """
   function paintSyncButton(){
     var btn=document.getElementById('roleSync');
     if(!btn)return;
+    var save=document.getElementById('castSave');
+    var next=document.getElementById('castNext');
+    var note=document.getElementById('castFootNote');
+    // 同步按钮出现时，两个“保存”都收起来：同步本身会先完整保存，
+    // 避免用户在同一页看到两个含义接近、结果不同的按钮。
+    function setSyncUi(on){
+      btn.hidden=!on;
+      if(save)save.hidden=on;
+      if(next)next.hidden=on;
+      if(note){
+        if(on)note.textContent='改完点上方「同步到文稿」；同步完成后可以继续下一步。';
+        else if(typeof paintCastFoot==='function')paintCastFoot();
+      }
+    }
     var pending=!!(PROJ&&(PROJ.sync_pending||ROLE_DIRTY||CAST_DIRTY));
-    if(!pending||JOB.busy){btn.hidden=true;return;}
+    if(!pending||JOB.busy){setSyncUi(false);return;}
     var docs=syncDocPaths();
-    if(!docs.length){btn.hidden=true;return;}
+    if(!docs.length){setSyncUi(false);return;}
     var tok=++SYNC_CHECK_TOKEN;
     Promise.all(docs.map(function(p){
       return native('migao.fs.exists',{path:p}).then(function(r){return !!(r&&r.exists);})
         .catch(function(){return false;});
     })).then(function(ok){
       if(tok!==SYNC_CHECK_TOKEN)return;
-      btn.hidden=!ok.some(Boolean);   // 少于一份文稿就说明还没生成
+      setSyncUi(ok.some(Boolean));   // 少于一份文稿就说明还没生成
     });
   }
   function markSyncPending(){
