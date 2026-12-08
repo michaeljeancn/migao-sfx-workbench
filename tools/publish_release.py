@@ -142,6 +142,10 @@ def main():
         rel = api("GET", base + "/releases/tags/" + tag, token)
         print("Release 已存在：%s" % rel.get("html_url"))
         assets = {x.get("name"): x for x in (rel.get("assets") or [])}
+        if asset in assets and int(assets[asset].get("size") or 0) != size:
+            raise SystemExit(
+                "Release 资产大小与本地不一致：远端 %s，本地 %s；请先核对再发布"
+                % (assets[asset].get("size"), size))
         if asset not in assets:
             print("补传资产：%s" % asset)
             with open(zip_path, "rb") as f:
