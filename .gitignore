@@ -43,3 +43,6 @@ engine/style_choice.json
 engine/feedback.json
 engine/feedback_template.json
 shell/.zig-cache/
+
+# 发布密钥/卡密（本机填写，不入库；模板见 engine/builtin_card.example.py）
+engine/builtin_card.py

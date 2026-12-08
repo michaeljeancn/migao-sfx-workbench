@@ -217,8 +217,12 @@ button{font-family:inherit;cursor:pointer}
 .brand small{display:block;font-family:var(--mono);font-size:12.5px;letter-spacing:.05em;
   color:var(--bar-dim);margin-top:2px}
 .sep{width:1px;height:20px;background:rgba(255,255,255,.14);flex:0 0 1px}
-.docname{flex:1;min-width:0;font-size:14px;color:var(--bar-ink);white-space:nowrap;
+.doc-meta{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;white-space:nowrap}
+.docname{flex:0 1 auto;min-width:0;font-size:14px;color:var(--bar-ink);white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
+.doc-count{flex:0 0 auto;font-size:12px;color:var(--bar-dim);letter-spacing:.02em}
+.about-rows a{color:var(--fin);text-decoration:none}
+.about-rows a:hover{text-decoration:underline}
 .proj-chip{flex:0 0 auto;font-size:13px;color:#dad5cc;border:1px solid rgba(255,255,255,.26);
   border-radius:var(--r-btn);padding:4px 10px;max-width:260px;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
@@ -231,8 +235,12 @@ button{font-family:inherit;cursor:pointer}
   border:1px solid var(--oat);background:var(--paper);color:var(--ink-60);border-radius:4px;cursor:pointer}
 .tb-gear:hover{border-color:var(--ink);color:var(--ink)}
 .tb-gear:focus-visible{outline:2px solid var(--fin);outline-offset:1px}
+.tb-gear svg{width:18px;height:18px;flex:0 0 auto;display:block}
 .proj-grid input[type=password]{letter-spacing:.08em}
 .set-note{font-size:13px;line-height:1.65;color:var(--ink-60);margin-top:10px}
+.upd-notes{font-size:13px;line-height:1.7;color:var(--ink-60);white-space:pre-wrap;
+  max-height:220px;overflow:auto;margin:12px 0;padding:10px 12px;
+  background:var(--paper-2);border:1px solid var(--hair-2);border-radius:6px}
 /* 设置里的「本地模型」下载卡片：默认国内代理、可切官方源 */
 .mdl-box{border:1px solid var(--oat);border-radius:8px;padding:12px 14px;margin-top:12px}
 .mdl-title{font-size:13px;font-weight:600;color:var(--ink);margin-bottom:8px}
@@ -450,6 +458,15 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
   border-right:1px solid rgba(0,0,0,.04);vertical-align:middle}
 .role-grid td .cell{display:block;padding:6px 9px;min-height:20px;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap;color:#262626}
+/* 性别列直接下拉：选项 男/女/未定；不要求用户输入 */
+.role-grid td .gsel{display:block;width:100%;box-sizing:border-box;border:0;
+  background:transparent;font:inherit;font-size:13.5px;color:#262626;
+  padding:6px 18px 6px 9px;cursor:pointer;appearance:none;-webkit-appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,#8a8378 50%),
+    linear-gradient(135deg,#8a8378 50%,transparent 50%);
+  background-position:calc(100% - 12px) 50%,calc(100% - 8px) 50%;
+  background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+.role-grid td .gsel:focus{outline:2px solid #ff5600;outline-offset:-2px}
 .role-grid td.num .cell{text-align:right;font-family:var(--mono);font-size:12.5px;color:#4A453D}
 .role-grid td.sel{background-color:rgba(255,86,0,.09)}
 .role-grid td.edit{padding:0}
@@ -1067,17 +1084,17 @@ body.help-off .help-hint{display:none!important}
 SHELL = """
 <div id="splash" role="status" aria-live="polite">
   <div class="sp-mark"><img class="lg-l" src="__SPLASH_MARK_L__" alt=""><img class="lg-d" src="__SPLASH_MARK_D__" alt=""></div>
-  <div class="sp-name">文稿工作台</div>
-  <div class="sp-studio">米糕声音坊</div>
+  <div class="sp-name">米糕声音坊</div>
+  <div class="sp-studio">米稿</div>
   <div class="sp-bar"><i id="splashBar"></i></div>
   <div class="sp-tip" id="splashTip">正在启动…</div>
 </div>
 <div class="app">
 <!-- 无自绘菜单栏：唯一菜单是宿主的系统原生菜单栏（文件/编辑/视图/项目/生成/帮助） -->
 <header class="topbar">
-  <div class="brand"><img class="bi" src="__BRAND_ICON__" alt=""><span><b>文稿工作台</b><small>米糕声音坊</small></span></div>
+  <div class="brand"><img class="bi" src="__BRAND_ICON__" alt=""><span><b>米稿</b><small>米糕声音坊</small></span></div>
   <div class="sep"></div>
-  <div class="docname" id="docname">&nbsp;</div>
+  <div class="doc-meta"><div class="docname" id="docname">&nbsp;</div><span class="doc-count" id="docCount"></span></div>
   <div class="proj-chip" id="projChip" title="当前文稿项目；文件菜单可切换">未选原稿</div>
   <div class="tb-actions" id="tbActions">
     <button class="tb-gear" id="tbGear" title="设置：模型 / 云端接口 / API Key（Ctrl+,）" aria-label="设置"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
@@ -1095,7 +1112,7 @@ SHELL = """
   <div class="side-note">
     <div class="help-hint">所有过程材料都挂在原稿子目录里，成品放在原稿同级。</div>
     <div class="side-foot">
-      <button class="studio-btn" id="aboutBtn" title="关于 米糕声音坊 · 文稿工作台">
+      <button class="studio-btn" id="aboutBtn" title="关于 米稿">
         <img class="lg-l" src="__MARK_DARK__" alt="米糕声音坊">
         <img class="lg-d" src="__MARK_LIGHT__" alt="">
       </button>
@@ -1138,7 +1155,7 @@ MIDPANES = """  </div>
 </section>
 <section id="pane-welcome" class="pane">
   <div class="welcome">
-    <div class="eyebrow">米糕声音坊 · 文稿工作台</div>
+    <div class="eyebrow">米稿 · 文稿工作台</div>
     <h2>从一份原稿开始</h2>
     <p>选一份原稿（txt / md / docx / doc / odt），就能逐行看音效与音乐建议。原文被拆成多份时，
        建好项目后在「项目文件」里逐份加入，不用重复选风格基调。</p>
@@ -1291,18 +1308,36 @@ FOOTER = """<footer class="statusbar">
 <div class="modal" id="aboutModal" hidden>
   <div class="modal-card about-card" role="dialog" aria-modal="true"
        aria-label="关于本应用" title="点任意处关闭">
-    <img class="about-logo" src="__ABOUT_ICON__" alt="文稿工作台">
-    <div class="about-name">文稿工作台</div>
-    <div class="about-sub">有声书音效 / 音乐建议工具</div>
+    <img class="about-logo" src="__ABOUT_ICON__" alt="米稿">
+    <div class="about-name">米稿</div>
+    <div class="about-sub">有声书文稿AI处理工具</div>
     <div class="about-meta">
       <img class="about-studio lg-l" src="__STUDIO_MARK_DARK__" alt="米糕声音坊">
       <img class="about-studio lg-d" src="__STUDIO_MARK_LIGHT__" alt="">
       <div class="about-rows">
-        <div><span class="k">出品</span><b>米糕声音坊</b></div>
+        <div><span class="k">出品</span><a href="https://michaeljeancn.github.io" id="aboutStudioLink">米糕声音坊</a></div>
         <div><span class="k">版本</span><span id="aboutVersion">__APP_VERSION__</span></div>
         <div><span class="k">构建</span><span class="mono" id="aboutBuild">—</span></div>
         <div><span class="k">版权</span><span>© 2026 米糕声音坊</span></div>
       </div>
+    </div>
+  </div>
+</div>
+<div class="modal" id="quotaModal" hidden>
+  <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="米稿专用 Key 额度">
+    <div class="about-name">米稿专用测试 Key 额度已经用完</div>
+    <div class="about-sub">米稿专用测试Key额度已经用完，请联系厂商更换。</div>
+    <div class="flow-btns"><button class="pri" id="quotaClose">知道了</button></div>
+  </div>
+</div>
+<div class="modal" id="updateModal" hidden>
+  <div class="modal-card proj-card" role="dialog" aria-modal="true" aria-label="检查更新">
+    <div class="about-name" id="updTitle">检查更新</div>
+    <div class="about-sub" id="updDesc"></div>
+    <div class="upd-notes" id="updNotes" hidden></div>
+    <div class="flow-btns">
+      <button class="pri" id="updGo" hidden>打开下载页</button>
+      <button id="updClose">关闭</button>
     </div>
   </div>
 </div>
@@ -1422,7 +1457,7 @@ FOOTER = """<footer class="statusbar">
         <option value="local">本地小模型 4B（准确率会下降）</option>
       </select>
       <div id="cloudBox" class="set-block">
-        <div class="k">大模型</div>
+        <div class="k">厂商</div>
         <select id="stProvider"></select>
         <div class="k"></div>
         <div class="set-guide" id="stKeyGuide"></div>
@@ -1837,6 +1872,11 @@ JS = """
     var m=Math.floor(sec/60),r=sec%60;
     return '已用 '+(m?(m+' 分 '):'')+r+' 秒';
   }
+  function fmtNum(n){
+    var v=Number(n);
+    if(!isFinite(v))return '0';
+    try{return v.toLocaleString('zh-CN');}catch(e){return String(v);}
+  }
   // ===== 角色标注「建工程即跑」：走统一进度表，静默后台跑 =====
   // 它跟基调无关，建完工程就启动。不弹窗、不锁基调页，但写状态文件，
   // 状态栏「查看进度」随时能看到实时进度与日志；跑完若基调已存，
@@ -1934,9 +1974,15 @@ JS = """
   function finishJob(s){
     JOB.busy=false;
     setGenLock(false);
-    // 放到后台的作业：完成也给个结果入口，不要让「跑完了却不知道」
-    if(JOB.bg)setJobRestore('done','已完成 · 查看结果');
     var step=JOB.step,res=s.result||{};
+    // 静默作业（如全书成品自动推断）也会在右下角挂「正在生成 · 查看进度」；
+    // 收口不能只看 JOB.bg——它没被用户「放到后台」，bg 一直是 false，入口会永远停在“正在生成”。
+    if(JOB.bg || JOB.silent){
+      var doneText=step==='deliver'?'全书成品已生成 · 查看结果'
+        :(step==='review'?'样章评审已生成 · 查看结果'
+        :(step==='cast'?'角色确认好了 · 去确认':'已完成 · 查看结果'));
+      setJobRestore('done',doneText);
+    }
     jobEl('jobBg').textContent='关闭';
     jobEl('jobReport').hidden=true;
     setJobPct(100);
@@ -1997,6 +2043,12 @@ JS = """
       });
       stat('已同步到文稿 → '+(res.painted||''),'var(--ok)');
     }else if(step==='cast'){
+      if(PROJ){
+        if(res.text_count!=null)PROJ.text_count=res.text_count;
+        if(res.quota!==undefined)PROJ.quota=res.quota;
+        paintProject();
+      }
+      if(res.quota&&res.quota.exhausted)showQuotaExhausted();
       rememberDocs(res);  // 刚写出的画本/角色表路径，供同步按钮判断
       markDocSynced();    // 这次刚写出画本与角色表，内容就是最新的
       var wasSilent=!!JOB.silent;
@@ -2039,7 +2091,7 @@ JS = """
   function failJob(msg,s){
     JOB.busy=false;
     setGenLock(false);
-    if(JOB.bg)setJobRestore('error','出错 · 查看原因');
+    if(JOB.bg || JOB.silent)setJobRestore('error','出错 · 查看原因');
     var badStep=JOB.step||'review';
     var badName=(JOBDEF[badStep]||{}).t||badStep;
     openJobModal(badStep);
@@ -2695,7 +2747,7 @@ JS = """
     var ann=castAnnForLine(ln);
     if(ann){var i=CASTANN.annotations.indexOf(ann);if(i>=0)CASTANN.annotations.splice(i,1);}
   }
-  function isLongRole(role){return role==='龙套（男）'||role==='龙套（女）';}
+  function isLongRole(role){return /^龙套（[男女]）\\d*$/.test(role);}
   function syncLineRole(ln,role){
     if(role==='音效'||!isLongRole(role)){dropLineAnn(ln);return;}
     var title=(document.getElementById('castChapter')||{}).value||'';
@@ -3247,11 +3299,19 @@ JS = """
           // 把「1460 句」全当成逐句判过的（用户 12-01 要的是不漏人，也别骗人）。
           var tip=v;
           if(c.k==='lines'&&r.sug){v+='*';tip=v+'：其中 '+r.sug+' 句是按上下文推断的，可在「样章对白检查」里逐句核对';}
-          var inner='<span class="cell'+(ph?' cell-unset':'')+
-            (missBio?' cell-bio miss':'')+'" title="'+
-            escCast(ph?'性别还没判出来，双击填「男」或「女」'
-              :(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':tip))+'">'+
-            escCast(ph?'未定':(missBio?'未写':v))+'</span>';
+          var inner;
+          if(c.k==='gender'){
+            inner='<select class="gsel" data-r="'+ri+'" data-c="'+ci+'" title="'+
+              (ph?'性别还没判出来，从下拉选「男」或「女」':'点一下改性别')+'">'+
+              '<option value=""'+(v?'':' selected')+'>未定</option>'+
+              '<option value="男"'+(v==='男'?' selected':'')+'>男</option>'+
+              '<option value="女"'+(v==='女'?' selected':'')+'>女</option>'+
+              '</select>';
+          }else{
+            inner='<span class="cell'+(missBio?' cell-bio miss':'')+'" title="'+
+              escCast(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':tip)+'">'+
+              escCast(missBio?'未写':v)+'</span>';
+          }
           if(c.k==='name'){
             var on=!!ROLE_EV[r.name];
             // 红点只给「这个称呼还没确认指谁」：那是真要人拍的一票。性别未定、小传
@@ -3485,7 +3545,7 @@ JS = """
       ROLE_DIRTY=true;
     }else if(col.k==='gender'){
       if(val&&val!=='男'&&val!=='女'){
-        stat('性别只填「男」或「女」；没定就留空，画本里也就不写','var(--warn)');
+        stat('性别只能从下拉选「男」或「女」；没定选「未定」，画本里就不写','var(--warn)');
         if(!silent)renderRoleGrid();
         return;
       }
@@ -3497,6 +3557,9 @@ JS = """
     if(!silent)renderRoleGrid();
   }
   function editCell(r,c){
+    // 性别列是单元格内的下拉，不再弹文本框
+    var col=ROLE_COLS[c];
+    if(!col||col.k==='gender')return;
     var grid=document.getElementById('roleGrid');
     var td=grid&&grid.querySelector('td[data-r="'+r+'"][data-c="'+c+'"]');
     if(!td||td.classList.contains('ro'))return;
@@ -3637,6 +3700,8 @@ JS = """
     grid.setAttribute('data-bound','1');
     var dragging=false,anchor=null;
     grid.addEventListener('mousedown',function(ev){
+      // 性别下拉要自己接住点击，不能被单元格选择逻辑 preventDefault 掉
+      if(ev.target.closest&&ev.target.closest('select.gsel'))return;
       var th=ev.target.closest?ev.target.closest('th'):null;
       if(th){openRoleFilter(+th.getAttribute('data-c'),th);ev.preventDefault();return;}
       var tg=ev.target.closest?ev.target.closest('.ev-tog'):null;
@@ -3685,13 +3750,19 @@ JS = """
     document.addEventListener('scroll',function(){
       if(ROLE_SEL&&!ROLE_FILL_DRAG)paintRoleFill();
     },true);
+    grid.addEventListener('change',function(ev){
+      var sel=ev.target.closest?ev.target.closest('select.gsel'):null;
+      if(!sel)return;
+      setCell(+sel.getAttribute('data-r'),+sel.getAttribute('data-c'),sel.value);
+    });
     grid.addEventListener('dblclick',function(ev){
+      if(ev.target.closest&&ev.target.closest('select.gsel'))return;
       var td=ev.target.closest?ev.target.closest('td[data-r]'):null;
       if(!td)return;
       editCell(+td.getAttribute('data-r'),+td.getAttribute('data-c'));
     });
     grid.addEventListener('keydown',function(ev){
-      if(ev.target.tagName==='INPUT')return;
+      if(ev.target.tagName==='INPUT'||ev.target.tagName==='SELECT')return;
       var b=selBox();if(!b)return;
       var r=b.r1,c=b.c1,moved=false;
       if(ev.key==='ArrowDown'){r=Math.min(r+1,ROLE_VIEW.length-1);moved=true;}
@@ -3771,7 +3842,7 @@ JS = """
         h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
         h.push('<span class="cast-tx tx" data-line="'+ln+'" style="color:'+castColor(who)+'">'+escCast(full)+'</span>');
         h.push('<label>角色<input data-role="'+ln+'" value="'+escCast(who)+'" placeholder="未定"></label>');
-        var tag=b.auto?'已定':(b.source==='回合推断'?'推断':(b.source==='交叉建议'?'交叉':(who!=='未定'?'建议':'待定')));
+        var tag=b.auto?'已定':(b.source==='龙套'?'龙套':(b.source==='回合推断'?'推断':(b.source==='交叉建议'?'交叉':(who!=='未定'?'建议':'待定'))));
         h.push('<span class="auto">'+tag+'</span></div>');
       });
       h.push('</div>');
@@ -4289,15 +4360,24 @@ JS = """
   function paintProject(){
     var chip=document.getElementById('projChip'),pp=document.getElementById('projPath');
     var dn=document.getElementById('docname'),tb=document.getElementById('tbActions');
+    var dc=document.getElementById('docCount');
     if(PROJ){
       if(chip){chip.textContent='项目：'+PROJ.name;chip.className='proj-chip on';chip.title=(primarySource()||{}).path||'';}
       // 左上角显示的是「书名」，不是项目名：书名可在风格基调编辑里改，改完这里跟着变
       if(dn)dn.textContent='《'+(PROJ.book_name||PROJ.name)+'》';
+      if(dc){
+        var txt='';
+        if(PROJ.text_count!=null)txt='全文 '+fmtNum(PROJ.text_count)+' 字';
+        if(PROJ.quota&&PROJ.quota.remaining!=null)
+          txt+=(txt?' ':'')+'（剩余 '+fmtNum(PROJ.quota.remaining)+' 字）';
+        dc.textContent=txt;dc.hidden=!txt;
+      }
       if(pp){pp.textContent='项目 '+PROJ.project_dir;pp.title=PROJ.project_dir;}
     }else{
       if(chip){chip.textContent='未选原稿';chip.className='proj-chip';chip.title='文件 → 新建项目…';}
       // 还没建项目就不该有书名，也不该有处置按钮（它们属于评审界面）
       if(dn)dn.textContent='';
+      if(dc){dc.textContent='';dc.hidden=true;}
       if(pp){pp.textContent='';pp.title='';}
     }
     // 处置按钮属于「本项目的评审」：没有本项目评审数据时不该出现
@@ -4642,6 +4722,8 @@ JS = """
     }
     // 首屏骨架已渲染完成 → 收起启动屏（异步的索引/评审加载不阻塞首屏）
     finishSplash();
+    // 启动静默检查更新：没有新版本或网络失败都不打扰；只有发现新版本才弹窗。
+    setTimeout(function(){checkUpdates(false);},1200);
   }
 
   // ===== 本书风格与基调：菜单里可随时回头改，选择真落盘 =====
@@ -5547,7 +5629,7 @@ JS = """
   function paintReviewMeta(){
     var M=REVIEW.meta||{},n=REVIEW.ready?REVIEW.count:0;
     var chap=M.chapter||'';
-    document.title='米糕声音坊 · 文稿工作台'+(chap?(' · '+chap):'');
+    document.title='米稿'+(chap?(' · '+chap):'');
     var nc=document.getElementById('navCount');if(nc)paintNavCount(n);
     var ci=document.getElementById('chapinfo');
     if(ci)ci.textContent=chap?(chap+' · '+(M.grade||'')+' · '+n+' 条建议'):'';
@@ -5619,7 +5701,111 @@ JS = """
     // 没有关闭按钮：卡片和遮罩点哪儿都关，Esc 也保留
     modal.addEventListener('click',function(){modal.hidden=true;});
     document.addEventListener('keydown',function(e){
-      if(e.key==='Escape'){modal.hidden=true;if(toneModal)toneModal.hidden=true;}
+      if(e.key==='Escape'){
+        modal.hidden=true;
+        if(toneModal)toneModal.hidden=true;
+        var um=document.getElementById('updateModal');if(um)um.hidden=true;
+        var qm=document.getElementById('quotaModal');if(qm)qm.hidden=true;
+      }
+    });
+  }
+  var as=document.getElementById('aboutStudioLink');
+  if(as)as.addEventListener('click',function(e){
+    e.preventDefault();
+    openUrl('https://michaeljeancn.github.io').catch(function(){});
+  });
+  function showQuotaExhausted(){
+    var qm=document.getElementById('quotaModal');if(qm)qm.hidden=false;
+  }
+  (function bindQuota(){
+    var qm=document.getElementById('quotaModal'),qc=document.getElementById('quotaClose');
+    if(qc)qc.onclick=function(){if(qm)qm.hidden=true;};
+  })();
+
+  // ===== 检查更新：启动静默查一次；帮助菜单点开时无论有没有更新都给结果 =====
+  var UPD_CHECKING=false;
+  function appVersion(){
+    var el=document.getElementById('aboutVersion');
+    return ((el&&el.textContent)||'0.0.0').replace(/^v/i,'').trim();
+  }
+  function verParts(v){
+    return String(v||'').replace(/^v/i,'').split(/[.\-+]/).map(function(x){
+      var n=parseInt(x,10);return isNaN(n)?0:n;});
+  }
+  function verNewer(a,b){
+    var x=verParts(a),y=verParts(b),n=Math.max(x.length,y.length);
+    for(var i=0;i<n;i++){
+      var xv=x[i]||0,yv=y[i]||0;
+      if(xv!==yv)return xv>yv;
+    }
+    return false;
+  }
+  function showUpdate(title,desc,notes,url){
+    var m=document.getElementById('updateModal');
+    if(!m)return;
+    document.getElementById('updTitle').textContent=title;
+    document.getElementById('updDesc').textContent=desc||'';
+    var nb=document.getElementById('updNotes');
+    nb.textContent=notes||'';nb.hidden=!notes;
+    var go=document.getElementById('updGo');
+    go.hidden=!url;
+    go.onclick=url?function(){openUrl(url).catch(function(){
+      stat('打不开下载页：'+url,'var(--warn)');});}:null;
+    m.hidden=false;
+  }
+  var updClose=document.getElementById('updClose');
+  if(updClose)updClose.onclick=function(){
+    var m=document.getElementById('updateModal');if(m)m.hidden=true;
+  };
+  function runQuotaStep(){
+    if(!NATIVE)return Promise.reject(new Error('浏览器模式不能检查更新'));
+    return setDir().then(function(dir){
+      var token='quota-'+Date.now()+'-'+Math.random().toString(36).slice(2,7);
+      var status=pjoin(dir,'_运行状态_quota.json');
+      return native('migao.engine.run',{step:'quota',project:dir,token:token}).then(function(r){
+        if(!r||r.ok!==true)throw new Error('引擎没有启动');
+        return new Promise(function(res,rej){
+          var n=0;
+          var tm=setInterval(function(){
+            n++;
+            native('migao.fs.readText',{path:status}).then(function(x){
+              if(!x||x.ok!==true||!x.text)return;
+              var s;try{s=JSON.parse(x.text);}catch(e){return;}
+              if(String(s.token||'')!==token)return;
+              if(s.state==='done'){clearInterval(tm);res(s.result||{});}
+              else if(s.state==='error'){clearInterval(tm);rej(new Error(s.error||'检查失败'));}
+            }).catch(function(){});
+            if(n>90){clearInterval(tm);rej(new Error('等太久了，没收到服务器结果'));}
+          },250);
+        });
+      });
+    });
+  }
+  function checkUpdates(manual){
+    if(UPD_CHECKING){if(manual)stat('正在检查更新…','var(--ink-60)');return;}
+    UPD_CHECKING=true;
+    var cur=appVersion();
+    runQuotaStep().then(function(res){
+      UPD_CHECKING=false;
+      if(!res||res.ok!==true){
+        if(manual){
+          var msg=(res&&res.reason==='no_card')
+            ?'客户端还没有内置卡密，无法向服务器核实身份。'
+            :'暂时连不上米稿额度服务器，请稍后再试。';
+          showUpdate('检查更新失败',msg);
+        }
+        return;
+      }
+      var ver=String(res.version||'').replace(/^v/i,'').trim();
+      if(ver&&verNewer(ver,cur)){
+        showUpdate('发现新版本 v'+ver,'当前版本 v'+cur+'。下载后覆盖安装即可。','',
+                   'https://github.com/michaeljeancn/migao-sfx-workbench/releases/');
+      }else if(manual){
+        showUpdate('已是最新版本','当前版本 v'+cur+'，服务器版本 v'+(ver||cur)+'。');
+      }
+    }).catch(function(e){
+      UPD_CHECKING=false;
+      if(manual)showUpdate('检查更新失败',String((e&&e.message)||e||'请稍后再试。'));
     });
   }
 
@@ -5825,6 +6011,7 @@ JS = """
     else if(a==='about'){if(modal)modal.hidden=false;}
     else if(a==='feedback'){openFeedback();}
     else if(a==='app-settings'){openSettings();}
+    else if(a==='check-update'){checkUpdates(true);}
     else if(a==='job-progress'){showJobProgress();}
     else if(a==='tone'){openTone();}
     else if(a==='tone-skip'){skipTone();}
@@ -5900,7 +6087,7 @@ JS = """
     'migao.keepall':'keepall','migao.reset':'reset',
     'migao.generate.one':'generate:one','migao.generate.new':'generate:new','migao.generate.all':'generate:all',
     'migao.help.tips':'help-tips','migao.save':'export','migao.feedback':'feedback',
-    'migao.settings':'app-settings'
+    'migao.settings':'app-settings','migao.checkupdate':'check-update'
   };
   function onNativeMenu(x){
     var d=(x&&x.detail)?x.detail:x;
@@ -6122,7 +6309,7 @@ JS = """
       +'<button class="btn btn-outline" id="manualSettings" style="margin-left:6px">打开设置</button>'
       +'<div style="margin-top:8px">'
       +'① <b>分析引擎</b>三选一：云端大模型（推荐，最准）／只用本地 4B（准确率会下降）／关掉模型只走规则。<br>'
-      +'② <b>大模型</b>：选混元 Hy4 flash、DeepSeek、通义千问、智谱、Kimi 或 GPT，地址和模型名会自动填好，你不用管；'
+      +'② <b>厂商</b>：选米稿专用、混元 Hy4-flash、DeepSeek、通义千问、智谱、Kimi 或 GPT，地址和模型名会自动填好，你不用管；'
       +'选「自定义」才需要自己填。每项下面有「怎么拿 Key」和「去申请」链接。<br>'
       +'③ <b>API Key</b> 粘贴一次就本机加密保存，换电脑要重新填。<br>'
       +'④ <b>本地模型</b>：只有选「只用本地 4B」时才出现。默认会连同推荐的 Qwen3.5-4B 一起装好；'
@@ -6379,7 +6566,7 @@ JS = """
       proj='已打开（id '+String(PROJ.id||'').slice(0,8)+'，'+n+' 份原稿）';
     }
     return [
-      ['应用','文稿工作台 '+ver],
+      ['应用','米稿 '+ver],
       ['页面版本',build],
       ['系统',os],
       ['界面',theme+' · 缩放 '+zoom+'% · 当前面板：'+pane],
@@ -6624,15 +6811,19 @@ JS = """
     return !!rm.key_enc && epNorm(rm.endpoint)===k;
   }
   var PROVIDERS=[
+    {id:'migao',name:'米稿专用（推荐）',ep:'https://tokenhub.tencentmaas.com/v1',
+     model:'hy4-flash',
+     tip:'客户端已内置卡密（MG-…）；此处留空即可，测试时可临时填一张卡密',
+     key:''},
     {id:'deepseek',name:'DeepSeek（国产）',ep:'https://api.deepseek.com/v1',model:'deepseek-flash',
      tip:'注册后到左侧「API Keys」创建并复制',key:'https://platform.deepseek.com/api_keys'},
-    {id:'hy4flash',name:'腾讯混元 Hy4 flash（性价比最高，推荐）',ep:'https://tokenhub.tencentmaas.com/v1',
+    {id:'hy4flash',name:'腾讯混元 Hy4-flash（国产）',ep:'https://tokenhub.tencentmaas.com/v1',
      model:'hy4-flash',
      tip:'到腾讯云 TokenHub 控制台创建 API Key（不是 CAM 的 SecretId/SecretKey）',
      key:'https://console.cloud.tencent.com/tokenhub'},
     {id:'qwen',name:'通义千问 Qwen（国产）',ep:'https://dashscope.aliyuncs.com/compatible-mode/v1',model:'qwen-plus',
      tip:'到阿里云百炼控制台 → 「API-Key 管理」创建并复制',key:'https://dashscope.console.aliyun.com/apiKey'},
-    {id:'glm',name:'智谱 GLM（国产，有免费款）',ep:'https://open.bigmodel.cn/api/paas/v4',model:'glm-4-flash',
+    {id:'glm',name:'智谱 GLM（国产）',ep:'https://open.bigmodel.cn/api/paas/v4',model:'glm-4-flash',
      tip:'注册后到「API Key」页创建并复制',key:'https://open.bigmodel.cn/usercenter/apikeys'},
     {id:'kimi',name:'Kimi / Moonshot（国产）',ep:'https://api.moonshot.cn/v1',model:'moonshot-v1-8k',
      tip:'注册后到「API Key 管理」创建并复制',key:'https://platform.moonshot.cn/console/api-keys'},
@@ -6644,9 +6835,16 @@ JS = """
   function providerOf(ep){
     for(var i=0;i<PROVIDERS.length-1;i++){
       var p=PROVIDERS[i];
+      // 米稿专用与混元共用同一个地址，老设置没有 provider 字段时按普通混元认，
+      // 不能把所有旧用户都显示成「米稿专用」。
+      if(p.id==='migao')continue;
       if(ep&&p.ep.toLowerCase()===String(ep).toLowerCase().replace(/\/$/,''))return p;
     }
     return PROVIDERS[PROVIDERS.length-1];
+  }
+  function providerById(id){
+    for(var i=0;i<PROVIDERS.length;i++)if(PROVIDERS[i].id===id)return PROVIDERS[i];
+    return null;
   }
   function syncProvider(){
     var sel=setId('stProvider');if(!sel)return;
@@ -6670,7 +6868,10 @@ JS = """
     if(setId('stKey')){
       var rm=(SETCACHE&&SETCACHE.llm&&SETCACHE.llm.remote)||{};
       setId('stKey').value='';SETCLEAR=false;
-      setId('stKey').placeholder=epHasKey(rm,p.ep)?'已保存（本机加密）；留空＝不改':'留空＝不设置';
+      if(p.id==='migao')
+        setId('stKey').placeholder='客户端已内置卡密；测试可填 MG-AB12-CD34';
+      else
+        setId('stKey').placeholder=epHasKey(rm,p.ep)?'已保存（本机加密）；留空＝不改':'留空＝不设置';
     }
   }
   function syncMode(){
@@ -6685,7 +6886,10 @@ JS = """
     if(setId('stModel'))setId('stModel').value=l.model||'';
     if(setId('stEndpoint'))setId('stEndpoint').value=r.endpoint||'';
     if(setId('stRModel'))setId('stRModel').value=r.model||'';
-    if(setId('stProvider'))setId('stProvider').value=providerOf(r.endpoint).id;
+    if(setId('stProvider')){
+      var pv=providerById(r.provider);
+      setId('stProvider').value=(pv||providerOf(r.endpoint)).id;
+    }
     syncMode();syncProvider();
     if(setId('stTimeout')){
       var to=parseInt(r.timeout,10)||60, sel=setId('stTimeout');
@@ -6734,6 +6938,7 @@ JS = """
              model:(setId('stModel').value||'').trim()},
       remote:{endpoint:(setId('stEndpoint').value||'').trim(),
               model:(setId('stRModel').value||'').trim(),
+              provider:(setId('stProvider').value||''),
               timeout:parseInt(setId('stTimeout').value,10)||60},
       narrow:setId('stNarrow').value!=='0'
     }};
@@ -7066,7 +7271,7 @@ print("  内联评审数据已清空：%d → %d 字节" % (_before, len(html)))
 
 # 4.5) 标题：不再沿用评审页的「样章评审 · 文件名.docx · 章节」
 html = re.sub(r"<title>[\s\S]*?</title>",
-              "<title>米糕声音坊 · 文稿工作台</title>", html, count=1)
+              "<title>米稿</title>", html, count=1)
 
 # 4.6) 已删除：桌面壳判定脚本（2026-11-12）。页面里不再有自绘菜单，
 #      无需区分桌面壳 / 浏览器，也就不必在 <head> 注入判定脚本。

@@ -2,8 +2,8 @@
     "$schema": "https://schema.native-sdk.dev/app/v1.json",
     "id": "dev.migao.sfx",
     "name": "migao-sfx",
-    "display_name": "米糕声音坊 · 文稿工作台",
-    "version": "0.6.5",
+    "display_name": "米稿",
+    "version": "0.8.0",
     "icons": [
         "assets/icon.png"
     ],
@@ -63,7 +63,7 @@
     "windows": [
         {
             "label": "main",
-            "title": "米糕声音坊 · 文稿工作台",
+            "title": "米稿",
             "width": 1120,
             "height": 760,
             "restore_state": false
@@ -215,8 +215,12 @@
             "title": "报告问题（带上出错信息）"
         },
         {
+            "id": "migao.checkupdate",
+            "title": "检查更新"
+        },
+        {
             "id": "migao.about",
-            "title": "关于文稿工作台"
+            "title": "关于米稿"
         },
         {
             "id": "migao.save",
@@ -529,6 +533,10 @@
                     "key": "f1"
                 },
                 {
+                    "label": "检查更新",
+                    "command": "migao.checkupdate"
+                },
+                {
                     "separator": true
                 },
                 {
@@ -540,7 +548,7 @@
                     "separator": true
                 },
                 {
-                    "label": "关于文稿工作台",
+                    "label": "关于米稿",
                     "command": "migao.about"
                 }
             ]

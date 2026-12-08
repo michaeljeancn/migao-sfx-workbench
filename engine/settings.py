@@ -137,16 +137,87 @@ def load():
     return normalize({})
 
 
-def api_key(cfg=None):
-    """取当前服务商的明文 Key（仅内存）。没设置或不是本机加密的返回空串。
-
-    按接口地址分开取：填了 Hy4 的 Key 不会再顶掉 DeepSeek 的，换回哪家用哪把。
-    """
+def _raw_key(cfg=None):
     cfg = cfg or load()
     r = (cfg.get("llm", {}).get("remote") or {})
     keys = r.get("keys") if isinstance(r.get("keys"), dict) else {}
     token = keys.get(_ep_key(r.get("endpoint"))) or r.get("key_enc") or ""
     return keyvault.unseal(token)
+
+
+# 卡密关键字 → 真实接口。客户端只按关键字选接口，绝不把某个 Key 发到另一家。
+KEY_ROUTES = {
+    "HY": {"provider": "hy4flash",
+           "endpoint": "https://tokenhub.tencentmaas.com/v1",
+           "model": "hy4-flash"},
+    "DS": {"provider": "deepseek",
+           "endpoint": "https://api.deepseek.com/v1",
+           "model": "deepseek-flash"},
+    "QW": {"provider": "qwen",
+           "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+           "model": "qwen-plus"},
+}
+
+
+def key_route(keyword):
+    return KEY_ROUTES.get(str(keyword or "").upper())
+
+
+def _card_value(cfg=None):
+    """内置卡密优先；没有内置时允许设置里填 MG- 卡密（开发测试）。"""
+    try:
+        import builtin_card
+        card = builtin_card.card()
+    except Exception:
+        card = ""
+    if card:
+        return card
+    raw = str(_raw_key(cfg) or "").strip()
+    return raw if raw.upper().startswith("MG-") else ""
+
+
+def key_info(cfg=None):
+    """当前身份的类型与真实 Key（仅内存）。
+
+    scheme=card：卡密 + 内置真实 Key；卡密只发额度服务器。
+    scheme=plain：用户自己填的普通 API Key，沿用设置里的厂商与地址。
+    解析失败返回 None——绝不把卡密/旧伪装 Key 当真实 Key 发出去。
+    """
+    card = _card_value(cfg)
+    if card:
+        try:
+            import client_sdk
+            import builtin_card
+            keyword = client_sdk.parse_card(card)
+        except Exception:
+            return None
+        route = key_route(keyword)
+        if not route:
+            return None
+        real = ""
+        try:
+            real = builtin_card.key_for(keyword)
+        except Exception:
+            real = ""
+        if not real:
+            return None
+        info = {"scheme": "card", "card": client_sdk.card_normalize(card),
+                "keyword": keyword, "real_key": real}
+        info.update(route)
+        return info
+    raw = str(_raw_key(cfg) or "").strip()
+    if not raw:
+        return None
+    # 旧伪装 Key/旧 sk-mg 一律拒绝，避免被当成普通 API Key 发出去。
+    if raw.lower().startswith("mg_") or raw.lower().startswith("sk-mg"):
+        return None
+    return {"scheme": "plain", "keyword": "", "real_key": raw, "raw": raw}
+
+
+def api_key(cfg=None):
+    """取真正用于大模型接口的明文 Key（仅内存）。卡密模式返回内置 Key。"""
+    info = key_info(cfg)
+    return info["real_key"] if info else ""
 
 
 def _write(cfg):
