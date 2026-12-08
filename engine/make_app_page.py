@@ -11,7 +11,10 @@ import tone_layer
 import tone_schema
 import precision
 import migao_project
+import text_metrics
 from app_version import STAMP_RE as _STAMP_RE, APP_VERSION
+
+TEXT_RULE_JSON = json.dumps(text_metrics.METRIC_VERSION)
 
 # 页面骨架真源：入库的空壳模板。带数据的单页（评审_主书_第一章.html）由
 # review_harness 在本机生成、不入库，只用于直接打开评审。两者 DOM 结构完全
@@ -1558,6 +1561,7 @@ JS = """
     });
   }
   var ENGINE_STEPS = __ENGINE_STEPS__;
+  var TEXT_RULE = __TEXT_RULE__;
   var SCHEMA = 'migao.project/1';
   var BS = String.fromCharCode(92);
   function pjoin(a,b){
@@ -2045,6 +2049,7 @@ JS = """
     }else if(step==='cast'){
       if(PROJ){
         if(res.text_count!=null)PROJ.text_count=res.text_count;
+        if(res.text_rule!=null)PROJ.text_rule=res.text_rule;
         if(res.source_counts)applySourceCounts(res.source_counts);
         if(res.quota!==undefined)PROJ.quota=res.quota;
         paintProject();
@@ -4451,8 +4456,8 @@ JS = """
   var METRICS_TOKEN='';
   function backfillTextCount(){
     if(!PROJ||!NATIVE||JOB.busy)return Promise.resolve(false);
-    var need=(PROJ.text_count==null)||(PROJ.sources||[]).some(function(s){
-      return s&&s.text_count==null;
+    var need=(PROJ.text_rule!==TEXT_RULE)||(PROJ.sources||[]).some(function(s){
+      return s&&(s.text_rule!==TEXT_RULE||s.text_count==null);
     });
     if(!need)return Promise.resolve(false);
     var dir=PROJ.project_dir;
@@ -4477,6 +4482,7 @@ JS = """
               var res=s.result||{};
               if(PROJ&&PROJ.project_dir===dir){
                 if(res.text_count!=null)PROJ.text_count=res.text_count;
+                if(res.text_rule!=null)PROJ.text_rule=res.text_rule;
                 applySourceCounts(res.source_counts);
                 paintProject();
               }
@@ -7272,7 +7278,8 @@ html = html[:b0] + _mid + html[b1:]
 # 4) JS 追加到最后一个 </script> 前（基调选项在生成时注入，永远跟 tone_layer 同步）
 j = html.rindex("</script>")
 html = html[:j] + JS.replace("__TONE_OPTS__", TONE_OPTS_JSON).replace(
-    "__ENGINE_STEPS__", ENGINE_STEPS_JSON) + html[j:]
+    "__ENGINE_STEPS__", ENGINE_STEPS_JSON).replace(
+    "__TEXT_RULE__", TEXT_RULE_JSON) + html[j:]
 
 # 4.4) 产物不带任何一本书的数据：评审内容由桌面壳按项目读取 项目目录/评审/评审数据.json。
 #      源页自己仍保留内联数据（它作为单页评审工具单独打开时要用），但不能进桌面包——

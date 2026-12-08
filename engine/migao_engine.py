@@ -646,7 +646,8 @@ def step_metrics(ctx, st):
     proj["text_count"] = count
     write_json(os.path.join(pdir, "项目.json"), proj)
     st.push("全文纯文字 %s 字" % TM.fmt_count(count))
-    st.done(text_count=count, source_counts=_source_counts(proj))
+    st.done(text_count=count, source_counts=_source_counts(proj),
+            text_rule=proj.get("text_rule"))
 
 
 def source_label(proj, src):
@@ -2068,7 +2069,7 @@ def step_cast(ctx, st):
         st.done(data=os.path.join(pdir, RA.CACHE_NAME), scope="sample",
                 chapters=len(scope_titles), blocks=stats.get("blocks", 0),
                 text_count=proj.get("text_count"), source_counts=_source_counts(proj),
-                quota=proj.get("quota"))
+                text_rule=proj.get("text_rule"), quota=proj.get("quota"))
         return
     # 三份成品一律落在**源文本所在目录**，不受旧项目 output_dir 影响。
     _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
@@ -2079,7 +2080,7 @@ def step_cast(ctx, st):
             rule=stats.get("rule", 0), model=stats.get("model", 0),
             manual=stats.get("manual", 0),
             text_count=proj.get("text_count"), source_counts=_source_counts(proj),
-            quota=proj.get("quota"))
+            text_rule=proj.get("text_rule"), quota=proj.get("quota"))
 
 
 def step_review(ctx, st):
