@@ -34,7 +34,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
-STEPS = ("analyze", "cast", "review", "deliver", "render", "settings", "quota")
+STEPS = ("analyze", "cast", "review", "deliver", "render", "metrics", "settings", "quota")
 
 # 各步骤在进度条上的区间（0~100）
 SPAN = {"analyze": (4, 62), "cast": (4, 92), "review": (62, 96),
@@ -620,6 +620,33 @@ def apply_text_metrics(proj, pdir, src_path, data, st):
         write_json(os.path.join(pdir, "项目.json"), proj)
     except Exception as e:
         st.push("字数/额度统计跳过：%s" % e)
+
+
+def _source_counts(proj):
+    """按 sources 顺序给出每份原稿的纯文字数，供页面列表显示。"""
+    out = []
+    for s in (proj.get("sources") or []):
+        if isinstance(s, dict):
+            out.append(int(s.get("text_count") or 0))
+        else:
+            out.append(0)
+    return out
+
+
+def step_metrics(ctx, st):
+    """旧项目补算字数：只统计纯文字并写回，不签到、不扣额度。"""
+    import parse_script_docx as PD
+    import text_metrics as TM
+    proj, src, src_path, pdir = ctx
+    st.push("统计全文纯文字数")
+    data = PD.load_script(src_path)
+    count = TM.count_sources(
+        proj, primary_path=src_path, primary_data=data,
+        loader=lambda p: PD.load_script(p))
+    proj["text_count"] = count
+    write_json(os.path.join(pdir, "项目.json"), proj)
+    st.push("全文纯文字 %s 字" % TM.fmt_count(count))
+    st.done(text_count=count, source_counts=_source_counts(proj))
 
 
 def source_label(proj, src):
@@ -2040,7 +2067,8 @@ def step_cast(ctx, st):
         write_json(os.path.join(pdir, "项目.json"), proj)
         st.done(data=os.path.join(pdir, RA.CACHE_NAME), scope="sample",
                 chapters=len(scope_titles), blocks=stats.get("blocks", 0),
-                text_count=proj.get("text_count"), quota=proj.get("quota"))
+                text_count=proj.get("text_count"), source_counts=_source_counts(proj),
+                quota=proj.get("quota"))
         return
     # 三份成品一律落在**源文本所在目录**，不受旧项目 output_dir 影响。
     _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
@@ -2050,7 +2078,8 @@ def step_cast(ctx, st):
             recording=out["recording"], annotations=out["annotations"],
             rule=stats.get("rule", 0), model=stats.get("model", 0),
             manual=stats.get("manual", 0),
-            text_count=proj.get("text_count"), quota=proj.get("quota"))
+            text_count=proj.get("text_count"), source_counts=_source_counts(proj),
+            quota=proj.get("quota"))
 
 
 def step_review(ctx, st):
@@ -2541,6 +2570,9 @@ def main():
                 step_settings(pdir, st)
             elif a.step == "quota":
                 step_quota(pdir, st)
+            elif a.step == "metrics":
+                proj, src, src_path = load_project(pdir)
+                step_metrics((proj, src, src_path, pdir), st)
             else:
                 # 页面写不动几 MB 的角色判定（桥接单条 1MB），改成写分片；
                 # 引擎在入口拼回，再往下一切照旧。
