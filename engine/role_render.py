@@ -11,6 +11,7 @@
 配色按角色名稳定派生，不写死书名、不写死角色；深浅两套底色都保证字可读。
 """
 import colorsys
+import copy
 import os
 import re
 import zipfile
@@ -1155,22 +1156,119 @@ def is_suggest_fill(b):
     return str(b.get("pred") or "").strip() in ("", "未定")
 
 
+def _manual_map(table):
+    if isinstance(table, dict):
+        m = table.get("manual")
+    else:
+        m = getattr(table, "manual", None) if table is not None else None
+    return m if isinstance(m, dict) else {}
+
+
+def manual_canon(name, table=None):
+    """手工合并链：司祭少年 → 年轻神父；循环时停在已访问节点。"""
+    cur = str(name or "")
+    m = _manual_map(table)
+    seen = set()
+    while cur in m and cur not in seen:
+        seen.add(cur)
+        v = m[cur]
+        nxt = v.get("to") if isinstance(v, dict) else v
+        nxt = str(nxt or "")
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def manual_sources(name, table=None):
+    """哪些角色被手工合并进了 name（不含 name 自己）。"""
+    out = []
+    for k in _manual_map(table):
+        if k != name and manual_canon(k, table) == name:
+            out.append(k)
+    return sorted(out)
+
+
+def _meta(name, mapping, table, empty=None):
+    """合并后角色的演员/性别/小传/配色：目标缺失时取被合并来源的第一份。"""
+    mapping = mapping or {}
+    v = mapping.get(name)
+    if v not in (None, "", {}):
+        return v
+    for s in manual_sources(name, table):
+        v = mapping.get(s)
+        if v not in (None, "", {}):
+            return v
+    return empty
+
+
+def canonical_result(result, table=None):
+    """返回手工合并后的 result 副本；原判定缓存不动，分离时可逆。"""
+    if not _manual_map(table):
+        return result
+    out = copy.deepcopy(result)
+    for _title, ch in (out.get("chapters") or {}).items():
+        cast, seen = [], {}
+        for e in (ch.get("cast") or []):
+            if not isinstance(e, dict):
+                continue
+            nm = manual_canon(e.get("name"), table)
+            if not nm:
+                continue
+            e = dict(e)
+            e["name"] = nm
+            old = seen.get(nm)
+            if old is not None:
+                for k in ("cv", "gender", "desc", "level", "actor"):
+                    if not old.get(k) and e.get(k):
+                        old[k] = e[k]
+                continue
+            seen[nm] = e
+            cast.append(e)
+        ch["cast"] = cast
+        for b in (ch.get("blocks") or {}).values():
+            if not isinstance(b, dict):
+                continue
+            for k in ("pred", "suggest"):
+                v = str(b.get(k) or "")
+                if v and v not in ("未定", "系统"):
+                    b[k] = manual_canon(v, table)
+            if isinstance(b.get("cand"), list):
+                b["cand"] = [manual_canon(x, table) if x not in ("未定", "系统") else x
+                             for x in b["cand"]]
+    return out
+
+
+def canonical_map(mapping, table=None):
+    """演员/性别/小传/配色表按手工合并归并；目标已有值优先。"""
+    if not _manual_map(table) or not isinstance(mapping, dict):
+        return mapping
+    out = {}
+    for k, v in mapping.items():
+        out.setdefault(manual_canon(k, table), v)
+    for k, v in mapping.items():
+        if manual_canon(k, table) == k:
+            out[k] = v
+    return out
+
+
 def role_rows(result, table=None, actors=None, colors=None, genders=None,
               profiles=None):
     """整张角色表的行数据，页面与 xlsx 共用一套口径。
 
-    返回 [{name, actor, gender, level, desc, lines, chapters, color, alias, bad}]，
+    返回 [{name, actor, gender, level, desc, lines, chapters,
+           first_chapter, last_chapter, color, alias, bad}]，
     顺序是「档位 → 台词多的在前」，与页面一致。台词数与出场章数从同一份判定
     结果统计，不另存——判定重跑之后这两个数才跟着变。
     """
     rows, seen = {}, {}
     for title, ch in result["chapters"].items():
         for e in ch.get("cast") or []:
-            nm = e.get("name")
+            nm = manual_canon((e or {}).get("name"), table)
             if nm and nm not in seen:
                 seen[nm] = e
         for b in ch["blocks"].values():
-            who = owner_of(b)
+            who = manual_canon(owner_of(b), table)
             if not who:
                 continue
             r = rows.setdefault(who, {"lines": 0, "sug": 0, "chapters": set(),
@@ -1194,19 +1292,23 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
         e = seen.get(nm) or {}
         r = rows[nm]
         lv = e.get("level") or ""
+        ms = manual_sources(nm, table)
+        als = list(alias.get(nm) or [])
+        als.extend(ms)
         out.append({"name": nm,
-                    "actor": (actors or {}).get(nm) or e.get("actor") or "",
-                    "gender": (genders or {}).get(nm) or _gender_of(e),
+                    "actor": _meta(nm, actors, table) or e.get("actor") or "",
+                    "gender": _meta(nm, genders, table) or _gender_of(e),
                     "level": lv,
                     "desc": e.get("desc") or "",
-                    "bio": _bio_text((profiles or {}).get(nm)),
+                    "bio": _bio_text(_meta(nm, profiles, table)),
                     "lines": r["lines"],
                     "sug": r.get("sug", 0),
                     "chapters": len(r["chapters"]),
                     "first_chapter": r.get("first_chapter", ""),
                     "last_chapter": r.get("last_chapter", ""),
-                    "color": colors.get(nm, ("333333", "F2F2F2"))[1],
-                    "alias": "；".join(alias.get(nm) or [])})
+                    "color": (_meta(nm, colors, table)
+                              or ("333333", "F2F2F2"))[1],
+                    "alias": "；".join(als)})
     out.sort(key=lambda x: (order.get(x["level"], 9), -x["lines"], x["name"]))
     return out
 

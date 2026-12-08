@@ -1585,6 +1585,14 @@ def write_deliverables(ctx, data, result, tab, st):
         profiles = RP.load(pdir).get("roles") or {}
     except Exception:
         profiles = {}
+    # 手工角色合并只改出稿副本（role_rows 也按同一张表归并），不动角色判定缓存；
+    # 用户在页面点「分离」后，下次出稿自动恢复。
+    if tab is not None:
+        result = RR.canonical_result(result, tab)
+        actor_map = RR.canonical_map(actor_map, tab)
+        colors = RR.canonical_map(colors, tab)
+        genders = RR.canonical_map(genders, tab)
+        profiles = RR.canonical_map(profiles, tab)
     if RR.can_preserve_docx(src_path):
         n = RR.write_painted_docx(src_path, result, painted, comments=notes,
                                   actors=actor_map, colors=colors, genders=genders)
