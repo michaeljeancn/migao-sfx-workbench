@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""米稿卡密额度服务客户端（唯一网络入口：POST /api/checkin）。
+"""米稿卡密额度服务客户端（额度入口：POST /api/checkin；版本：GET /api/version）。
 
 只上传「卡密 + 累计已消耗字数」；真实 API Key 永不经过这里。
 """
@@ -11,6 +11,9 @@ import urllib.request
 
 import client_sdk
 import quota_config as QC
+from app_version import APP_VERSION
+
+_UA = "migao-sfx/" + APP_VERSION
 
 
 class QuotaError(RuntimeError):
@@ -61,7 +64,7 @@ def checkin(card, consumed, timeout=12):
     """POST /api/checkin → 服务器结果（字段原样保留）。"""
     c = client_sdk.card_normalize(card)
     if not c:
-        raise QuotaError("没有内置卡密")
+        raise QuotaError("没有填写卡密")
     try:
         client_sdk.parse_card(c)
     except ValueError:
@@ -78,7 +81,7 @@ def checkin(card, consumed, timeout=12):
         QC.checkin_url(), data=body,
         headers={"Content-Type": "application/json",
                  "Accept": "application/json",
-                 "User-Agent": "migao-sfx/0.8.0"})
+                 "User-Agent": _UA})
     try:
         data = _read_json(req, timeout)
     except QuotaError as e:
@@ -102,11 +105,23 @@ def checkin(card, consumed, timeout=12):
     return out
 
 
+def version(timeout=12):
+    """GET /api/version（公开只读，不需要卡密）。"""
+    req = urllib.request.Request(
+        QC.version_url(),
+        headers={"Accept": "application/json",
+                 "User-Agent": _UA})
+    data = _read_json(req, timeout)
+    if not data.get("ok"):
+        raise QuotaError(str(data.get("error") or "取版本号失败"))
+    return {"ok": True, "version": str(data.get("version") or "")}
+
+
 def health(timeout=12):
     req = urllib.request.Request(
         QC.health_url(),
         headers={"Accept": "application/json",
-                 "User-Agent": "migao-sfx/0.8.0"})
+                 "User-Agent": _UA})
     return _read_json(req, timeout)
 
 
