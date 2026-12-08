@@ -485,10 +485,23 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .role-fill{position:fixed;width:9px;height:9px;background:#ff5600;border:1.5px solid #fff;
   border-radius:2px;cursor:crosshair;z-index:6;box-shadow:0 0 0 1px rgba(0,0,0,.15)}
 .role-empty{padding:28px;text-align:center;color:var(--ink-50);font-size:14px}
+.ev-merge{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 4px;
+  padding:9px 10px;border:1px dashed var(--oat);border-radius:8px;background:var(--paper)}
+.ev-merge input{width:220px;box-sizing:border-box;border:1px solid var(--oat);border-radius:6px;
+  padding:5px 8px;font:inherit;font-size:13px;background:#fff;color:#1a1a1a}
+.ev-merge button{border:1px solid var(--oat);background:var(--paper);border-radius:6px;
+  padding:4px 9px;font:inherit;font-size:12.5px;cursor:pointer;color:var(--ink)}
+.ev-merge button:hover{border-color:var(--fin);color:var(--fin)}
+.ev-merge .ev-merge-tip{font-size:12px;color:var(--ink-50);line-height:1.5;flex:1 1 100%}
+.ev-merge .ev-merge-src{display:inline-flex;align-items:center;gap:6px;padding:2px 0;
+  font-size:12.5px;color:var(--ink)}
 .role-filterpop{position:fixed;z-index:66;background:var(--paper);border:1px solid var(--oat);
   border-radius:9px;box-shadow:0 14px 34px rgba(0,0,0,.18);padding:7px;min-width:168px;
   max-height:300px;overflow:auto}
 .role-filterpop[hidden]{display:none}
+.role-filterpop .rf-search{width:100%;box-sizing:border-box;margin-bottom:6px;border:1px solid var(--oat);
+  border-radius:6px;padding:6px 8px;font:inherit;font-size:13px;background:#fff;color:#1a1a1a}
+.role-filterpop .rf-empty{padding:10px 8px;color:var(--ink-50);font-size:12.5px}
 .role-filterpop .rf-item{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:5px;
   font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap}
 .role-filterpop .rf-item:hover{background:var(--fin-soft)}
@@ -1199,6 +1212,7 @@ MIDPANES = """  </div>
   <div class="role-grid-wrap" id="roleGridWrap">
     <table class="role-grid" id="roleGrid"></table>
   </div>
+  <datalist id="roleMergeTargets"></datalist>
   <div class="role-filterpop" id="roleFilterPop" hidden></div>
   <details class="cast-block" id="castAliasBox">
     <summary id="castAliasSum">角色表 · 称呼对应</summary>
@@ -2298,11 +2312,34 @@ JS = """
   var ROSTER=null;
   // 称呼对应表：同一个人的不同叫法（真名／称谓／「穿红衣的男人」）。
   // 软件先自己记下并用证据合并，这里只让你纠正——人工改过的条目不回退。
-  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
+  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{}};
   function canonOf(n){
     var a=ALIAS.aliases||{},seen={},cur=n;
     while(a[cur]&&!seen[cur]){seen[cur]=1;cur=a[cur].to||cur;}
     return cur;
+  }
+  // 手工角色合并：与自动别名分开存，只影响角色表与出稿，可逐条分离。
+  function manualCanon(n){
+    var m=(ALIAS&&ALIAS.manual)||{},seen={},cur=String(n||'');
+    while(m[cur]&&!seen[cur]){
+      seen[cur]=1;
+      var v=m[cur],nxt=(v&&typeof v==='object')?v.to:v;
+      if(!nxt||nxt===cur)break;
+      cur=String(nxt);
+    }
+    return cur;
+  }
+  function manualSources(name){
+    var m=(ALIAS&&ALIAS.manual)||{},out=[];
+    Object.keys(m).forEach(function(k){if(k!==name&&manualCanon(k)===name)out.push(k);});
+    return out.sort();
+  }
+  function manualValue(name,fn){
+    var v=fn(name);
+    if(v)return v;
+    var src=manualSources(name);
+    for(var i=0;i<src.length;i++){v=fn(src[i]);if(v)return v;}
+    return null;
   }
   function aliasTargets(){
     var names={},ks=CAST&&CAST.chapters?Object.keys(CAST.chapters):[];
@@ -2614,7 +2651,7 @@ JS = """
   }
   function loadCastForProject(){
     CAST=null;CASTTEXT={};CASTANN={version:'1',annotations:[]};castSel=null;
-    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},generic:{}};
+    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},generic:{},manual:{}};
     var ab=document.getElementById('castAlias');if(ab)ab.innerHTML='';
     var st=document.getElementById('castStats');if(st)st.textContent='';
     var td=document.getElementById('castTurns');if(td)td.innerHTML='';
@@ -2644,7 +2681,8 @@ JS = """
       }
       CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
       CASTANN={version:'1',annotations:(all[2]&&all[2].annotations)||[]};
-      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{}};
+      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic||all[3].manual))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{}};
+      if(!ALIAS.manual)ALIAS.manual={};
       var _ac=all[4];
       ACTORS=(_ac&&_ac.assign)?{version:1,assign:_ac.assign,unknown:_ac.unknown||[]}
         :{version:1,assign:{},unknown:[]};
@@ -3083,6 +3121,7 @@ JS = """
       (ch.cast||[]).forEach(function(e){
         var n=e&&e.name;if(!n)return;
         n=rosterName(n);if(rosterDropped(n))return;
+        n=manualCanon(n);
         var r=by[n]||(by[n]={name:n,level:'',desc:'',gender:'',lines:0,chapters:0,
                              first_chapter:'',last_chapter:''});
         if(!r.level&&e.level)r.level=e.level;
@@ -3099,6 +3138,7 @@ JS = """
         if(!p||p==='未定')return;
         var sure=!!(bb.pred&&bb.pred!=='未定');
         p=rosterName(p);if(rosterDropped(p))return;
+        p=manualCanon(p);
         var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0,
                              first_chapter:'',last_chapter:''});
         r.lines++;
@@ -3112,11 +3152,12 @@ JS = """
     var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'次要配角':2,'龙套':3,'系统声部':4};
     var list=Object.keys(by).map(function(k){return by[k];});
     list.forEach(function(r){
-      r.actor=actorNameOf(r.name)||'';
-      r.gender=GENDERS[r.name]||r.gender||'';
+      r.merged_from=manualSources(r.name);
+      r.actor=manualValue(r.name,function(n){return actorNameOf(n);})||'';
+      r.gender=manualValue(r.name,function(n){return GENDERS[n];})||r.gender||'';
       r.color=colorOf(r.name).bg;
-      r.alias=aliasesOf(r.name).join('；');
-      var pa=profOf(r.name);
+      r.alias=aliasesOf(r.name).concat(r.merged_from).join('；');
+      var pa=manualValue(r.name,function(n){return profOf(n);});
       r.bio=bioText(pa);
       r.samples=(pa&&pa.samples)||[];
       // 需要用户判断的三种：性别没定、小传没写、这个角色在「称呼对应」里还是待定。
@@ -3252,6 +3293,20 @@ JS = """
         (p.line?' · 第'+escCast(p.line)+'行':'')+'</span>'+
         '<div class="ev-line">'+escCast(p.text||'')+'</div></div>');
     });
+    h.push('<div class="ev-merge">'+
+      '<input list="roleMergeTargets" data-mergeto="'+escCast(r.name)+'" '+
+      'placeholder="输入或选择要合并到的角色">'+
+      '<button type="button" data-mergefrom="'+escCast(r.name)+'">合并到该角色</button>'+
+      ((r.merged_from&&r.merged_from.length)
+        ?('<span style="font-size:12.5px;color:var(--ink-50)">已合并：</span>'+
+          r.merged_from.map(function(n){
+            return '<span class="ev-merge-src">'+escCast(n)+
+              '<button type="button" data-splitfrom="'+escCast(n)+'">分离</button></span>';
+          }).join(''))
+        :'')+
+      '<div class="ev-merge-tip">手工合并只影响角色表与出稿，不改原文；'+
+      '合并错了点「分离」即可恢复。</div>'+
+      '</div>');
     h.push('<div class="ev-foot">全书 '+r.lines+' 句台词 · 出现在 '+r.chapters+' 章'+
       (pa.src==='user'?' · 小传你改过，重跑不会覆盖':'')+'</div>');
     h.push('</div></td></tr>');
@@ -3364,6 +3419,11 @@ JS = """
       }).join('')+'</tbody>';
     }
     grid.innerHTML=h;
+    var dl=document.getElementById('roleMergeTargets');
+    if(dl){
+      dl.innerHTML=aliasTargets().map(function(n){
+        return '<option value="'+escCast(n)+'"></option>';}).join('');
+    }
     paintRoleSel();
     paintRoleStat(all);   // 状态行 + 缺什么 + 导入时认不出的名字，都在这里出
     paintRoleFill();
@@ -3481,6 +3541,46 @@ JS = """
     stat('已把「'+old+'」并进「'+nw+'」：对白归属、演员、性别、小传都合过来了，记得点保存',
          'var(--ok)');
   }
+  // 手工合并：单独存映射，不重写角色判定；点「分离」即可恢复来源角色。
+  function mergeRoleManual(from,to){
+    from=String(from||'').trim();to=String(to||'').trim();
+    if(!from||!to){stat('先输入或选择要合并到的角色','var(--warn)');return;}
+    if(from===to){stat('不能把角色合并到自己','var(--warn)');return;}
+    var names=roleRowsAll().map(function(r){return r.name;});
+    if(names.indexOf(to)<0){stat('目标角色不在当前角色表：'+to,'var(--warn)');return;}
+    if(manualCanon(to)===from){stat('不能循环合并','var(--warn)');return;}
+    var final=manualCanon(to);
+    if(!ALIAS.manual)ALIAS.manual={};
+    ALIAS.manual[from]={to:final,src:'user'};
+    // 演员/性别/小传/配色：目标缺失时从被合来源补一份，分离后来源仍保留原值。
+    if(ACTORS&&ACTORS.assign&&!actorNameOf(final)){
+      var act=actorNameOf(from);if(act){ACTORS.assign[final]=act;}
+    }
+    if(!GENDERS[final]&&GENDERS[from])GENDERS[final]=GENDERS[from];
+    if(!ROLE_COLORS[final]&&ROLE_COLORS[from])ROLE_COLORS[final]=ROLE_COLORS[from];
+    var pf=profOf(from);
+    if(pf&&!profOf(final)){
+      if(!PROFILE.roles)PROFILE.roles={};
+      PROFILE.roles[final]=JSON.parse(JSON.stringify(pf));
+    }
+    ROLE_EV[from]=false;
+    ROLE_EV[final]=1;
+    ROLE_DIRTY=true;
+    writeJson(aliasPath(),ALIAS).catch(function(){});
+    renderRoleGrid();
+    stat('已把「'+from+'」合并到「'+final+'」；合并错了可点「分离」恢复','var(--ok)');
+  }
+  function splitRoleManual(from){
+    from=String(from||'').trim();
+    if(!ALIAS.manual||!ALIAS.manual[from]){
+      stat('「'+from+'」没有手工合并记录','var(--warn)');return;
+    }
+    delete ALIAS.manual[from];
+    ROLE_DIRTY=true;
+    writeJson(aliasPath(),ALIAS).catch(function(){});
+    renderRoleGrid();
+    stat('已分离「'+from+'」：下次出稿按独立角色处理','var(--ok)');
+  }
   function renameRole(old,nw){
     if(!CAST)return;
     Object.keys(CAST.chapters||{}).forEach(function(t){
@@ -3557,6 +3657,9 @@ JS = """
     val=String(val==null?'':val).trim();
     if(col.ro)return;
     if(col.k==='name'){
+      if(row.merged_from&&row.merged_from.length){
+        stat('这个角色有手工合并的来源，先展开并「分离」后再改名','var(--warn)');return;
+      }
       if(!val||val===name){if(!silent)renderRoleGrid();return;}
       // 改成已有的名字 = 把这两个人并成一个。从前一律按「角色名不能重复」拦掉，
       // 用户想把「老周」并进「周伯远」根本改不动（用户 12-01）。
@@ -3683,27 +3786,45 @@ JS = """
     // 未筛选时全部空心、「显示全部」高亮；筛起来之后只有命中的那一项实心。
     // 从前未筛选也把每一项画成实心点，看着像「同时在筛很多值」。
     var cur=ROLE_FILTER[ci];
-    var h='<div class="rf-item rf-all'+(cur==null?' on':'')+'" data-all="1">显示全部 '+
-      '<span class="rf-n">'+total+'</span></div>';
-    keys.slice(0,80).forEach(function(k){
-      var on=(cur!=null&&cur===k);
-      h+='<div class="rf-item'+(on?' on':'')+'" data-v="'+escCast(k)+'">'+
-        '<span>'+(on?'●':'○')+'</span>'+
-        '<span>'+(k||'（空）')+'</span><span class="rf-n">'+cnt[k]+'</span></div>';
-    });
-    pop.innerHTML=h;
+    pop.innerHTML='<input class="rf-search" id="rfSearch" type="text" autocomplete="off" '+
+      'placeholder="输入角色名/值筛选…"><div id="rfList"></div>';
+    var list=pop.querySelector('#rfList');
+    function paint(q){
+      q=String(q||'').trim().toLowerCase();
+      var shown=keys.filter(function(k){return !q||k.toLowerCase().indexOf(q)>=0;});
+      var h='<div class="rf-item rf-all'+(cur==null?' on':'')+'" data-all="1">显示全部 '+
+        '<span class="rf-n">'+total+'</span></div>';
+      shown.forEach(function(k){
+        var on=(cur!=null&&cur===k);
+        h+='<div class="rf-item'+(on?' on':'')+'" data-v="'+escCast(k)+'">'+
+          '<span>'+(on?'●':'○')+'</span>'+
+          '<span>'+(k||'（空）')+'</span><span class="rf-n">'+cnt[k]+'</span></div>';
+      });
+      if(!shown.length)h+='<div class="rf-empty">没有匹配的值</div>';
+      list.innerHTML=h;
+      list.querySelectorAll('.rf-item').forEach(function(it){
+        it.onclick=function(){
+          if(it.getAttribute('data-all'))delete ROLE_FILTER[ci];
+          else ROLE_FILTER[ci]=it.getAttribute('data-v')||'';
+          hideRoleFilterPop();renderRoleGrid();
+        };
+      });
+    }
+    paint('');
+    var search=pop.querySelector('#rfSearch');
+    if(search){
+      search.oninput=function(){paint(search.value);};
+      search.onkeydown=function(ev){
+        if(ev.key==='Escape'){ev.preventDefault();hideRoleFilterPop();}
+        else if(ev.key==='Enter'){ev.preventDefault();var first=list.querySelector('.rf-item[data-v]');if(first)first.click();}
+      };
+    }
     pop.setAttribute('data-c',ci);
     var r=th.getBoundingClientRect();
     pop.style.left=Math.max(8,Math.min(r.left,innerWidth-196))+'px';
     pop.style.top=(r.bottom+4)+'px';
     pop.hidden=false;
-    pop.querySelectorAll('.rf-item').forEach(function(it){
-      it.onclick=function(){
-        if(it.getAttribute('data-all'))delete ROLE_FILTER[ci];
-        else ROLE_FILTER[ci]=it.getAttribute('data-v')||'';
-        hideRoleFilterPop();renderRoleGrid();
-      };
-    });
+    if(search)setTimeout(function(){search.focus();},0);
     // 点别处关闭；但点表头不关——表头自己的 mousedown 会开/收，
     // 这里再关一次就等于「刚打开就被关掉」（用户 12-01：筛完想再筛一次，点表头没反应）。
     if(ROLE_FILTER_CLOSE)document.removeEventListener('mousedown',ROLE_FILTER_CLOSE);
@@ -3721,7 +3842,8 @@ JS = """
     CAST=o.cast||{chapters:{}};
     ACTORS={version:1,assign:o.actors||{},unknown:o.unknown||[]};
     GENDERS=o.genders||{};ROLE_COLORS=o.colors||{};
-    ALIAS=o.alias||{aliases:{}};
+    ALIAS=o.alias||{aliases:{},manual:{}};
+    if(!ALIAS.manual)ALIAS.manual={};
     if(o.pane)showPane(o.pane);
     renderRoleGrid();roleGridEvents();
     return roleRowsAll().length;
@@ -3734,6 +3856,17 @@ JS = """
     grid.addEventListener('mousedown',function(ev){
       // 性别下拉要自己接住点击，不能被单元格选择逻辑 preventDefault 掉
       if(ev.target.closest&&ev.target.closest('select.gsel'))return;
+      // 合并/分离输入框和按钮也自己处理，别触发表格选区
+      if(ev.target.closest&&ev.target.closest('input[data-mergeto]'))return;
+      var mb=ev.target.closest?ev.target.closest('button[data-mergefrom]'):null;
+      if(mb){
+        var from=mb.getAttribute('data-mergefrom');
+        var inp=mb.parentNode?mb.parentNode.querySelector('input[data-mergeto]'):null;
+        mergeRoleManual(from,inp?inp.value:'');
+        ev.preventDefault();return;
+      }
+      var sb=ev.target.closest?ev.target.closest('button[data-splitfrom]'):null;
+      if(sb){splitRoleManual(sb.getAttribute('data-splitfrom'));ev.preventDefault();return;}
       var th=ev.target.closest?ev.target.closest('th'):null;
       if(th){openRoleFilter(+th.getAttribute('data-c'),th);ev.preventDefault();return;}
       var tg=ev.target.closest?ev.target.closest('.ev-tog'):null;
