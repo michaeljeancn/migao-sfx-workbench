@@ -102,7 +102,7 @@ def release_body(version, asset, size, sha, notes="", formal=False):
 def main():
     ap = argparse.ArgumentParser(description="发布 GitHub Release 并同步服务器版本号")
     ap.add_argument("--dry-run", action="store_true", help="只打印计划，不发请求")
-    ap.add_argument("--formal", action="store_true", help="正式版（默认预发布）")
+    ap.add_argument("--formal", action="store_true", help="正式版名称（默认标注测试版；均不使用 GitHub 预发布标记）")
     ap.add_argument("--notes", default="", help="附加到 Release 正文的 Markdown 文件")
     a = ap.parse_args()
 
@@ -132,7 +132,7 @@ def main():
     if a.dry_run:
         print("repo=%s/%s tag=%s asset=%s" % (owner, repo, tag, asset))
         print("zip=%s size=%d sha256=%s" % (zip_path, size, sha))
-        print("prerelease=%s server=%s" % (not a.formal, SV._url()))
+        print("test_version=%s server=%s" % (not a.formal, SV._url()))
         print("dry-run：未发任何请求")
         return 0
 
@@ -152,10 +152,10 @@ def main():
                 data = f.read()
             api("POST", "https://uploads.github.com/repos/%s/%s/releases/%s/assets?name=%s"
                 % (owner, repo, rel["id"], asset), token, data=data, ctype="application/zip")
-        if rel.get("draft"):
+        if rel.get("draft") or rel.get("prerelease"):
             rel = api("PATCH", base + "/releases/" + str(rel["id"]), token,
-                      {"draft": False, "prerelease": not a.formal})
-            print("草稿已发布：%s" % rel.get("html_url"))
+                      {"draft": False, "prerelease": False})
+            print("Release 已发布（非预发布）：%s" % rel.get("html_url"))
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
@@ -165,14 +165,14 @@ def main():
             "name": tag if a.formal else tag + "（测试版）",
             "body": body,
             "draft": True,
-            "prerelease": not a.formal,
+            "prerelease": False,
         })
         with open(zip_path, "rb") as f:
             data = f.read()
         api("POST", "https://uploads.github.com/repos/%s/%s/releases/%s/assets?name=%s"
             % (owner, repo, rel["id"], asset), token, data=data, ctype="application/zip")
         rel = api("PATCH", base + "/releases/" + str(rel["id"]), token,
-                  {"draft": False, "prerelease": not a.formal})
+                  {"draft": False, "prerelease": False})
         print("Release 已创建：%s" % rel.get("html_url"))
 
     try:
