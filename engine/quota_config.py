@@ -4,7 +4,8 @@
 QUOTA_SERVICE = {
     "base_url": "https://migaogl-quota.app.workbuddy.host",
     "sharecode": "CCPURTXUDS",
-    "paths": {"checkin": "/api/checkin", "health": "/health"},
+    "paths": {"checkin": "/api/checkin", "health": "/health",
+              "version": "/api/version"},
 }
 
 
@@ -12,6 +13,12 @@ def checkin_url(cfg=None):
     c = cfg or QUOTA_SERVICE
     return "{}{}?sharecode={}".format(
         c["base_url"].rstrip("/"), c["paths"]["checkin"], c["sharecode"])
+
+
+def version_url(cfg=None):
+    c = cfg or QUOTA_SERVICE
+    return "{}{}?sharecode={}".format(
+        c["base_url"].rstrip("/"), c["paths"]["version"], c["sharecode"])
 
 
 def health_url(cfg=None):

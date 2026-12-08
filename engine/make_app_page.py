@@ -12,9 +12,14 @@ import tone_schema
 import precision
 import migao_project
 import text_metrics
+import quota_config
 from app_version import STAMP_RE as _STAMP_RE, APP_VERSION
 
 TEXT_RULE_JSON = json.dumps(text_metrics.METRIC_VERSION)
+QUOTA_PUBLIC_JSON = json.dumps({
+    "base_url": quota_config.QUOTA_SERVICE.get("base_url", ""),
+    "sharecode": quota_config.QUOTA_SERVICE.get("sharecode", ""),
+}, ensure_ascii=False)
 
 # 页面骨架真源：入库的空壳模板。带数据的单页（评审_主书_第一章.html）由
 # review_harness 在本机生成、不入库，只用于直接打开评审。两者 DOM 结构完全
@@ -1464,6 +1469,14 @@ FOOTER = """<footer class="statusbar">
         <select id="stProvider"></select>
         <div class="k"></div>
         <div class="set-guide" id="stKeyGuide"></div>
+        <div id="migaoCardBox" class="set-block">
+          <div class="k" id="lbCard">米稿卡密</div>
+          <input id="stCard" class="set-short" type="password" autocomplete="off" spellcheck="false" placeholder="MG-AB12-CD34">
+          <div class="k"></div>
+          <p class="set-hint">卡密用于区分用户与额度，只发额度服务器，不发大模型；不填则不显示剩余额度。</p>
+          <div class="k"></div>
+          <div><button class="set-lnk" id="stClearCard" type="button">删除已保存的卡密</button></div>
+        </div>
         <div class="k" id="lbKey">API Key</div>
         <input id="stKey" class="set-short" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴申请到的 Key；留空＝不改">
         <div class="k"></div>
@@ -1562,6 +1575,7 @@ JS = """
   }
   var ENGINE_STEPS = __ENGINE_STEPS__;
   var TEXT_RULE = __TEXT_RULE__;
+  var QUOTA_PUBLIC = __QUOTA_PUBLIC__;
   var SCHEMA = 'migao.project/1';
   var BS = String.fromCharCode(92);
   function pjoin(a,b){
@@ -1666,7 +1680,7 @@ JS = """
   }
   function ensureDir(path){return native('migao.fs.ensureDir',{path:path});}
 
-  var PROJ=null,PROJ_PATH='',APPDATA=null,RECENT=[],FOCUS_STEP='';
+  var PROJ=null,PROJ_PATH='',APPDATA=null,RECENT=[],FOCUS_STEP='',QUOTA_INFO={};
   // 本项目评审数据：ready=已载入本项目自己的数据；stale=有数据但不是这份原稿算的
   var REVIEW={ready:false,count:0,meta:null,sample:null,path:'',stale:false};
   // 书名只取文件名第一段，不把「_完整改稿_对白标注.docx」这类工程后缀显示给用户
@@ -2052,6 +2066,12 @@ JS = """
         if(res.text_rule!=null)PROJ.text_rule=res.text_rule;
         if(res.source_counts)applySourceCounts(res.source_counts);
         if(res.quota!==undefined)PROJ.quota=res.quota;
+        if(res.quota&&res.quota.source==='card'&&res.quota.remaining!=null){
+          QUOTA_INFO={remaining:res.quota.remaining,total:res.quota.total,
+                      status:res.quota.status,has_card:true};
+        }else if(res.quota===undefined||!res.quota||res.quota.source!=='card'){
+          QUOTA_INFO={};
+        }
         paintProject();
       }
       if(res.quota&&res.quota.exhausted)showQuotaExhausted();
@@ -4374,8 +4394,8 @@ JS = """
       if(dc){
         var txt='';
         if(PROJ.text_count!=null)txt='全文 '+fmtNum(PROJ.text_count)+' 字';
-        if(PROJ.quota&&PROJ.quota.remaining!=null)
-          txt+=(txt?' ':'')+'（剩余 '+fmtNum(PROJ.quota.remaining)+' 字）';
+        if(QUOTA_INFO&&QUOTA_INFO.remaining!=null)
+          txt+=(txt?' ':'')+'（'+fmtNum(QUOTA_INFO.remaining)+'字）';
         dc.textContent=txt;dc.hidden=!txt;
       }
       if(pp){pp.textContent='项目 '+PROJ.project_dir;pp.title=PROJ.project_dir;}
@@ -4741,8 +4761,7 @@ JS = """
     var el=document.querySelector('.flow-card[data-step="'+key+'"]');
     if(el)el.scrollIntoView({block:'center'});
   }
-  // ===== 启动屏：boot 完成后淡出；保证最小展示时长，避免秒开闪一下 =====
-  var SPLASH_T0=Date.now();
+  // ===== 启动屏：boot 完成后淡出；首帧就绪即收起，不再强制等待 =====
   function splashProgress(pct,tip){
     var bar=document.getElementById('splashBar'),t=document.getElementById('splashTip');
     if(bar){bar.style.animation='none';bar.style.width=pct+'%';} // 接管后停掉 CSS 爬升动画
@@ -4752,7 +4771,7 @@ JS = """
     splashProgress(100,'就绪');
     var el=document.getElementById('splash');
     if(!el)return;
-    var wait=Math.max(0,620-(Date.now()-SPLASH_T0));
+    var wait=0;   // 首帧已就绪就立刻淡出，不再强制等 620ms
     setTimeout(function(){
       el.classList.add('out');
       var done=function(){if(el&&el.parentNode)el.parentNode.removeChild(el);};
@@ -4783,7 +4802,9 @@ JS = """
     }
     // 首屏骨架已渲染完成 → 收起启动屏（异步的索引/评审加载不阻塞首屏）
     finishSplash();
-    // 启动静默检查更新：没有新版本或网络失败都不打扰；只有发现新版本才弹窗。
+    // 首屏立刻可操作；有卡密时再后台补一次额度，不阻塞启动。
+    setTimeout(function(){refreshQuotaStatus();},250);
+    // 启动静默检查更新：公开版本接口不需要卡密，失败才回落到引擎。
     setTimeout(function(){checkUpdates(false);},1200);
   }
 
@@ -5842,20 +5863,59 @@ JS = """
       });
     });
   }
+  function quotaPublicVersion(){
+    var q=QUOTA_PUBLIC||{};
+    if(!q.base_url)return Promise.reject(new Error('缺少额度服务器配置'));
+    var url=String(q.base_url).replace(/\/$/,'')+'/api/version?sharecode='+encodeURIComponent(q.sharecode||'');
+    return fetch(url,{cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(d){
+      if(!d||d.ok!==true)throw new Error((d&&d.error)||'版本接口失败');
+      return {ok:true,version:String(d.version||'')};
+    });
+  }
+  function hasSavedCard(){
+    if(!NATIVE)return Promise.resolve(false);
+    return setDir().then(function(dir){
+      return native('migao.fs.readText',{path:pjoin(dir,'设置.json')});
+    }).then(function(r){
+      if(!r||r.ok!==true||!r.text)return false;
+      var c={};try{c=JSON.parse(r.text);}catch(e){return false;}
+      if(c.llm&&c.llm.mode==='local')return false;
+      var rm=(c.llm&&c.llm.remote)||{};
+      return !!rm.card_enc;
+    }).catch(function(){return false;});
+  }
+  function refreshQuotaStatus(){
+    if(!NATIVE)return Promise.resolve(false);
+    return hasSavedCard().then(function(has){
+      if(!has){QUOTA_INFO={};paintProject();return false;}
+      return runQuotaStep().then(function(res){
+        if(res&&res.has_card&&res.remaining!=null){
+          QUOTA_INFO=res;paintProject();return true;
+        }
+        QUOTA_INFO={};paintProject();return false;
+      }).catch(function(){return false;});
+    });
+  }
   function checkUpdates(manual){
     if(UPD_CHECKING){if(manual)stat('正在检查更新…','var(--ink-60)');return;}
     UPD_CHECKING=true;
     var cur=appVersion();
-    runQuotaStep().then(function(res){
+    var get=quotaPublicVersion().catch(function(){return runQuotaStep();});
+    get.then(function(res){
       UPD_CHECKING=false;
       if(!res||res.ok!==true){
         if(manual){
-          var msg=(res&&res.reason==='no_card')
-            ?'客户端还没有内置卡密，无法向服务器核实身份。'
-            :'暂时连不上米稿额度服务器，请稍后再试。';
-          showUpdate('检查更新失败',msg);
+          showUpdate('检查更新失败','暂时连不上米稿额度服务器，请稍后再试。');
         }
         return;
+      }
+      if(res.has_card&&res.remaining!=null){
+        QUOTA_INFO=res;paintProject();
+      }else if(res.has_card===false){
+        QUOTA_INFO={};paintProject();
       }
       var ver=String(res.version||'').replace(/^v/i,'').trim();
       if(ver&&verNewer(ver,cur)){
@@ -6418,6 +6478,7 @@ JS = """
         return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),text:JSON.stringify(delta)});
       }).then(function(){return runSettingsStep(dir);});
     }).then(function(){
+      QUOTA_INFO={};paintProject();
       setStat('已切到本地 4B：准确率会下降；想更准随时回设置填 API Key','var(--warn)');
     });
   }
@@ -6443,7 +6504,7 @@ JS = """
     }).then(function(o){
       var cfg={};try{cfg=JSON.parse((o.cfg&&o.cfg.text)||'{}');}catch(e){}
       var llm=cfg.llm||{},rm=llm.remote||{},m=llm.mode||'remote';
-      var configured=!!(rm.key_enc&&m!=='off')||m==='local'||m==='off';
+      var configured=!!((rm.key_enc||rm.card_enc)&&m!=='off')||m==='local'||m==='off';
       if(!configured&&!o.seen){var box=document.getElementById('firstRunModal');if(box)box.hidden=false;}
     }).catch(function(){});
   }
@@ -6471,6 +6532,10 @@ JS = """
       return native('migao.fs.ensureDir',{path:dir}).then(function(){
         return native('migao.fs.writeText',{path:pjoin(dir,'设置_待保存.json'),text:JSON.stringify(delta)});
       }).then(function(){return runSettingsStep(dir);});
+    }).then(function(s){
+      if(mode==='local'){QUOTA_INFO={};paintProject();}
+      else{refreshQuotaStatus();}
+      return s;
     });
   }
   function decideEngine(){
@@ -6480,7 +6545,7 @@ JS = """
         .then(function(r){
           var cfg={};try{cfg=JSON.parse((r&&r.text)||'{}');}catch(e){}
           var llm=cfg.llm||{},rm=llm.remote||{},mode=llm.mode||'ask';
-          var hasKey=!!rm.key_enc;                    // 只看「存过 Key」，不读明文
+          var hasKey=!!(rm.key_enc||rm.card_enc);       // 卡密或普通 Key 都算已配置
           // 用户已经在设置里定死（云端/本地）：按定的走，只落到项目级供引擎统一读。
           if(mode==='remote'||mode==='local'){
             if(mode==='remote'&&!hasKey){             // 选了云端却没 Key → 规则要求走本地
@@ -6810,7 +6875,7 @@ JS = """
   // 设置属于「这台机器」，放 %APPDATA%\米糕声音坊\文稿工作台\设置.json，不随项目走。
   // 密钥绝不从页面直接落盘：页面把明文写进 设置_待保存.json，再让引擎那一步过 DPAPI
   // 加密、合并进正式设置、删掉暂存——磁盘上只留密文（keyvault.py）。
-  var SETDIR = '', SETCACHE = null, SETCLEAR = false;
+  var SETDIR = '', SETCACHE = null, SETCLEAR = false, SETCLEAR_CARD = false;
   function setId(id){return document.getElementById(id);}
   function setStat(msg,color){var el=setId('stStat');if(el){el.textContent=msg||'';el.style.color=color||'var(--ink-60)';}}
   // 失败反馈：红条写明错在哪；红点按错误文字落到对应字段，认不出＝标「分析引擎」。
@@ -6875,7 +6940,7 @@ JS = """
   var PROVIDERS=[
     {id:'migao',name:'米稿专用（推荐）',ep:'https://tokenhub.tencentmaas.com/v1',
      model:'hy4-flash',
-     tip:'客户端已内置卡密（MG-…）；此处留空即可，测试时可临时填一张卡密',
+     tip:'内置 Key；请在下方填写你的米稿卡密（用于区分用户与额度）',
      key:''},
     {id:'deepseek',name:'DeepSeek（国产）',ep:'https://api.deepseek.com/v1',model:'deepseek-flash',
      tip:'注册后到左侧「API Keys」创建并复制',key:'https://platform.deepseek.com/api_keys'},
@@ -6918,6 +6983,11 @@ JS = """
     if(setId('stEndpoint'))setId('stEndpoint').value=p.ep||'';
     if(setId('stRModel'))setId('stRModel').value=p.model||'';
     var box=setId('stCustomBox');if(box)box.hidden=(p.id!=='custom');
+    var isMigao=(p.id==='migao');
+    if(setId('migaoCardBox'))setId('migaoCardBox').hidden=!isMigao;
+    if(setId('lbKey'))setId('lbKey').hidden=isMigao;
+    if(setId('stKey'))setId('stKey').hidden=isMigao;
+    if(setId('stClearKey'))setId('stClearKey').hidden=isMigao;
     var g=setId('stKeyGuide');
     if(g){
       g.innerHTML='<b>怎么拿 Key：</b>'+escCast(p.tip)+
@@ -6930,10 +7000,15 @@ JS = """
     if(setId('stKey')){
       var rm=(SETCACHE&&SETCACHE.llm&&SETCACHE.llm.remote)||{};
       setId('stKey').value='';SETCLEAR=false;
-      if(p.id==='migao')
-        setId('stKey').placeholder='客户端已内置卡密；测试可填 MG-AB12-CD34';
-      else
-        setId('stKey').placeholder=epHasKey(rm,p.ep)?'已保存（本机加密）；留空＝不改':'留空＝不设置';
+      setId('stKey').placeholder=epHasKey(rm,p.ep)?'已保存（本机加密）；留空＝不改':'留空＝不设置';
+    }
+    if(setId('stCard')){
+      var rc=(SETCACHE&&SETCACHE.llm&&SETCACHE.llm.remote)||{};
+      var cardSaved=!!(rc.card_saved||rc.card_enc);
+      setId('stCard').value='';SETCLEAR_CARD=false;
+      setId('stCard').placeholder=cardSaved
+        ?'已保存（本机加密）；留空＝不改'
+        :'必须填写；例如 MG-HY12-9K2Q';
     }
   }
   function syncMode(){
@@ -6968,6 +7043,10 @@ JS = """
       setId('stKey').value='';SETCLEAR=false;               // 明文不回传，只改不读
       setId('stKey').placeholder=r.key_saved?'已保存（本机加密）；留空＝不改':'留空＝不设置';
     }
+    if(setId('stCard')){
+      setId('stCard').value='';SETCLEAR_CARD=false;
+      setId('stCard').placeholder=r.card_saved?'已保存（本机加密）；留空＝不改':'必须填写；例如 MG-HY12-9K2Q';
+    }
   }
   function openSettings(){
     var m=setId('setModal');if(!m)return;
@@ -6984,6 +7063,7 @@ JS = """
     }).then(function(){
       var cfg=SETCACHE||setDefaults();
       if(cfg.llm&&cfg.llm.remote)cfg.llm.remote.key_saved=!!cfg.llm.remote.key_enc;
+      if(cfg.llm&&cfg.llm.remote)cfg.llm.remote.card_saved=!!cfg.llm.remote.card_enc;
       fillSettings(cfg);
       setStat('改完点「保存」即生效并关闭；不填也能出稿','var(--ink-60)');
       refreshMdlStatus();
@@ -7007,6 +7087,9 @@ JS = """
     var k=(setId('stKey').value||'').trim();
     if(k)d.llm.remote.key=k;
     if(SETCLEAR)d.llm.remote.clear_key=true;
+    var c=(setId('stCard').value||'').trim();
+    if(c)d.llm.remote.card=c;
+    if(SETCLEAR_CARD)d.llm.remote.clear_card=true;
     return d;
   }
   // 调引擎的 settings 步骤：顺手把待保存的改动加密合并，然后回报「找到哪些模型」
@@ -7045,6 +7128,13 @@ JS = """
   }
   function saveSettings(){
     if(!NATIVE){showSetErr('浏览器模式不能保存设置，请在桌面应用里用');return;}
+    var card=(setId('stCard')?setId('stCard').value:'').trim()
+      .replace(/\s+/g,'').toUpperCase();
+    if(card&&setId('stCard'))setId('stCard').value=card;
+    if(card&&!/^MG-[A-Za-z]{2}[0-9]{2}-[A-Za-z0-9]{4}$/.test(card)){
+      showSetErr('卡密格式不对：应为 MG-XX00-XXXX（示例 MG-HY12-9K2Q）');
+      return;
+    }
     setStat('正在保存…');
     var delta=settingsDelta();
     setDir().then(function(dir){
@@ -7057,6 +7147,7 @@ JS = """
       clearSetErr();
       var m=setId('setModal');if(m)m.hidden=true;    // 保存即关闭，符合桌面软件习惯
       stat('设置已保存','var(--ok)');                // 全局状态栏提示，别让用户以为没生效
+      refreshQuotaStatus();
     }).catch(function(e){showSetErr('保存失败：'+((e&&e.message)||e));});
   }
   // ===== 本地模型下载（设置页卡片）=====
@@ -7170,6 +7261,11 @@ JS = """
       setId('stKey').placeholder='保存后删除已存的 Key';
       setStat('点「保存」后才会真正删除','var(--warn)');
     };
+    if(setId('stClearCard'))setId('stClearCard').onclick=function(){
+      SETCLEAR_CARD=true;setId('stCard').value='';
+      setId('stCard').placeholder='保存后删除已存的卡密';
+      setStat('点「保存」后才会真正删除卡密','var(--warn)');
+    };
     if(setId('stClose'))setId('stClose').onclick=function(){m.hidden=true;};
     if(setId('stErrOk'))setId('stErrOk').onclick=clearSetErr;
     m.addEventListener('click',function(e){if(e.target===m)m.hidden=true;});
@@ -7279,7 +7375,8 @@ html = html[:b0] + _mid + html[b1:]
 j = html.rindex("</script>")
 html = html[:j] + JS.replace("__TONE_OPTS__", TONE_OPTS_JSON).replace(
     "__ENGINE_STEPS__", ENGINE_STEPS_JSON).replace(
-    "__TEXT_RULE__", TEXT_RULE_JSON) + html[j:]
+    "__TEXT_RULE__", TEXT_RULE_JSON).replace(
+    "__QUOTA_PUBLIC__", QUOTA_PUBLIC_JSON) + html[j:]
 
 # 4.4) 产物不带任何一本书的数据：评审内容由桌面壳按项目读取 项目目录/评审/评审数据.json。
 #      源页自己仍保留内联数据（它作为单页评审工具单独打开时要用），但不能进桌面包——

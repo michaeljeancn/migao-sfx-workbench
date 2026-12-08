@@ -1044,7 +1044,7 @@ def _resolve_llm(st, quiet=False, force_local=False):
             else:
                 ep = _norm_endpoint(route["endpoint"])
                 rmodel = route["model"]
-                say("内置卡密：关键字 %s → %s（%s）"
+                say("米稿卡密：关键字 %s → %s（%s）"
                     % (kw, route["provider"], rmodel))
         if mode == "remote":
             say("云端大模型：%s（先探一下能不能连上）" % ep)
@@ -2449,25 +2449,43 @@ def _download_assets(source, st):
 
 
 def step_quota(_pdir, st):
-    """检查更新用：内置卡密 → 签到接口，取版本号/总额度（不碰真实 API Key）。"""
+    """版本检查：有卡密走签到取版本+额度；没有卡密只取公开版本号。"""
     import settings as S
     import quota_client as QC
     import card_state as CS
     info = S.key_info()
-    if not info or info.get("scheme") != "card":
-        st.done(ok=False, reason="no_card")
-        return
-    card = info.get("card") or ""
+    if info and info.get("scheme") == "card":
+        card = info.get("card") or ""
+        try:
+            consumed = CS.load(card).get("consumed", 0)
+            d = QC.checkin(card, consumed)
+            CS.record(card, consumed, d, delta=0)
+            st.done(ok=True, total=d.get("total", 0),
+                    remaining=d.get("remaining", 0),
+                    version=d.get("version", ""), status=d.get("status", ""),
+                    keyword=d.get("keyword") or info.get("keyword", ""),
+                    has_card=True, scheme="card")
+            return
+        except Exception as e:
+            # 卡密签到失败时仍给公开版本号，不耽误检查更新；额度留空。
+            try:
+                v = QC.version()
+                st.done(ok=True, version=v.get("version", ""), total=0,
+                        remaining=None, status="quota_error", has_card=True,
+                        scheme="card", reason=str(e)[:200],
+                        keyword=info.get("keyword", ""))
+            except Exception:
+                st.done(ok=False, reason=str(e)[:200],
+                        keyword=info.get("keyword", ""), has_card=True,
+                        scheme="card")
+            return
     try:
-        consumed = CS.load(card).get("consumed", 0)
-        d = QC.checkin(card, consumed)
-        CS.record(card, consumed, d, delta=0)
-        st.done(ok=True, total=d.get("total", 0),
-                remaining=d.get("remaining", 0),
-                version=d.get("version", ""), status=d.get("status", ""),
-                keyword=d.get("keyword") or info.get("keyword", ""))
+        v = QC.version()
+        st.done(ok=True, version=v.get("version", ""), total=0,
+                remaining=None, status="no_card", has_card=False,
+                scheme=(info or {}).get("scheme", ""))
     except Exception as e:
-        st.done(ok=False, reason=str(e)[:200], keyword=info.get("keyword", ""))
+        st.done(ok=False, reason=str(e)[:200], has_card=False)
 
 
 def step_settings(_pdir, st):

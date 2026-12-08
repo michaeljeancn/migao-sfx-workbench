@@ -104,6 +104,8 @@ def normalize(d):
             if nk and nv:
                 keys[nk] = nv
     epk = _ep_key(llm["remote"]["endpoint"])
+    # 卡密独立存储，和按服务商分开的 API Key 不混用。
+    llm["remote"]["card_enc"] = str(llm["remote"].get("card_enc") or "").strip()
     # 旧设置只有一个 key_enc：**只有在完全没有 keys 表时**才归到当前那家名下。
     # 一旦 keys 里已按服务商存过（新格式），就绝不能再拿 key_enc 去补——
     # 否则用户切到一家没填 Key 的服务商，会把上一家的 Key 迁过去、误用它调云端。
@@ -164,25 +166,28 @@ def key_route(keyword):
 
 
 def _card_value(cfg=None):
-    """内置卡密优先；没有内置时允许设置里填 MG- 卡密（开发测试）。"""
-    try:
-        import builtin_card
-        card = builtin_card.card()
-    except Exception:
-        card = ""
-    if card:
-        return card
-    raw = str(_raw_key(cfg) or "").strip()
-    return raw if raw.upper().startswith("MG-") else ""
+    """用户填写并本机加密保存的卡密；环境变量仅用于本地测试。"""
+    cfg = cfg or load()
+    r = (cfg.get("llm", {}).get("remote") or {})
+    token = str(r.get("card_enc") or "").strip()
+    card = keyvault.unseal(token) if token else ""
+    if not card:
+        card = os.environ.get("MIGAO_CARD") or ""
+    card = str(card or "").strip()
+    return card if card.upper().startswith("MG-") else ""
 
 
 def key_info(cfg=None):
     """当前身份的类型与真实 Key（仅内存）。
 
-    scheme=card：卡密 + 内置真实 Key；卡密只发额度服务器。
+    scheme=card：用户卡密 + 内置真实 Key；卡密只发额度服务器。
     scheme=plain：用户自己填的普通 API Key，沿用设置里的厂商与地址。
+    本地 4B 模式不使用任何云端身份。
     解析失败返回 None——绝不把卡密/旧伪装 Key 当真实 Key 发出去。
     """
+    cfg = cfg or load()
+    if str(((cfg.get("llm") or {}).get("mode") or "")) == "local":
+        return None
     card = _card_value(cfg)
     if card:
         try:
@@ -208,8 +213,9 @@ def key_info(cfg=None):
     raw = str(_raw_key(cfg) or "").strip()
     if not raw:
         return None
-    # 旧伪装 Key/旧 sk-mg 一律拒绝，避免被当成普通 API Key 发出去。
-    if raw.lower().startswith("mg_") or raw.lower().startswith("sk-mg"):
+    # 旧伪装 Key/旧 sk-mg、以及误存到 Key 里的 MG- 卡密，一律不能当普通 Key 发出去。
+    if (raw.lower().startswith("mg_") or raw.lower().startswith("sk-mg")
+            or raw.lower().startswith("mg-")):
         return None
     return {"scheme": "plain", "keyword": "", "real_key": raw, "raw": raw}
 
@@ -254,7 +260,8 @@ def save(payload):
         for k in ("local", "remote"):
             if isinstance(llm.get(k), dict):
                 for kk, vv in llm[k].items():
-                    if kk in ("key_enc", "key", "keys"):   # 密钥单独处理
+                    if kk in ("key_enc", "key", "keys", "card", "card_enc",
+                              "clear_key", "clear_card"):   # 密钥/卡密单独处理
                         continue
                     cur["llm"][k][kk] = vv
         for kk in ("narrow", "temperature"):
@@ -287,6 +294,23 @@ def save(payload):
             note.append("这台机器无法加密存储（%s），Key 未保存" % e)
     cur["llm"]["remote"]["keys"] = keys
 
+    new_card = remote_inc.get("card")
+    if remote_inc.get("clear_card"):
+        cur["llm"]["remote"]["card_enc"] = ""
+        note.append("已删除米稿卡密")
+    elif isinstance(new_card, str) and new_card.strip():
+        try:
+            import client_sdk
+            norm = client_sdk.card_normalize(new_card)
+            client_sdk.parse_card(norm)          # 只接受 MG-XX00-XXXX
+            sealed = keyvault.seal(norm)
+            cur["llm"]["remote"]["card_enc"] = sealed
+            note.append("米稿卡密已本机加密保存")
+        except ValueError:
+            note.append("卡密格式不对（应为 MG-XX00-XXXX），未保存")
+        except keyvault.Unavailable as e:
+            note.append("这台机器无法加密存储（%s），卡密未保存" % e)
+
     cfg = normalize(cur)
     _write(cfg)
     return public(cfg), "；".join(note)
@@ -303,7 +327,9 @@ def public(cfg=None):
     keys = r.get("keys") if isinstance(r.get("keys"), dict) else {}
     r["keys_saved"] = {k: True for k, v in keys.items() if v}
     r["key_saved"] = bool(r.get("key_enc"))
+    r["card_saved"] = bool(r.get("card_enc"))
     r["key_enc"] = ""
+    r["card_enc"] = ""
     r["keys"] = {}
     return cfg
 
