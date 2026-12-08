@@ -660,6 +660,13 @@ def step_relocate():
         shutil.copytree(res_dist, target, dirs_exist_ok=True)
         log("  · %s/frontend/dist 已覆盖就位" % label)
     step_engine_into_pkg()
+    # 绿色包根目录放一个可移植启动入口：.lnk 会写死绝对路径，换目录就失效；
+    # .cmd 用 %~dp0 相对定位，解压到任何目录都能双击启动。
+    launcher = os.path.join(PKG_DIR, "启动米稿.cmd")
+    io.open(launcher, "w", encoding="ascii", newline="").write(
+        "@echo off\r\n"
+        "start \"\" \"%~dp0bin\\migao-sfx.exe\"\r\n")
+    log("  · 根目录启动入口已生成：启动米稿.cmd")
 
 
 VOID_TAGS = {"br", "img", "meta", "link", "input", "hr", "area", "base", "col",
