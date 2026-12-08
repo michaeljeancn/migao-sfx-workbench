@@ -2045,6 +2045,7 @@ JS = """
     }else if(step==='cast'){
       if(PROJ){
         if(res.text_count!=null)PROJ.text_count=res.text_count;
+        if(res.source_counts)applySourceCounts(res.source_counts);
         if(res.quota!==undefined)PROJ.quota=res.quota;
         paintProject();
       }
@@ -4438,6 +4439,59 @@ JS = """
     if(REVIEW&&REVIEW.ready&&REVIEW.count)return 'review';       // 有评审数据：音效检查
     return 'castline';                                           // 剩下的：逐句对白
   }
+  // 文稿列表按单稿显示字数；旧项目缺 text_count 时轻量补算（不跑模型、不签到）。
+  function applySourceCounts(counts){
+    if(!PROJ||!Array.isArray(counts))return;
+    (PROJ.sources||[]).forEach(function(s,i){
+      if(s&&counts[i]!=null)s.text_count=counts[i];
+    });
+    var fs=document.getElementById('pane-files');
+    if(fs&&fs.classList.contains('active'))renderFiles();
+  }
+  var METRICS_TOKEN='';
+  function backfillTextCount(){
+    if(!PROJ||!NATIVE||JOB.busy)return Promise.resolve(false);
+    var need=(PROJ.text_count==null)||(PROJ.sources||[]).some(function(s){
+      return s&&s.text_count==null;
+    });
+    if(!need)return Promise.resolve(false);
+    var dir=PROJ.project_dir;
+    var token='metrics-'+Date.now()+'-'+Math.random().toString(36).slice(2,6);
+    METRICS_TOKEN=token;
+    return native('migao.engine.run',{step:'metrics',project:dir,token:token}).then(function(r){
+      if(!r||r.ok!==true||!r.status)return false;
+      var tries=0;
+      return new Promise(function(resolve){
+        function retry(){
+          if(++tries>40)return resolve(false);
+          setTimeout(tick,500);
+        }
+        function tick(){
+          if(METRICS_TOKEN!==token)return resolve(false);
+          native('migao.fs.readText',{path:r.status}).then(function(x){
+            if(!x||x.ok!==true||!x.text)return retry();
+            var s;
+            try{s=JSON.parse(x.text);}catch(e){return retry();}
+            if(String(s.token||'')!==token)return retry();
+            if(s.state==='done'){
+              var res=s.result||{};
+              if(PROJ&&PROJ.project_dir===dir){
+                if(res.text_count!=null)PROJ.text_count=res.text_count;
+                applySourceCounts(res.source_counts);
+                paintProject();
+              }
+              resolve(true);
+            }else if(s.state==='error'){
+              resolve(false);
+            }else{
+              retry();
+            }
+          }).catch(retry);
+        }
+        tick();
+      });
+    }).catch(function(){return false;});
+  }
   function openProjectAt(path){
     return readJson(path).then(function(p){
       if(p.schema!==SCHEMA)throw new Error('不是本项目格式');
@@ -4463,6 +4517,7 @@ JS = """
     }).then(function(ok){
       paintProject();
       paintReviewMeta();
+      backfillTextCount();
       var pane=progressPane();
       showPane(pane);
       if(pane==='tone')stat('已打开项目 '+PROJ.name+'：成品已经出过，接下来是风格基调',
@@ -6188,7 +6243,8 @@ JS = """
     box.innerHTML='';
     PROJ.sources.forEach(function(s,i){
       var lb=s.line_base||{};
-      var meta=(lb.count?lb.count+' 行 · ':'')+(s.sha256?s.sha256.slice(0,8)+'…':'');
+      var meta=(lb.count?lb.count+' 行':'');
+      if(s.text_count!=null)meta+=(meta?' · ':'')+fmtNum(s.text_count)+' 字';
       if(lb.status&&lb.status!=='text-ready')meta+=' · '+lb.status;
       var li=document.createElement('li');
       li.className='file-item'+(i===PROJ.primary?' primary':'');
