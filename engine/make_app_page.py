@@ -3017,6 +3017,8 @@ JS = """
     {k:'bio',t:'角色小传（年龄 · 性格 · 身份）',w:340},
     {k:'lines',t:'台词数',w:70,num:1,ro:1},
     {k:'chapters',t:'出场章数',w:82,num:1,ro:1},
+    {k:'first_chapter',t:'首次出场',w:128,ro:1},
+    {k:'last_chapter',t:'最后出场',w:128,ro:1},
     {k:'alias',t:'别名',w:178,lock:1}
   ];
   function genderPath(){return PROJ?pjoin(PROJ.project_dir,'角色性别.json'):'';}
@@ -3081,7 +3083,8 @@ JS = """
       (ch.cast||[]).forEach(function(e){
         var n=e&&e.name;if(!n)return;
         n=rosterName(n);if(rosterDropped(n))return;
-        var r=by[n]||(by[n]={name:n,level:'',desc:'',gender:'',lines:0,chapters:0});
+        var r=by[n]||(by[n]={name:n,level:'',desc:'',gender:'',lines:0,chapters:0,
+                             first_chapter:'',last_chapter:''});
         if(!r.level&&e.level)r.level=e.level;
         if(!r.desc&&e.desc)r.desc=e.desc;
         if(!r.gender&&e.gender)r.gender=e.gender;
@@ -3096,9 +3099,12 @@ JS = """
         if(!p||p==='未定')return;
         var sure=!!(bb.pred&&bb.pred!=='未定');
         p=rosterName(p);if(rosterDropped(p))return;
-        var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0});
+        var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0,
+                             first_chapter:'',last_chapter:''});
         r.lines++;
         if(!sure)r.sug=(r.sug||0)+1;
+        if(!r.first_chapter)r.first_chapter=t;
+        r.last_chapter=t;
         if(!seen[p])seen[p]={};
         if(!seen[p][t]){seen[p][t]=1;r.chapters++;}
       });
