@@ -40,6 +40,10 @@ const feedback_mail_command = "migao.feedback.mail";
 const feedback_open_command = "migao.feedback.open";
 const feedback_mail_to = "mailto:michaeljeancn@outlook.com";
 const feedback_issue_prefix = "https://github.com/michaeljeancn/migao-sfx-feedback/";
+const release_root = "https://github.com/michaeljeancn/migao-sfx-workbench/releases";
+const release_prefix = "https://github.com/michaeljeancn/migao-sfx-workbench/releases/";
+const site_root = "https://michaeljeancn.github.io";
+const site_prefix = "https://michaeljeancn.github.io/";
 /// 「推荐素材」的两个搜索地址也走这条 ShellExecuteW 出口（页面统一 preventDefault + 桥命令）。
 /// 只认这两个站点/路径前缀，避免被注入任意网址拉起系统程序。
 const material_fs_prefix = "https://freesound.org/search/?q=";
@@ -307,7 +311,7 @@ fn appQuit(context: *anyopaque, invocation: native_sdk.bridge.Invocation, output
 const engine_command = "migao.engine.run";
 // settings 不是出稿步骤：不需要项目目录，页面传设置目录即可（状态/日志就落在那里，
 // 不建 评审 子目录——设置属于这台机器，不该按项目组织）。
-const engine_steps = [_][]const u8{ "analyze", "cast", "review", "deliver", "render", "settings" };
+const engine_steps = [_][]const u8{ "analyze", "cast", "review", "deliver", "render", "settings", "quota" };
 const engine_app_rel = "\\engine\\app";
 const engine_python_rel = "\\engine\\python\\python.exe";
 const engine_script_rel = "\\engine\\app\\migao_engine.py";
@@ -375,7 +379,8 @@ fn spawnEngine(self: *App, step: []const u8, project: []const u8, token: []const
     if (!accessOk(self, py)) return error.EngineMissing;
     if (!accessOk(self, script)) return error.EngineMissing;
 
-    const is_settings = std.mem.eql(u8, step, "settings");
+    const is_settings = std.mem.eql(u8, step, "settings") or
+        std.mem.eql(u8, step, "quota");
     const status = if (is_settings)
         try std.fmt.allocPrint(self.gpa, "{s}\\_运行状态_{s}.json", .{ project, step })
     else
@@ -535,6 +540,10 @@ fn feedbackUrlAllowed(url: []const u8) bool {
     if (url.len == 0 or url.len > 12000) return false;
     return std.mem.startsWith(u8, url, feedback_mail_to) or
         std.mem.startsWith(u8, url, feedback_issue_prefix) or
+        std.mem.eql(u8, url, release_root) or
+        std.mem.startsWith(u8, url, release_prefix) or
+        std.mem.eql(u8, url, site_root) or
+        std.mem.startsWith(u8, url, site_prefix) or
         std.mem.startsWith(u8, url, material_fs_prefix) or
         std.mem.startsWith(u8, url, material_aigei_prefix) or
         std.mem.startsWith(u8, url, key_deepseek_prefix) or
@@ -940,8 +949,8 @@ pub fn main(init: std.process.Init) !void {
     // 等窗口出现后主动 WM_SETICON（线程内做，不阻塞启动）。
     win_icon.install();
     try runner.runWithOptions(app.app(), .{
-        .app_name = "米糕声音坊 · 文稿工作台",
-        .window_title = "米糕声音坊 · 文稿工作台",
+        .app_name = "米稿",
+        .window_title = "米稿",
         .bundle_id = "dev.migao.sfx",
         .icon_path = "assets/icon.png",
         .bridge = dispatcher,
@@ -977,6 +986,13 @@ test "material search urls are allowed while arbitrary urls are rejected" {
     try std.testing.expect(feedbackUrlAllowed(
         "https://www.aigei.com/s?type=cc_music&q=classical+tension&dim=commercial_2-commercial_cc0_47_un"));
     try std.testing.expect(feedbackUrlAllowed(feedback_issue_prefix));
+    try std.testing.expect(feedbackUrlAllowed(release_root));
+    try std.testing.expect(feedbackUrlAllowed(
+        "https://github.com/michaeljeancn/migao-sfx-workbench/releases/"));
+    try std.testing.expect(feedbackUrlAllowed(
+        "https://github.com/michaeljeancn/migao-sfx-workbench/releases/tag/v0.8.0"));
+    try std.testing.expect(feedbackUrlAllowed(site_root));
+    try std.testing.expect(feedbackUrlAllowed("https://michaeljeancn.github.io/index.html"));
     try std.testing.expect(!feedbackUrlAllowed("https://freesound.org.evil.example/search/?q=x"));
     try std.testing.expect(feedbackUrlAllowed(key_deepseek_prefix));
     try std.testing.expect(feedbackUrlAllowed(key_openai_prefix));

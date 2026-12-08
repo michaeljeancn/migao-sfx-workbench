@@ -34,7 +34,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "migao.engine/1"
-STEPS = ("analyze", "cast", "review", "deliver", "render", "settings")
+STEPS = ("analyze", "cast", "review", "deliver", "render", "settings", "quota")
 
 # 各步骤在进度条上的区间（0~100）
 SPAN = {"analyze": (4, 62), "cast": (4, 92), "review": (62, 96),
@@ -475,6 +475,153 @@ def load_project(pdir):
     return proj, src, path
 
 
+_CARD_BEATS = {}
+
+
+def _card_quota(info, consumed, delta, d):
+    q = {"source": "card", "keyword": info.get("keyword", ""),
+         "consumed": consumed, "delta": delta}
+    q.update({
+        "grant": d.get("grant", 0),
+        "remaining": d.get("remaining", 0),
+        "total": d.get("total", 0),
+        "version": d.get("version", ""),
+        "status": d.get("status", ""),
+        "capped": d.get("capped", False),
+        "budget_total": d.get("budget_total", 0),
+        "budget_remaining": d.get("budget_remaining", 0),
+        "heartbeat_sec": d.get("heartbeat_sec", 0),
+    })
+    if (str(d.get("status") or "") in ("quota_exhausted", "budget_exhausted")
+            or int(d.get("remaining") or 0) <= 0):
+        q["exhausted"] = True
+    return q
+
+
+def _card_heartbeat_once(proj, info, consumed):
+    """一次心跳签到：更新内存额度与本地状态；失败抛给调用方。"""
+    import card_state as CS
+    import quota_client as QC
+    d = QC.checkin(info.get("card") or "", consumed)
+    q = _card_quota(info, consumed, 0, d)
+    proj["quota"] = q
+    CS.record(info.get("card") or "", consumed, d, delta=0)
+    return q
+
+
+def _start_card_heartbeat(proj, info, consumed, first):
+    """长任务心跳：每半小时（或服务端建议更短）签到一次，保持冻结。
+
+    daemon 线程随引擎进程退出而结束；只更新内存里的 proj.quota 和本地状态，
+    不碰项目文件，避免和主线程同时写盘。
+    """
+    card = info.get("card") or ""
+    if not card:
+        return
+    key = (card, str(proj.get("id") or ""))
+    th = _CARD_BEATS.get(key)
+    if th and th.is_alive():
+        return
+    hb = int(first.get("heartbeat_sec") or 1800)
+    interval = max(60, min(1800, hb))     # 用户确认：最长半小时一次
+    stop = threading.Event()
+
+    def run():
+        wait = interval
+        while not stop.wait(wait):
+            try:
+                q = _card_heartbeat_once(proj, info, consumed)
+                wait = max(60, min(1800, int(q.get("heartbeat_sec") or wait)))
+                if q.get("exhausted"):
+                    return
+            except Exception:
+                # 网络失败不打断主任务；下一轮继续。
+                continue
+
+    t = threading.Thread(target=run, name="migao-card-heartbeat", daemon=True)
+    _CARD_BEATS[key] = t
+    t.start()
+
+
+def _ensure_card_heartbeat(proj):
+    """给没有走 apply_text_metrics 的长步骤（如出稿）补一个心跳。"""
+    try:
+        import settings as S
+        import card_state as CS
+        info = S.key_info()
+        if not info or info.get("scheme") != "card":
+            return
+        card = info.get("card") or ""
+        if not card:
+            return
+        _start_card_heartbeat(proj, info, CS.load(card).get("consumed", 0), {})
+    except Exception:
+        pass
+
+
+def apply_text_metrics(proj, pdir, src_path, data, st):
+    """统计全文纯文字数，并按卡密签到；失败只提示，不拦生成。"""
+    try:
+        import text_metrics as TM
+        import parse_script_docx as P
+        count = TM.count_sources(
+            proj, primary_path=src_path, primary_data=data,
+            loader=lambda p: P.load_script(p))
+        proj["text_count"] = count
+        try:
+            import settings as S
+            info = S.key_info()
+        except Exception:
+            info = None
+        if info and info.get("scheme") == "card":
+            # 卡密只给签到接口；真实 Key 在 settings.key_info 里单独给出。
+            # consumed 是累计消耗，必须落盘；同一项目重跑不重复扣。
+            import card_state as CS
+            import quota_client as QC
+            card = info.get("card") or ""
+            pid = proj.get("id") or ""
+            consumed, delta = CS.charge_project(card, pid, count)
+            q = {"source": "card", "keyword": info.get("keyword", ""),
+                 "consumed": consumed, "delta": delta}
+            try:
+                d = QC.checkin(card, consumed)
+                q.update({
+                    "grant": d.get("grant", 0),
+                    "remaining": d.get("remaining", 0),
+                    "total": d.get("total", 0),
+                    "version": d.get("version", ""),
+                    "status": d.get("status", ""),
+                    "capped": d.get("capped", False),
+                    "budget_total": d.get("budget_total", 0),
+                    "budget_remaining": d.get("budget_remaining", 0),
+                    "heartbeat_sec": d.get("heartbeat_sec", 0),
+                })
+                CS.record(card, consumed, d, delta=delta)
+                proj["quota"] = q
+                status = str(d.get("status") or "")
+                if status in ("quota_exhausted", "budget_exhausted") or \
+                        int(d.get("remaining") or 0) <= 0:
+                    q["exhausted"] = True
+                    st.push("米稿专用测试Key额度已经用完，请联系厂商更换。")
+                else:
+                    st.push("卡密 %s：全文 %s 字，剩余 %s 字（服务端）"
+                            % (q["keyword"], TM.fmt_count(count),
+                               TM.fmt_count(d.get("remaining", 0))))
+                if d.get("capped"):
+                    st.push("注意：服务端总金额不足，本轮额度按比例下发（capped）")
+                if not q.get("exhausted"):
+                    _start_card_heartbeat(proj, info, consumed, d)
+            except Exception as e:
+                q["error"] = str(e)[:160]
+                proj["quota"] = q
+                st.push("额度服务器签到失败：%s（已记录累计消耗，下次再报）" % e)
+        else:
+            proj.pop("quota", None)
+        write_json(os.path.join(pdir, "项目.json"), proj)
+    except Exception as e:
+        st.push("字数/额度统计跳过：%s" % e)
+
+
 def source_label(proj, src):
     """成品命名用的书名：项目名称或原稿名，只取第一段工程名。
 
@@ -849,22 +996,37 @@ def _resolve_llm(st, quiet=False, force_local=False):
             rtimeout = int(remote.get("timeout") or 400)
         except Exception:
             rtimeout = 400
-        key = ""
+        info = None
         if _S is not None:
             try:
-                key = _S.api_key()
+                info = _S.key_info()
             except Exception:
-                key = ""
+                info = None
+        key = info["real_key"] if info else ""
         if not key:
             key = os.environ.get("MIGAO_API_KEY", "")
-        say("云端大模型：%s（先探一下能不能连上）" % ep)
-        ok, cloud_why = _remote_probe_cached(ep, rmodel, key, timeout=10.0)
-        if ok:
-            say("云端可用，按云端大模型跑")
-            return "remote", ep, rmodel, key, rtimeout
-        say("【云端不可用】%s；改用本地 4B（准确率会下降；想用云端请到「设置」核对 Key / 地址 / 模型名）"
-            % cloud_why)
-        mode = "local"
+        # 卡密：关键字决定真实接口，必须覆盖设置里的厂商地址，
+        # 绝不能把 DS 的 Key 发到 HY 地址（或反过来）。
+        if info and info.get("scheme") == "card":
+            kw = info.get("keyword") or ""
+            route = _S.key_route(kw)
+            if not route:
+                say("【云端不可用】卡密关键字「%s」不认识，已停止云端调用" % kw)
+                mode = "local"
+            else:
+                ep = _norm_endpoint(route["endpoint"])
+                rmodel = route["model"]
+                say("内置卡密：关键字 %s → %s（%s）"
+                    % (kw, route["provider"], rmodel))
+        if mode == "remote":
+            say("云端大模型：%s（先探一下能不能连上）" % ep)
+            ok, cloud_why = _remote_probe_cached(ep, rmodel, key, timeout=10.0)
+            if ok:
+                say("云端可用，按云端大模型跑")
+                return "remote", ep, rmodel, key, rtimeout
+            say("【云端不可用】%s；改用本地 4B（准确率会下降；想用云端请到「设置」核对 Key / 地址 / 模型名）"
+                % cloud_why)
+            mode = "local"
 
     # local：没 Key、用户明确选本地、或云端探测失败降级——三条都汇到这里。
     say("使用本地 4B：没填 API Key 或你选了本地模型；准确率低于云端大模型"
@@ -1644,6 +1806,7 @@ def step_cast(ctx, st):
     proj, src, src_path, pdir = ctx
     st.push("角色确认：读取原稿与角色表")
     data = PD.load_script(src_path)
+    apply_text_metrics(proj, pdir, src_path, data, st)
     fp = RA.fingerprint(data)
     cached = RA.load(pdir)
     # 角色名册一律全书判（用户 12-01 明确：一添加文档就马上跑全书获取角色）。
@@ -1876,7 +2039,8 @@ def step_cast(ctx, st):
         proj["cast_all"] = False
         write_json(os.path.join(pdir, "项目.json"), proj)
         st.done(data=os.path.join(pdir, RA.CACHE_NAME), scope="sample",
-                chapters=len(scope_titles), blocks=stats.get("blocks", 0))
+                chapters=len(scope_titles), blocks=stats.get("blocks", 0),
+                text_count=proj.get("text_count"), quota=proj.get("quota"))
         return
     # 三份成品一律落在**源文本所在目录**，不受旧项目 output_dir 影响。
     _stop_llm()      # 本步骤自己拉起的模型用完就停，别占着显存
@@ -1885,7 +2049,8 @@ def step_cast(ctx, st):
             painted=out["painted"], table=out["table"],
             recording=out["recording"], annotations=out["annotations"],
             rule=stats.get("rule", 0), model=stats.get("model", 0),
-            manual=stats.get("manual", 0))
+            manual=stats.get("manual", 0),
+            text_count=proj.get("text_count"), quota=proj.get("quota"))
 
 
 def step_review(ctx, st):
@@ -1952,6 +2117,7 @@ def step_deliver(ctx, st):
     # 应用处置与写入 Word 都是秒级到分钟级，各占一小段。
     JUDGE_PCT_LO, JUDGE_PCT_HI = 12, 88
     proj, src, src_path, pdir = ctx
+    _ensure_card_heartbeat(proj)
     # 同 step_review：基调/精度先解析，选择文件有问题时秒级报错，不白跑基础识别
     tone, tone_note = resolve_tone(pdir)
     if tone != "auto":
@@ -2252,6 +2418,28 @@ def _download_assets(source, st):
     st.flush(pct=96, detail="校验完成")
 
 
+def step_quota(_pdir, st):
+    """检查更新用：内置卡密 → 签到接口，取版本号/总额度（不碰真实 API Key）。"""
+    import settings as S
+    import quota_client as QC
+    import card_state as CS
+    info = S.key_info()
+    if not info or info.get("scheme") != "card":
+        st.done(ok=False, reason="no_card")
+        return
+    card = info.get("card") or ""
+    try:
+        consumed = CS.load(card).get("consumed", 0)
+        d = QC.checkin(card, consumed)
+        CS.record(card, consumed, d, delta=0)
+        st.done(ok=True, total=d.get("total", 0),
+                remaining=d.get("remaining", 0),
+                version=d.get("version", ""), status=d.get("status", ""),
+                keyword=d.get("keyword") or info.get("keyword", ""))
+    except Exception as e:
+        st.done(ok=False, reason=str(e)[:200], keyword=info.get("keyword", ""))
+
+
 def step_settings(_pdir, st):
     """「设置」步骤：把界面暂存的改动并进 设置.json（顺手加密 Key），再回报可用模型。
 
@@ -2323,17 +2511,18 @@ def main():
     a = ap.parse_args()
 
     pdir = os.path.abspath(a.project)
-    if a.step == "settings":
-        status_path = a.status or os.path.join(pdir, "_运行状态_settings.json")
+    if a.step in ("settings", "quota"):
+        status_path = a.status or os.path.join(pdir, "_运行状态_%s.json" % a.step)
     else:
         status_path = a.status or os.path.join(pdir, "评审", "_运行状态_%s.json" % a.step)
     os.makedirs(os.path.dirname(status_path), exist_ok=True)
-    st = Status(status_path, a.step, a.token, pdir if a.step != "settings" else "")
+    st = Status(status_path, a.step, a.token,
+                pdir if a.step not in ("settings", "quota") else "")
 
     # 同一项目、同一步骤只跑一个引擎进程。用户「点了没反应又点一次」会起第二个，
     # 两个进程抢同一份状态文件 —— 2026-11-14 的 WinError 5 就是这么来的。
     # settings 极快且幂等（页面会连调几次），不锁。
-    lock = None if a.step == "settings" else StepLock(status_path, a.step)
+    lock = None if a.step in ("settings", "quota") else StepLock(status_path, a.step)
     if lock is not None and not lock.acquire():
         wait = time.time() - float((lock.holder or {}).get("started_at") or 0)
         label = {"analyze": "样章分析", "review": "生成样章评审",
@@ -2350,6 +2539,8 @@ def main():
         try:
             if a.step == "settings":
                 step_settings(pdir, st)
+            elif a.step == "quota":
+                step_quota(pdir, st)
             else:
                 # 页面写不动几 MB 的角色判定（桥接单条 1MB），改成写分片；
                 # 引擎在入口拼回，再往下一切照旧。

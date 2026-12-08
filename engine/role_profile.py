@@ -90,12 +90,12 @@ def _queries(n):
     q = [n]
     if n.startswith("众") and len(n) > 2:
         q.append(n[1:])
-    m = re.match(r"^(.*?)[（(](男|女)[）)]\s*$", n)
+    m = re.match(r"^(.*?)[（(](男|女)[）)](?:\d+)?\s*$", n)
     # 「龙套（男）」是占位不是人：去掉括号只剩「龙套」，会在正文里撞上
     # 「银龙套个近乎」这种词。宁可没样本，也不要给用户看错的原文。
     if m and m.group(1) and m.group(1) != "龙套":
         q.append(m.group(1))
-    if n in ("龙套", "龙套（男）", "龙套（女）", "音效"):
+    if n in ("龙套", "音效") or re.fullmatch(r"龙套[（(](?:男|女)[）)]\d*", n):
         return []
     return q
 
@@ -321,6 +321,7 @@ def _selftest():
     assert _clean_age("大概三十来岁，青年") == "青年"
     assert _clean_age("说不清") == ""
     assert _clean_line("「嘴上刻薄，下手却留三分。」") == "嘴上刻薄，下手却留三分"
+    assert _queries("龙套（女）2") == [] and _queries("龙套（男）3") == []
 
     row = {"age": "青年", "trait": "冷淡", "ident": "", "src": "model"}
     assert text_of(row) == "青年 · 冷淡"
