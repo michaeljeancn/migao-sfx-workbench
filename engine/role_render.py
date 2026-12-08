@@ -1173,11 +1173,14 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
             who = owner_of(b)
             if not who:
                 continue
-            r = rows.setdefault(who, {"lines": 0, "sug": 0, "chapters": set()})
+            r = rows.setdefault(who, {"lines": 0, "sug": 0, "chapters": set(),
+                                      "first_chapter": title,
+                                      "last_chapter": title})
             r["lines"] += 1
             if is_suggest_fill(b):
                 r["sug"] += 1
             r["chapters"].add(title)
+            r["last_chapter"] = title
     colors = colors or color_map(result)
     alias = {}
     if table is not None:
@@ -1200,6 +1203,8 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
                     "lines": r["lines"],
                     "sug": r.get("sug", 0),
                     "chapters": len(r["chapters"]),
+                    "first_chapter": r.get("first_chapter", ""),
+                    "last_chapter": r.get("last_chapter", ""),
                     "color": colors.get(nm, ("333333", "F2F2F2"))[1],
                     "alias": "；".join(alias.get(nm) or [])})
     out.sort(key=lambda x: (order.get(x["level"], 9), -x["lines"], x["name"]))
@@ -1208,7 +1213,8 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
 
 # 台词数带星号 = 其中有靠上下文推断（suggest）补的句子，不是逐句判定的。
 # 不给标记的话，配音会以为「1460 句」都是实锤；给个星号至少知道要留神。
-ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数*", "出场章数", "别名"]
+ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数*", "出场章数",
+               "首次出场", "最后出场", "别名"]
 ROLE_HEADER_NOTE = "* 含推断归属的句子（判定期未定、按上下文补的）"
 
 
@@ -1225,9 +1231,10 @@ def write_role_xlsx(result, out_path, table=None, actors=None, colors=None,
         [[r["name"], r["actor"], r["gender"], r["bio"],
           ("%d*" % r["lines"]) if r.get("sug") and r["sug"] >= r["lines"]
           else r["lines"],
-          r["chapters"], r["alias"]] for r in rows],
+          r["chapters"], r["first_chapter"], r["last_chapter"], r["alias"]]
+         for r in rows],
         fills=[r["color"] for r in rows],
-        widths=[18, 14, 7, 46, 11, 10, 26],
+        widths=[18, 14, 7, 46, 11, 10, 22, 22, 26],
         num_cols=(4, 5),
         sheet="角色表")
 
@@ -1303,7 +1310,7 @@ def selftest():
         assert "CommentReference" in z.read("word/styles.xml").decode("utf-8")
     os.remove(flat2)
 
-    # 角色表：xlsx，七列不带序号与配色 HEX，整行染这个角色的底色
+    # 角色表：xlsx，九列不带序号与配色 HEX，整行染这个角色的底色
     class _T(object):
         aliases = {"梅维斯": {"to": "梅薇丝", "bad": {"form": "梅维斯"}}}
     tb = os.path.join(tempfile.gettempdir(), "role_render_selftest.xlsx")
@@ -1316,7 +1323,7 @@ def selftest():
     got = xlsx_out.read_sheet(tb)
     assert got[0] == ROLE_HEADER, got[0]
     assert got[1] == ["梅薇丝", "王五", "女", "青年 · 见谁都笑 · 酒馆老板",
-                      "1", "1", "梅维斯"], got[1]
+                      "1", "1", "测试", "测试", "梅维斯"], got[1]
     # 小传缺失时留空，不拿 desc（判定时记的一句原文）顶替——两者不是一回事
     assert _bio_text(None) == "" and _bio_text({"age": "老年"}) == "老年"
     with zipfile.ZipFile(tb) as z:
