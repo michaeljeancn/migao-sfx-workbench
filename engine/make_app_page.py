@@ -1488,6 +1488,7 @@ FOOTER = """<footer class="statusbar">
           <input id="stCard" class="set-short" type="password" autocomplete="off" spellcheck="false" placeholder="MG-AB12-CD34">
           <div class="k"></div>
           <p class="set-hint">卡密用于区分用户与额度，只发额度服务器，不发大模型；不填则不显示剩余额度。</p>
+          <p class="set-hint">额度按书稿总字数扣一次：同一本书重跑、重判、改演员都不会再扣；原文变长只补差额。</p>
           <div class="k"></div>
           <div><button class="set-lnk" id="stClearCard" type="button">删除已保存的卡密</button></div>
         </div>
@@ -2101,6 +2102,9 @@ JS = """
       loadCastForProject().then(function(){
         paintProject();
         var doneMsg='角色已确认：规则 '+(res.rule||0)+' 条、模型建议 '+(res.model||0)+' 条';
+        // 只有米稿卡密用户会看到额度：告诉他们这次重判没有扣费，免得以为按调用次数计费。
+        if(res.quota&&res.quota.source==='card'&&res.quota.delta===0)
+          doneMsg+='；本工程已扣过字数，这次重判不额外扣费';
         if(wasSilent){
           // 建工程后静默跑的那一次：别抢用户正在看的基调页，也别替他跳到样章。
           // 顺序是「基调 → 角色与对白 → 样章」（用户 11-28），跑完只把入口放到状态栏。
@@ -4587,9 +4591,12 @@ JS = """
       if(dc){
         var txt='';
         if(PROJ.text_count!=null)txt='全文 '+fmtNum(PROJ.text_count)+' 字';
-        if(QUOTA_INFO&&QUOTA_INFO.remaining!=null)
-          txt+=(txt?' ':'')+'（'+fmtNum(QUOTA_INFO.remaining)+'字）';
+        // 额度只在米稿卡密用户下出现：QUOTA_INFO 由卡密签到/刷新填入，
+        // 本地 4B 与自填 Key 用户走不到这里，也就不会看到任何扣费文案。
+        var hasQ=!!(QUOTA_INFO&&QUOTA_INFO.remaining!=null);
+        if(hasQ)txt+=(txt?' ':'')+'（'+fmtNum(QUOTA_INFO.remaining)+'字）';
         dc.textContent=txt;dc.hidden=!txt;
+        dc.title=hasQ?'括号里是卡密剩余额度。额度按书稿总字数扣一次：同一本书重跑、重判、改演员都不会再扣；原文变长只补差额。':'';
       }
       if(pp){pp.textContent='项目 '+PROJ.project_dir;pp.title=PROJ.project_dir;}
     }else{
