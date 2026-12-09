@@ -2312,7 +2312,7 @@ JS = """
   var ROSTER=null;
   // 称呼对应表：同一个人的不同叫法（真名／称谓／「穿红衣的男人」）。
   // 软件先自己记下并用证据合并，这里只让你纠正——人工改过的条目不回退。
-  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{}};
+  var ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{},new_roles:[]};
   function canonOf(n){
     var a=ALIAS.aliases||{},seen={},cur=n;
     while(a[cur]&&!seen[cur]){seen[cur]=1;cur=a[cur].to||cur;}
@@ -2651,7 +2651,7 @@ JS = """
   }
   function loadCastForProject(){
     CAST=null;CASTTEXT={};CASTANN={version:'1',annotations:[]};castSel=null;
-    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},generic:{},manual:{}};
+    ALIAS={aliases:{},unresolved:[],rejected:[],candidates:{},generic:{},manual:{},new_roles:[]};
     var ab=document.getElementById('castAlias');if(ab)ab.innerHTML='';
     var st=document.getElementById('castStats');if(st)st.textContent='';
     var td=document.getElementById('castTurns');if(td)td.innerHTML='';
@@ -2681,8 +2681,9 @@ JS = """
       }
       CAST=d;CASTTEXT=(all[1]&&all[1].lines)||{};
       CASTANN={version:'1',annotations:(all[2]&&all[2].annotations)||[]};
-      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic||all[3].manual))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{}};
+      ALIAS=(all[3]&&(all[3].aliases||all[3].rejected||all[3].pending||all[3].generic||all[3].manual||all[3].new_roles))?all[3]:{aliases:{},unresolved:[],rejected:[],candidates:{},pending:{},generic:{},manual:{},new_roles:[]};
       if(!ALIAS.manual)ALIAS.manual={};
+      if(!Array.isArray(ALIAS.new_roles))ALIAS.new_roles=[];
       var _ac=all[4];
       ACTORS=(_ac&&_ac.assign)?{version:1,assign:_ac.assign,unknown:_ac.unknown||[]}
         :{version:1,assign:{},unknown:[]};
@@ -2725,6 +2726,7 @@ JS = """
     (CASTANN.annotations||[]).forEach(function(a){
       if((!title||a.chapter===title)&&a.role&&names.indexOf(a.role)<0)names.push(a.role);
     });
+    (ALIAS.new_roles||[]).forEach(function(n){if(n&&names.indexOf(n)<0)names.push(n);});
     // 预置选项：龙套按男女分（可出音效），音效表示没有说话人。
     var fixed=['龙套（男）','龙套（女）','音效'];
     fixed.forEach(function(n){if(names.indexOf(n)<0)names.unshift(n);});
@@ -2743,6 +2745,7 @@ JS = """
     Object.keys((CAST&&CAST.chapters)||{}).forEach(function(k){
       ((CAST.chapters[k]||{}).cast||[]).forEach(function(e){add(e.name);});
     });
+    (ALIAS.new_roles||[]).forEach(add);
     (CASTANN.annotations||[]).forEach(function(a){add(a.role);});
     return out;
   }
@@ -3149,6 +3152,12 @@ JS = """
         if(!seen[p][t]){seen[p][t]=1;r.chapters++;}
       });
     });
+    (ALIAS.new_roles||[]).forEach(function(n){
+      n=manualCanon(n);if(!n)return;
+      if(!by[n])by[n]={name:n,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0,
+                       first_chapter:'',last_chapter:'',is_new:true};
+      else by[n].is_new=true;
+    });
     var order={'主角':0,'双主角':0,'主要配角':1,'配角':2,'次要配角':2,'龙套':3,'系统声部':4};
     var list=Object.keys(by).map(function(k){return by[k];});
     list.forEach(function(r){
@@ -3183,7 +3192,7 @@ JS = """
     // 也不进 xlsx（xlsx 本来就按 pred 统计）；只报个数，不静默吞掉。
     var silent=[];
     list=list.filter(function(r){
-      if(r.lines>0||r.level==='系统声部')return true;
+      if(r.lines>0||r.level==='系统声部'||r.is_new)return true;
       silent.push(r.name);return false;
     });
     ROLE_SILENT=silent;
@@ -3297,6 +3306,11 @@ JS = """
       '<input list="roleMergeTargets" data-mergeto="'+escCast(r.name)+'" '+
       'placeholder="输入或选择要合并到的角色">'+
       '<button type="button" data-mergefrom="'+escCast(r.name)+'">合并到该角色</button>'+
+      '<input data-newrole="'+escCast(r.name)+'" placeholder="新建角色名（同名分离用）">'+
+      '<button type="button" data-createrole="'+escCast(r.name)+'">新建角色</button>'+
+      (r.is_new&&r.lines===0
+        ?('<button type="button" data-delnewrole="'+escCast(r.name)+'">删除这个空角色</button>')
+        :'')+
       ((r.merged_from&&r.merged_from.length)
         ?('<span style="font-size:12.5px;color:var(--ink-50)">已合并：</span>'+
           r.merged_from.map(function(n){
@@ -3305,7 +3319,7 @@ JS = """
           }).join(''))
         :'')+
       '<div class="ev-merge-tip">手工合并只影响角色表与出稿，不改原文；'+
-      '合并错了点「分离」即可恢复。</div>'+
+      '合并错了点「分离」即可恢复。新建角色用于同名不同人：建好后到「样章对白检查」把对应台词改到新角色。</div>'+
       '</div>');
     h.push('<div class="ev-foot">全书 '+r.lines+' 句台词 · 出现在 '+r.chapters+' 章'+
       (pa.src==='user'?' · 小传你改过，重跑不会覆盖':'')+'</div>');
@@ -3581,6 +3595,36 @@ JS = """
     renderRoleGrid();
     stat('已分离「'+from+'」：下次出稿按独立角色处理','var(--ok)');
   }
+  // 新建空角色：同名不同人时先建一个名字，再到「样章对白检查」逐句分配。
+  function createRoleManual(name){
+    name=String(name||'').trim();
+    if(!name){stat('先输入新角色名','var(--warn)');return;}
+    var rows=roleRowsAll();
+    for(var i=0;i<rows.length;i++){
+      if(rows[i].name===name){stat('角色表里已经有「'+name+'」','var(--warn)');return;}
+    }
+    if(aliasTargets().indexOf(name)>=0){
+      stat('「'+name+'」已被其他角色使用或合并，换个名字','var(--warn)');return;
+    }
+    if(!ALIAS.new_roles)ALIAS.new_roles=[];
+    if(ALIAS.new_roles.indexOf(name)<0)ALIAS.new_roles.push(name);
+    ROLE_DIRTY=true;
+    ROLE_EV[name]=1;
+    writeJson(aliasPath(),ALIAS).catch(function(){});
+    renderRoleGrid();
+    stat('已新建空角色「'+name+'」；到「样章对白检查」把对应台词改到它，角色表就会统计','var(--ok)');
+  }
+  function deleteRoleManual(name){
+    name=String(name||'').trim();
+    if(!ALIAS.new_roles)return;
+    var i=ALIAS.new_roles.indexOf(name);
+    if(i<0)return;
+    ALIAS.new_roles.splice(i,1);
+    ROLE_DIRTY=true;
+    writeJson(aliasPath(),ALIAS).catch(function(){});
+    renderRoleGrid();
+    stat('已删除空角色「'+name+'」','var(--ok)');
+  }
   function renameRole(old,nw){
     if(!CAST)return;
     Object.keys(CAST.chapters||{}).forEach(function(t){
@@ -3842,8 +3886,9 @@ JS = """
     CAST=o.cast||{chapters:{}};
     ACTORS={version:1,assign:o.actors||{},unknown:o.unknown||[]};
     GENDERS=o.genders||{};ROLE_COLORS=o.colors||{};
-    ALIAS=o.alias||{aliases:{},manual:{}};
+    ALIAS=o.alias||{aliases:{},manual:{},new_roles:[]};
     if(!ALIAS.manual)ALIAS.manual={};
+    if(!Array.isArray(ALIAS.new_roles))ALIAS.new_roles=[];
     if(o.pane)showPane(o.pane);
     renderRoleGrid();roleGridEvents();
     return roleRowsAll().length;
@@ -3856,8 +3901,16 @@ JS = """
     grid.addEventListener('mousedown',function(ev){
       // 性别下拉要自己接住点击，不能被单元格选择逻辑 preventDefault 掉
       if(ev.target.closest&&ev.target.closest('select.gsel'))return;
-      // 合并/分离输入框和按钮也自己处理，别触发表格选区
-      if(ev.target.closest&&ev.target.closest('input[data-mergeto]'))return;
+      // 合并/新建角色的输入框和按钮也自己处理，别触发表格选区
+      if(ev.target.closest&&ev.target.closest('input[data-mergeto],input[data-newrole]'))return;
+      var cb=ev.target.closest?ev.target.closest('button[data-createrole]'):null;
+      if(cb){
+        var ni=cb.parentNode?cb.parentNode.querySelector('input[data-newrole]'):null;
+        createRoleManual(ni?ni.value:'');
+        ev.preventDefault();return;
+      }
+      var db=ev.target.closest?ev.target.closest('button[data-delnewrole]'):null;
+      if(db){deleteRoleManual(db.getAttribute('data-delnewrole'));ev.preventDefault();return;}
       var mb=ev.target.closest?ev.target.closest('button[data-mergefrom]'):null;
       if(mb){
         var from=mb.getAttribute('data-mergefrom');
