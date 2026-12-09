@@ -16,8 +16,12 @@ import json
 import os
 import re
 import tempfile
+import time
 
 import keyvault
+
+_CARD_KEY_CACHE = {}
+_CARD_KEY_ERR = {}
 
 SCHEMA = "migao.settings/1"
 MODES = ("ask", "auto", "local", "remote", "off")
@@ -180,11 +184,12 @@ def _card_value(cfg=None):
 def key_info(cfg=None):
     """当前身份的类型与真实 Key（仅内存）。
 
-    scheme=card：用户卡密 + 内置真实 Key；卡密只发额度服务器。
+    scheme=card：用户卡密 + 服务端按卡下发的真实 Key。
     scheme=plain：用户自己填的普通 API Key，沿用设置里的厂商与地址。
     本地 4B 模式不使用任何云端身份。
-    解析失败返回 None——绝不把卡密/旧伪装 Key 当真实 Key 发出去。
+    取 Key 失败不阻断卡密签到：key_error=True、real_key 为空，调用方降级本地。
     """
+    global _CARD_KEY_ERR
     cfg = cfg or load()
     if str(((cfg.get("llm") or {}).get("mode") or "")) == "local":
         return None
@@ -192,22 +197,38 @@ def key_info(cfg=None):
     if card:
         try:
             import client_sdk
-            import builtin_card
             keyword = client_sdk.parse_card(card)
         except Exception:
             return None
         route = key_route(keyword)
         if not route:
             return None
-        real = ""
+        real, key_error = "", ""
         try:
+            import builtin_card
             real = builtin_card.key_for(keyword)
         except Exception:
             real = ""
         if not real:
-            return None
+            now = time.time()
+            hit = _CARD_KEY_CACHE.get(card)
+            if hit:
+                real = hit
+            elif now - _CARD_KEY_ERR.get(card, 0) > 30:
+                try:
+                    import client_sdk
+                    from quota_config import QUOTA_SERVICE as QS
+                    real = client_sdk.fetch_key(
+                        QS["base_url"], QS["sharecode"], card)
+                    _CARD_KEY_CACHE[card] = real
+                    _CARD_KEY_ERR.pop(card, None)
+                except Exception as e:
+                    key_error = str(e)[:160]
+                    _CARD_KEY_ERR[card] = now
         info = {"scheme": "card", "card": client_sdk.card_normalize(card),
                 "keyword": keyword, "real_key": real}
+        if key_error:
+            info["key_error"] = key_error
         info.update(route)
         return info
     raw = str(_raw_key(cfg) or "").strip()
@@ -221,9 +242,27 @@ def key_info(cfg=None):
 
 
 def api_key(cfg=None):
-    """取真正用于大模型接口的明文 Key（仅内存）。卡密模式返回内置 Key。"""
+    """取真正用于大模型接口的明文 Key（仅内存）。卡密模式返回服务端下发的 Key。"""
     info = key_info(cfg)
     return info["real_key"] if info else ""
+
+
+def refresh_card_key(cfg=None):
+    """上游 401/403 时静默重取一次；只放内存，不落盘。"""
+    cfg = cfg or load()
+    card = _card_value(cfg)
+    if not card:
+        return ""
+    _CARD_KEY_CACHE.pop(card, None)
+    _CARD_KEY_ERR.pop(card, None)
+    try:
+        import client_sdk
+        from quota_config import QUOTA_SERVICE as QS
+        key = client_sdk.fetch_key(QS["base_url"], QS["sharecode"], card)
+        _CARD_KEY_CACHE[card] = key
+        return key
+    except Exception:
+        return ""
 
 
 def _write(cfg):
