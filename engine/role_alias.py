@@ -293,6 +293,7 @@ class Table(object):
         self.generic = {}        # 身份称呼的位置台账（词级表里永远不放身份词）
         self.feat_checked = []   # 特征合并问过模型、没有合并的称呼（避免重复问）
         self.manual = {}         # 手工角色合并：from → to（只影响出稿，可分离）
+        self.new_roles = []      # 用户新建的空角色（用于同名分离，等逐句分配）
         self.load()
 
     def load(self):
@@ -314,6 +315,7 @@ class Table(object):
         self.generic = dict(d.get("generic") or {})
         self.feat_checked = list(d.get("feat_checked") or [])
         self.manual = dict(d.get("manual") or {})
+        self.new_roles = list(d.get("new_roles") or [])
 
     def save(self):
         if not self.path:
@@ -326,7 +328,8 @@ class Table(object):
              "pending": self.pending,
              "generic": self.generic,
              "feat_checked": self.feat_checked,
-             "manual": self.manual}
+             "manual": self.manual,
+             "new_roles": self.new_roles}
         tmp = self.path + ".tmp"
         try:
             with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
