@@ -330,61 +330,88 @@ def _split_label(head):
     return who, actor, gender, is_os, end
 
 
-def _relabel(head, actors, genders):
-    """按台账算出新前缀；跟旧的一模一样、或认不出角色时返回 None。"""
-    got = _split_label(head)
-    if not got:
-        return None
-    who, actor0, gender0, is_os, end = got
-    actor = (actors or {}).get(who) or actor0
-    gender = (genders or {}).get(who) or gender0
-    label = label_of(who, actor, gender, is_os)
-    if label == head[:end + 1]:
-        return None
-    return label, end
+_LABEL_RE = re.compile(r"【[^【】]{1,40}】")
+
+
+def _label_reps(text, actors, genders):
+    """整段里所有角色前缀的改写清单 [(起, 止, 新前缀)]。
+
+    从前只认段首，句中「他点头道：【德亚-男】“…”」永远改不到——音效标注稿
+    整段贴着叙述，陆陆续续攒下 1934 处只带性别的前缀，用户看到的就是
+    「画本有演员、音效稿没有」。这里按整段找，位置由调用方落回 run。
+    """
+    reps = []
+    for m in _LABEL_RE.finditer(text):
+        got = _split_label(m.group(0))
+        if not got:
+            continue
+        who, actor0, gender0, is_os, end = got
+        actor = (actors or {}).get(who) or actor0
+        gender = (genders or {}).get(who) or gender0
+        label = label_of(who, actor, gender, is_os)
+        if label == m.group(0):
+            continue
+        reps.append((m.start(), m.start() + end + 1, label))
+    return reps
 
 
 def relabel_text(text, actors=None, genders=None):
-    """纯文本段落：段首【…】换成带演员的写法，没演员的角色一个字不动。"""
+    """纯文本段落：把【…】角色前缀换成带演员的写法，认出角色的才动。"""
     s = str(text or "")
-    head = s.lstrip()
-    got = _relabel(head, actors, genders)
-    if not got:
+    reps = _label_reps(s, actors, genders)
+    if not reps:
         return s
-    label, end = got
-    cut = len(s) - len(head)
-    return s[:cut] + label + head[end + 1:]
+    out, pos = [], 0
+    for s0, s1, label in reps:
+        out.append(s[pos:s0])
+        out.append(label)
+        pos = s1
+    out.append(s[pos:])
+    return "".join(out)
 
 
 def _relabel_seg(seg, actors, genders):
+    """段内所有【…】前缀按 run 逐段替换成带演员的写法。
+
+    前缀常被 Word 拆成两三个 run（【甲 / -男】），所以按字符区间落回各 run，
+    只抠掉旧前缀、在新前缀的首个字符位置写回，run 的字体/底色一个字节不动。
+    整段切分而不是只看段首：句中的对白前缀同样要跟上（音效标注稿就是这么写的）。
+    """
     runs = list(_WT_RE.finditer(seg))
     if not runs:
         return seg, 0
     text = "".join(m.group(2) for m in runs)
-    head = text.lstrip()
-    got = _relabel(head, actors, genders)
-    if not got:
+    reps = _label_reps(text, actors, genders)
+    if not reps:
         return seg, 0
-    label, end = got
-    # 旧前缀在整段文本里的区间（跳过段首空白），逐 run 抠掉，再把新标签塞回
-    # 第一个 run 的开头：前缀常被 Word 拆成两三个 run，只替换第一个会留下「-男】」。
-    cut = len(text) - len(head)
-    s0, s1 = cut, cut + end + 1
-    texts, cur = [], 0
+    texts, cur, ri = [], 0, 0
     for m in runs:
         t = m.group(2)
         a, b = cur, cur + len(t)
         cur = b
-        d0, d1 = max(s0, a), min(s1, b)
-        texts.append(t[:d0 - a] + t[d1 - a:] if d0 < d1 else t)
-    texts[0] = texts[0] + escape(label)
+        piece, pos = [], a
+        while pos < b:
+            while ri < len(reps) and reps[ri][1] <= pos:
+                ri += 1          # 这一段旧前缀已经整个抠完
+            if ri >= len(reps) or reps[ri][0] >= b:
+                piece.append(t[pos - a:b - a])
+                break            # 本 run 剩下的都是正文
+            r0, r1, lab = reps[ri]
+            if r0 > pos:
+                piece.append(t[pos - a:r0 - a])
+                pos = r0
+                continue
+            if pos == r0:
+                piece.append(escape(lab))   # 旧前缀起点：换成新写法
+            pos = min(r1, b)                # 跳过旧前缀（可能跨到下一个 run）
+        texts.append("".join(piece))
     buf, last = [], 0
     for i, m in enumerate(runs):
         buf.append(seg[last:m.start(2)])
         buf.append(texts[i])
         last = m.end(2)
     buf.append(seg[last:])
-    return "".join(buf), 1
+    return "".join(buf), len(reps)
 
 
 def relabel_xml(xml, actors=None, genders=None):
@@ -440,9 +467,15 @@ def _cell_text(cell):
 
 
 def _set_cell_text(cell, value):
-    """只改单元格里的文字，保留 run/段落格式；多段 w:t 时其余清空。"""
+    """只改单元格里的文字，保留 run/段落格式；多段 w:t 时其余清空。
+
+    文字已经是目标值就不动、也不算改动数——否则重复点「同步」会每次报
+    「又改了 2576 处」，用户以为在反复写入。
+    """
     ms = list(_WT_RE.finditer(cell))
     if not ms:
+        return cell, False
+    if _cell_text(cell) == str(value).strip() and len(ms) == 1:
         return cell, False
     out, last, first = [], 0, True
     for m in ms:
@@ -1557,6 +1590,15 @@ def selftest():
     assert relabel_text("【甲-张三-男】甲开口。", A, G) == "【甲-张三-男】甲开口。"
     # OS 保住，性别按台账纠正
     assert relabel_text("【甲-女-OS】内心", A, G) == "【甲-张三-男-OS】内心"
+    # 句中的对白前缀（「他点头道：【甲-男】“…”」）：音效标注稿整段贴着叙述，
+    # 前缀不在段首。旧实现只看段首，导致 1934 处句中前缀永远拿不到演员。
+    assert relabel_text("他点头道：【甲-男】“走吧。”", A, G) == \
+        "他点头道：【甲-张三-男】“走吧。”", relabel_text("他点头道：【甲-男】“走吧。”", A, G)
+    assert relabel_text("　　【甲-男】“走吧。”", A, G) == "　　【甲-张三-男】“走吧。”"
+    assert relabel_text("保管【甲-男】‘魔女教团’的人发现不了。”", A, G) == \
+        "保管【甲-张三-男】‘魔女教团’的人发现不了。”"
+    assert relabel_text("他点头道：【甲-张三-男】“走吧。”", A, G) == \
+        "他点头道：【甲-张三-男】“走吧。”"
     # 跨 run：Word 常把【甲-男】拆成两个 run，只换第一个会留下「-男】」
     para = ('<w:p><w:r><w:t>【甲</w:t></w:r><w:r><w:rPr><w:shd w:val="clear" '
             'w:fill="FFF0DF"/></w:rPr><w:t>-男】甲开口。</w:t></w:r></w:p>')
@@ -1578,6 +1620,8 @@ def selftest():
     assert n_rw >= 1, n_rw
     with zipfile.ZipFile(src) as z:
         assert "【甲-张三-男】" in z.read("word/document.xml").decode("utf-8")
+    # 再点一次「同步」不该报改动（表格单元格若每次都算改动，用户会以为在反复写）
+    assert rewrite_labels_docx(src, A, G) == 0
     os.remove(src)
     # Office/WPS 打开文稿时会在同目录留下锁文件；同步前必须认出来
     d = tempfile.mkdtemp()
