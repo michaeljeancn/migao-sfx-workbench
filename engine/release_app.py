@@ -665,7 +665,9 @@ def step_relocate():
     launcher = os.path.join(PKG_DIR, "启动米稿.cmd")
     io.open(launcher, "w", encoding="ascii", newline="").write(
         "@echo off\r\n"
-        "start \"\" \"%~dp0bin\\migao-sfx.exe\"\r\n")
+        "pushd \"%~dp0bin\"\r\n"
+        "start \"\" \"migao-sfx.exe\"\r\n"
+        "popd\r\n")
     log("  · 根目录启动入口已生成：启动米稿.cmd")
 
 

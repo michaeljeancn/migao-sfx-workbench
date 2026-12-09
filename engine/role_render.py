@@ -15,7 +15,7 @@ import copy
 import os
 import re
 import zipfile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 import docx_comment as DC
 
@@ -429,6 +429,103 @@ def office_locked(path):
     return [p for p in office_lock_paths(path) if os.path.exists(p)]
 
 
+_TBL_RE = re.compile(r"<w:tbl\b.*?</w:tbl>", re.S)
+_TR_RE = re.compile(r"<w:tr\b.*?</w:tr>", re.S)
+_TC_RE = re.compile(r"<w:tc\b.*?</w:tc>", re.S)
+_WT_RE = re.compile(r"(<w:t(?:\s[^>]*)?>)(.*?)(</w:t>)", re.S)
+
+
+def _cell_text(cell):
+    return unescape("".join(m.group(2) for m in _WT_RE.finditer(cell))).strip()
+
+
+def _set_cell_text(cell, value):
+    """只改单元格里的文字，保留 run/段落格式；多段 w:t 时其余清空。"""
+    ms = list(_WT_RE.finditer(cell))
+    if not ms:
+        return cell, False
+    out, last, first = [], 0, True
+    for m in ms:
+        out.append(cell[last:m.start()])
+        out.append(m.group(1) + (escape(str(value)) if first else "") + m.group(3))
+        first = False
+        last = m.end()
+    out.append(cell[last:])
+    return "".join(out), True
+
+
+def update_cast_tables_xml(xml, actors=None, genders=None):
+    """把现成 docx 每章角色表的 CV / 性别列更新到最新。
+
+    只改表格里的文字，不碰前缀、正文和表格格式。返回改动单元格数。
+    没有「角色名 / CV」表头的表一律不动。
+    """
+    actors = actors or {}
+    genders = genders or {}
+    if not actors and not genders:
+        return xml, 0
+    changed = 0
+
+    def upd_table(m):
+        nonlocal changed
+        table = m.group(0)
+        rows = list(_TR_RE.finditer(table))
+        if not rows:
+            return table
+        header = None
+        for i, rm in enumerate(rows):
+            cells = list(_TC_RE.finditer(rm.group(0)))
+            texts = [_cell_text(c.group(0)) for c in cells]
+            if any("角色名" in x for x in texts):
+                header = (i, texts)
+                break
+        if header is None:
+            return table
+        hi, texts = header
+
+        def col(name):
+            for j, x in enumerate(texts):
+                if name in x:
+                    return j
+            return -1
+
+        ci, ri, gi = col("CV"), col("角色名"), col("性别")
+        if ci < 0 or ri < 0:
+            return table
+        parts, last = [], 0
+        for i, rm in enumerate(rows):
+            parts.append(table[last:rm.start()])
+            row = rm.group(0)
+            if i > hi:
+                cells = list(_TC_RE.finditer(row))
+                if len(cells) > max(ci, ri):
+                    name = _cell_text(cells[ri].group(0))
+                    new_cells = []
+                    for j, cm in enumerate(cells):
+                        cell = cm.group(0)
+                        if j == ci and actors.get(name):
+                            cell, ok = _set_cell_text(cell, actors[name])
+                            changed += 1 if ok else 0
+                        elif j == gi and genders.get(name):
+                            cell, ok = _set_cell_text(cell, genders[name])
+                            changed += 1 if ok else 0
+                        new_cells.append((cm, cell))
+                    # 用原行位置重建，避免改坏单元格之间的 XML
+                    rp, rl = [], 0
+                    for cm, cell in new_cells:
+                        rp.append(row[rl:cm.start()])
+                        rp.append(cell)
+                        rl = cm.end()
+                    rp.append(row[rl:])
+                    row = "".join(rp)
+            parts.append(row)
+            last = rm.end()
+        parts.append(table[last:])
+        return "".join(parts)
+
+    return _TBL_RE.sub(upd_table, xml), changed
+
+
 def rewrite_labels_docx(path, actors=None, genders=None):
     """就地改一份现成 docx 的段首前缀，其余部件原样搬。
 
@@ -442,7 +539,8 @@ def rewrite_labels_docx(path, actors=None, genders=None):
     with zipfile.ZipFile(path) as zin:
         new, n = relabel_xml(zin.read("word/document.xml").decode("utf-8"),
                              actors, genders)
-        if not n:
+        new, nt = update_cast_tables_xml(new, actors, genders)
+        if not n and not nt:
             return 0
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
@@ -451,7 +549,7 @@ def rewrite_labels_docx(path, actors=None, genders=None):
                     data = new.encode("utf-8")
                 zout.writestr(item, data)
     os.replace(tmp, path)
-    return n
+    return n + nt
 
 
 def _prefix_run(label, who, colors):
@@ -520,7 +618,7 @@ def _by_line(comments):
     return out
 
 
-_DLG_OPEN_CH = "“‘「『"
+_DLG_OPEN_CH = "“「『"
 
 
 def _place_label(node, lab_el, who, colors, W):
@@ -587,7 +685,7 @@ def _place_label(node, lab_el, who, colors, W):
     return False
 
 
-_DLG_CLOSE_CH = "”’」』"
+_DLG_CLOSE_CH = "”」』"
 
 def write_painted_docx(script_path, result, out_path, comments=None,
                        actors=None, colors=None, genders=None):
@@ -890,7 +988,7 @@ def flat_cast_table(rows, cast=None, colors=None, genders=None,
     return "".join(tbl)
 
 
-_DLG_PAIRS = {"“": "”", "‘": "’", "「": "」", "『": "』"}
+_DLG_PAIRS = {"“": "”", "「": "」", "『": "』"}
 _DLG_OPEN = "".join(_DLG_PAIRS)
 _DLG_CLOSE = "".join(_DLG_PAIRS.values())
 
@@ -1051,7 +1149,7 @@ def write_painted_flat_docx(data, result, out_path, comments=None,
         cast = cast_of.get(title) or {}
         lines_of = {}
         for b in blocks.values():
-            who = str((b or {}).get("pred") or "")
+            who = owner_of(b)
             if who and who != "未定":
                 lines_of[who] = lines_of.get(who, 0) + 1
         # 1 章标题
@@ -1133,13 +1231,13 @@ def _bio_text(row):
 def owner_of(b):
     """一句对白的有效归属：pred 优先，未定就用 suggest。
 
-    「未定」不等于「没有这个人」。判定期为了不出错，把 4737 句（全文一半）留在
-    未定、只给一条 suggest；角色表若只认 pred，这 68 个人就全变成 0 句被筛掉——
-    配音拿到表根本看不见他（用户 12-01 的「艾伦」，4 句台词全在这一档）。
-    漏一个人等于漏一整个声部，比猜错一个说话人严重得多。
+    系统面板（kind=system）永远归「系统」，不能因为判定期给了一个 pred
+    就把它写成某个角色——否则【你使用了…】会变成【德亚…】。
     """
     if not isinstance(b, dict):
         return ""
+    if str(b.get("kind") or "") == "system":
+        return "系统"
     who = str(b.get("pred") or "").strip()
     if who and who != "未定":
         return who
@@ -1347,6 +1445,21 @@ def selftest():
         "blocks": {"2": {"line": 2, "kind": "mixed", "pred": "甲"}}}}}
     c = color_map(result)
     assert c["甲"][0] and len(c["甲"][0]) == 6
+    # 系统面板永远归系统；单引号不是对白起点，双引号里的单引号不截断
+    assert owner_of({"kind": "system", "pred": "德亚"}) == "系统"
+    s1 = "说明你‘死亡回归’的能力没发动。"
+    assert split_dialogue_spans(s1) == [(False, s1)], split_dialogue_spans(s1)
+    s2 = "“你‘死亡回归’的能力来自本能。”"
+    assert split_dialogue_spans(s2) == [(True, s2)], split_dialogue_spans(s2)
+    h1 = flat_dialogue_p(s1, "【甲-男】", "333333", "FFFFFF")
+    assert h1.find("【甲-男】") < h1.find("说明你")
+    # 成品 docx 的每章表格：只改 CV/性别文字，不动表格结构
+    tbl = ('<w:tbl><w:tr><w:tc><w:t>CV</w:t></w:tc>'
+           '<w:tc><w:t>角色名</w:t></w:tc><w:tc><w:t>性别</w:t></w:tc></w:tr>'
+           '<w:tr><w:tc><w:t></w:t></w:tc><w:tc><w:t>甲</w:t></w:tc>'
+           '<w:tc><w:t></w:t></w:tc></w:tr></w:tbl>')
+    nt, ncell = update_cast_tables_xml(tbl, {"甲": "张三"}, {"甲": "男"})
+    assert ncell == 2 and "张三" in nt and ">男<" in nt, (nt, ncell)
     # 前缀：演员、性别、OS 各自可有可无，空的那段整段不出现
     assert label_of("德亚", "张三", "男", False) == "【德亚-张三-男】"
     assert label_of("德亚", "", "男", False) == "【德亚-男】"
@@ -1461,7 +1574,8 @@ def selftest():
         {"chapters": [{"title": "测试", "paragraphs": [
             {"line": 2, "text": "甲开口。", "clean": "甲开口。"}]}]},
         result, src, actors={})
-    assert rewrite_labels_docx(src, A, G) == 1
+    n_rw = rewrite_labels_docx(src, A, G)
+    assert n_rw >= 1, n_rw
     with zipfile.ZipFile(src) as z:
         assert "【甲-张三-男】" in z.read("word/document.xml").decode("utf-8")
     os.remove(src)
