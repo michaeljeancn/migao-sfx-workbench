@@ -548,6 +548,27 @@ class LocalServerBackend:
                     "请在设置里换用非推理模型，或关掉接口的思考模式。")
             return content
         except urllib.error.HTTPError as ex:
+            # 卡密模式的 Key 由服务端按卡下发；上游 401/403 先静默重取一次，
+            # 用新 Key 重试；仍失败才报错（服务端换 Key 时用户无感）。
+            if int(getattr(ex, "code", 0) or 0) in (401, 403) and self.api_key:
+                try:
+                    import settings as _S
+                    new_key = _S.refresh_card_key()
+                except Exception:
+                    new_key = ""
+                if new_key and new_key != self.api_key:
+                    self.api_key = new_key
+                    req2 = urllib.request.Request(
+                        self.url, data=data, headers=self._headers())
+                    try:
+                        with urllib.request.urlopen(req2, timeout=self.timeout) as r:
+                            resp = json.loads(r.read().decode("utf-8"))
+                        msg = resp["choices"][0]["message"]
+                        content = msg.get("content") or ""
+                        if content:
+                            return content
+                    except Exception:
+                        pass
             # HTTPError 是 URLError 的子类，过去被 `except Exception: return "[]"`
             # 一并吞掉：服务挂掉时每片都返回空，下游当成"无配乐"用默认词补齐，
             # 于是照样生成一份看着正常的稿子（实测 502 时整章退化）。这里必须报错。
