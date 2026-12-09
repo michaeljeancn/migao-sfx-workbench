@@ -3136,10 +3136,11 @@ JS = """
         // 有效归属：pred 优先，判定期未定但给了 suggest 的也算这个人。
         // 只认 pred 会让 68 个「台词全在未定档」的角色变成 0 句被筛掉——用户
         // 在画本里明明看到【艾伦-男】说了 4 句，表里却查无此人（12-01）。
-        var bb=bl[ln]||{},p=bb.pred;
+        var bb=bl[ln]||{},p=bb.pred,isSys=bb.kind==='system';
+        if(isSys)p='系统';
         if(!p||p==='未定')p=bb.suggest;
         if(!p||p==='未定')return;
-        var sure=!!(bb.pred&&bb.pred!=='未定');
+        var sure=isSys||!!(bb.pred&&bb.pred!=='未定');
         p=rosterName(p);if(rosterDropped(p))return;
         p=manualCanon(p);
         var r=by[p]||(by[p]={name:p,level:'',desc:'',gender:'',lines:0,sug:0,chapters:0,
@@ -4054,8 +4055,8 @@ JS = """
           if(n&&n!=='未定'&&opts.indexOf(n)<0)opts.push(n);
         });
         if(!opts.length)opts.push('未定');
-        var who=(b.pred&&b.pred!=='未定')?b.pred:
-                ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+        var who=b.kind==='system'?'系统':((b.pred&&b.pred!=='未定')?b.pred:
+                ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定'));
         var full=CASTTEXT[String(ln)]||b.text||'';
         h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
         h.push('<span class="cast-tx tx" data-line="'+ln+'" style="color:'+castColor(who)+'">'+escCast(full)+'</span>');
