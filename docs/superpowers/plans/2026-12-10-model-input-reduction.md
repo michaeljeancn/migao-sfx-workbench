@@ -197,7 +197,7 @@ _M.record(_M.current_stage(), system_text, user_text, ok=True)
 Run: `cd engine && python selftest.py`
 Expected: `总计：172/172 通过`
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**（e8fff54）
 
 ```bash
 git add engine/meter.py engine/local_analyze.py
@@ -245,7 +245,7 @@ Expected: `NameError: metrics_report not defined`
   `baseline_2026-12-10.json` = 现状（349,344 字）。两份都只存数字。
   `metrics_report.render()` 已支持 `sections` 分段对照（自测已覆盖）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**（d7b0452）
 
 ---
 
@@ -294,7 +294,7 @@ Expected: `AssertionError`（名册段超过 400 字）
   但角色判定整体 **-26.8%**（477,538 → 349,344），**未达 ≥40%**。
   未达标的唯一大头是原文片段（209,939 字 = 60%），那是判定本身的输入。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**（371b946）
 
 ---
 
@@ -322,7 +322,7 @@ assert sk[0]["act"] == "" or "皱眉" in sk[0]["act"]
 - [x] **Step 2: 跑测试确认失败** → `NameError`
 - [x] **Step 3: 实现**
 - [x] **Step 4: 跑测试确认通过**
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**（c239d00）
 
 ---
 
@@ -337,7 +337,7 @@ assert sk[0]["act"] == "" or "皱眉" in sk[0]["act"]
 - [x] **Step 3: 实现**：`build_prompt(..., skeleton=None)`，有骨架时用骨架替代 `_frag`
 - [x] **Step 4: 跑测试确认通过**
 - [x] **Step 5: 实测降量**（目标配乐阶段 ≥40%）
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**（c239d00）
 
 ---
 
@@ -351,7 +351,7 @@ assert sk[0]["act"] == "" or "皱眉" in sk[0]["act"]
 - [x] **Step 2: 跑测试确认失败**
 - [x] **Step 3: 实现**：第二遍传 `tone=None` 并加 `brief=True`
 - [x] **Step 4: 跑测试确认通过**
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**（c239d00）
 
 ---
 
@@ -370,7 +370,7 @@ assert sk[0]["act"] == "" or "皱眉" in sk[0]["act"]
 - [x] **Step 3: 跑全部回归** —— `selftest.py` **172/172**、`role_assign.py` 通过、
   `role_alias.py` 通过、`judge._selftest` **61/61**。新增断言「规则 8 已删」
   且「SYS 仍含『拿不准写「未定」』」，防止以后有人把重复项加回去。
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**（44b794b）
 
 ---
 
@@ -391,7 +391,7 @@ assert sk[0]["act"] == "" or "皱眉" in sk[0]["act"]
   「裸人形名词 → 本章唯一同后缀描述」映射**未实现**：现有 `_pn_core` 的
   「特征核相同 = 同一个打扮跨章复用」已经覆盖同后缀归一（`身穿兜帽` / `穿紫袍`），
   实测未出现需要额外映射的真实案例，按最小化变更不新造规则。
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**（283da36）
 
 ---
 
