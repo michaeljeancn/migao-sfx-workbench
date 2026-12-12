@@ -1,0 +1,11 @@
+{
+  "_note": "降量后现状（60 章 dry-run，第 1-60 章）。只含数字，不含原文。",
+  "measured_at": "2026-12-12",
+  "chapters": 60,
+  "source_chars": 162952,
+  "prompt_chars": 349344,
+  "calls": 163,
+  "ratio": 2.14,
+  "avg_chars_per_call": 2143,
+  "sections": {"roster": 33502, "frag": 209939, "rules": 58843, "other": 36465}
+}

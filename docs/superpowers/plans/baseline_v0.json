@@ -1,0 +1,16 @@
+{
+  "_note": "降量前基线（git HEAD f580845 的 engine/role_assign.py 实测，60 章 dry-run）。只含数字，不含原文。",
+  "measured_at": "2026-12-12",
+  "engine": "git HEAD f580845",
+  "chapters": 60,
+  "source_chars": 162952,
+  "prompt_chars": 477538,
+  "calls": 163,
+  "ratio": 2.93,
+  "avg_chars_per_call": 2929,
+  "chars": 477538,
+  "by_stage": {
+    "角色判定": {"calls": 163, "chars": 477538}
+  },
+  "sections": {"roster": 123717, "frag": 209939, "rules": 96822, "other": 36465}
+}
