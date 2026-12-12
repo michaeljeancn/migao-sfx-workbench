@@ -24,6 +24,7 @@
 import bisect
 import io
 import json
+import meter
 import os
 import re
 
@@ -420,14 +421,18 @@ _PEER_NAME = re.compile("^([\u4e00-\u9fa5]{2,4})(%s)$"
                         % "|".join(_PEER_RANK + _PEER_OFFICE))
 
 
-def bind_structural(result, table=None):
+def bind_structural(result, table=None, data=None):
     """结构归一：同一个人的几种**写法**，不靠语义就能确定的两种。
 
       ① 西式全名——短名是长名带中点/句点的前半段（亚伯 ⊂ 亚伯.杜瓦尔）；
       ② 称谓前缀——去掉「魔女/大祭司/伯爵…」后剩下的名字也在表里。
+      ③ 同专名的爵位／职务互换（帕林子爵 = 帕林首相）。
+      ④ 专属称号——原文写过「紫塔之主阿道夫」这种**称号紧贴人名**的，
+         称号就是那个人的头衔（给了 data 才做，要回原文找证据）。
+
     「国王」与「国王管家」不合并：前缀不是称谓，可能是两个人。
 
-    这两条原在 `role_assign._merge_aliases` 里直接改数据，现在改成写进对应表，
+    这几条原在 `role_assign._merge_aliases` 里直接改数据，现在改成写进对应表，
     由 `Table.canon` 统一应用——合并只留一处真源，用户手改的那条才不会被盖。
     """
     table = table or Table(None)
@@ -442,6 +447,7 @@ def bind_structural(result, table=None):
         return []
     names = set(cnt)
     out = []
+    tower = _tower_owner(data, names) if data else {}
     for n in sorted(names):
         target, why = None, ""
         for m in sorted(names):
@@ -471,9 +477,49 @@ def bind_structural(result, table=None):
                     if mix and cnt.get(m, 0) > cnt.get(n, 0):
                         target, why = m, "同专名的爵位与职务"
                         break
+        if not target:
+            # ④ 专属称号：原文写过「紫塔之主阿道夫」→ 称号就是阿道夫的头衔。
+            #    只在**称号后紧贴的唯一人名**时才成立（见 _tower_owner）。
+            if n in tower:
+                target, why = tower[n], "专属称号"
         if target and table.bind(n, target, why=why, src="auto"):
             out.append((n, target, why))
     return out
+
+
+# 「X之主」这类专属称号：只有塔主/领主这种全书唯一的头衔才够格，
+# 「老板」「队长」不算——那些是通用称谓，交给 _TITLE_PRE。
+_OWNER_TITLE = re.compile(r"^[一-龥]{1,2}之主$")
+
+
+def _tower_owner(data, names):
+    """从原文找「称号紧贴人名」的唯一对应：{称号: 人名}。
+
+    判定很窄，只有三种证据同时满足才认：
+      ① 原文出现过「称号 + 人名」紧邻（中间无「的」等结构词）；
+      ② 这本书里该称号只接这一个名字（接了两个以上就不唯一，不认）；
+      ③ 那个人名本身在角色表里出现过（是判定出来的实体）。
+    这样「作为黑塔之主的弟子，德亚…」不会被当成「德亚就是黑塔之主」。
+    """
+    if not data:
+        return {}
+    corpus = _corpus_text(data)
+    if not corpus:
+        return {}
+    hit, who = {}, {}
+    for title in names:
+        if not _OWNER_TITLE.match(title):
+            continue
+        for m in re.finditer(re.escape(title) + "([一-龥]{2,6})", corpus):
+            tail = m.group(1)
+            for L in range(len(tail), 1, -1):
+                if tail[:L] in names and tail[:L] != title:
+                    hit.setdefault(title, set()).add(tail[:L])
+                    break
+    for title, owners in hit.items():
+        if len(owners) == 1:
+            who[title] = next(iter(owners))
+    return who
 
 
 # ======================= 原文错字／异写 =======================
@@ -1646,7 +1692,11 @@ def feature_merge(data, result, table=None, backend=None, max_alias=40,
                 r = stats.setdefault(n, {"chs": set(), "lines": 0})
                 if i:
                     r["chs"].add(i)
-                r["lines"] += 1
+                # 台词数只数**系统自己判出来的块**。source='人工' 是用户改过的
+                # 旧结论，拿它凑台词量会把「小男孩」这种只有人工标注的代称
+                # 抬成「台词 >5 的正常配角」，从此进不了候选（用户 12-10）。
+                if str((b or {}).get("source") or "") != "人工":
+                    r["lines"] += 1
     if not stats:
         return {"merged": 0, "pairs": 0}
     # 真名候选：出现过、且不是「纯描述」的称呼
@@ -1722,25 +1772,30 @@ def feature_merge(data, result, table=None, backend=None, max_alias=40,
             ctx_b = gram_cache.get(b)
             if ctx_b is None:
                 ctx_b = gram_cache[b] = _role_ctx(data, b, 4, result, back=6)
-            # 性别对冲：A 的称呼写明「男人」，B 的上下文通篇「她」「公主」，
-            # 这不是同一个人。实测「手持巨剑的男人」（与血腥公主对峙的小队
-            # 首领）被并给「伊莎玛拉.银心」——原文「不管是血腥公主还是手持
-            # 巨剑的男子」明摆着两个人，共享词却全是「血腥/长剑」这类同场景
-            # 词：同一场对峙里，两个人的描写当然重叠。
+            # 性别对冲：**只降分、不否决**（用户 12-10）。作者会写「少女…
+            # 我是男的啊」，往后又变回女的（伪装／双生／笔误）；把它当否决票
+            # 会把整条真线索掐死（银发少女／小男孩／高等精灵就是这么断的）。
+            # 反问：从前这里 `continue`，实测「手持巨剑的男人」曾并给
+            # 「伊莎玛拉.银心」——那是**共享词本身太泛**（血腥/长剑全是同场景
+            # 词），靠降分排序 + 让模型看原文来挡，不靠一刀切。
             sa = _sex_word(a)
+            sex_clash = False
             if sa:
                 sb = _ctx_sex(ctx_b)
                 if sb and sb != sa:
-                    continue
+                    sex_clash = True
             gb = _bigrams(ctx_b)
             rare = _rare_shared(ga & gb, corpus)
             if len(rare) < 2:
                 continue                  # 没有两个以上的稀有共同词，不用问模型
+            score = len(rare) - (2 if sex_clash else 0)
             cands.append({"to": b, "gap": fb - last,
                           "shared": [g for g, _n in rare[:6]],
-                          "score": len(rare)})
+                          "score": max(1, score), "sex": sex_clash})
         if cands:
-            cands.sort(key=lambda x: (-x["score"], x["gap"]))
+            # 性别不一致的排在同分候选之后，但不剔除
+            cands.sort(key=lambda x: (-x["score"], 1 if x.get("sex") else 0,
+                                      x["gap"]))
             aliases.append({"alias": a, "first": first, "last": last,
                             "cands": cands[:max_cand]})
     # 先剔掉问过的，再截断。反过来的话名额会被旧记录占满——实测全书 57 条
@@ -1768,6 +1823,7 @@ def feature_merge(data, result, table=None, backend=None, max_alias=40,
                     '{"pick": 编号}；都不是就输出 {"pick": 0}。')
         user = "\n".join(body)
         try:
+            meter.begin("角色合并")
             raw = backend.complete(
                 "你是小说角色比对器。只判断两段描写是否指同一个人，不猜。只输出 JSON。",
                 user)
@@ -1805,7 +1861,7 @@ def resolve(result, data, table=None, save=False, structural=True,
     table = table or Table(None)
     stats = {"bound": 0, "kept": 0, "blocked": 0, "user": 0}
     if structural:
-        stats["structural"] = len(bind_structural(result, table))
+        stats["structural"] = len(bind_structural(result, table, data=data))
     if variants:
         vst = bind_variants(result, data, table)
         stats["variant"] = vst["auto"]
@@ -2125,6 +2181,37 @@ def selftest():
     tp2 = Table(None)
     bind_structural(_peer_res("哈德逊公爵", "哈德逊公爵", "哈德逊伯爵"), tp2)
     assert tp2.canon("哈德逊伯爵") == "哈德逊伯爵", tp2.aliases
+    # ⑥c 「称号之主 + 人名」紧邻：原文写「紫塔之主阿道夫」「白塔之主梅薇丝」
+    #     「邪龙之主莫尔万托斯」——称号是**唯一**的那个人的头衔，不是称呼前缀。
+    #     只有「原文里出现过 称号+该名」才算数，不能凭字面把「黑塔之主」并给
+    #     德亚（他是黑塔之主的弟子，本人不是黑塔之主）。12-10 实测：
+    #     我就是大灾变！里白塔之主/紫塔之主/邪龙之主/黑塔之主 各有唯一人名。
+    def _tower_res(text, *names):
+        blk = {str(i): {"pred": n, "suggest": n} for i, n in enumerate(names, 1)}
+        return ({"chapters": [{"title": "第一章", "paragraphs": [
+            {"line": i, "kind": "narration", "text": t,
+             "action_text": t, "speech_text": ""} for i, t in enumerate(text, 1)]}]},
+            {"chapters": {"第一章": {"cast": [], "blocks": blk}}})
+    _d, _r = _tower_res(
+        ["紫塔之主阿道夫笑呵呵的道。", "阿道夫在看书。", "紫塔之主翻动奇物。"],
+        "阿道夫", "阿道夫", "紫塔之主")
+    t3 = Table(None)
+    bind_structural(_r, t3, data=_d)
+    assert t3.canon("紫塔之主") == "阿道夫", t3.aliases
+    # 反例：弟子不是本人——原文从没写过「黑塔之主德亚」
+    _d2, _r2 = _tower_res(
+        ["作为黑塔之主的弟子，德亚就是这座塔的半个主人。", "德亚点了点头。"],
+        "德亚", "黑塔之主")
+    t4 = Table(None)
+    bind_structural(_r2, t4, data=_d2)
+    assert t4.canon("黑塔之主") == "黑塔之主", t4.aliases
+    # 反例：同一个称号在原文里接了两个名字 → 称号不唯一，不并
+    _d3, _r3 = _tower_res(
+        ["紫塔之主阿道夫笑道。", "紫塔之主雷蒙德也笑了。"],
+        "阿道夫", "雷蒙德", "紫塔之主")
+    t5 = Table(None)
+    bind_structural(_r3, t5, data=_d3)
+    assert t5.canon("紫塔之主") == "紫塔之主", t5.aliases
 
     # ⑦ 原文错字：只认同字换位与同音，读音不同的一律不碰
     assert variant_evidence("卡尔米", "卡米尔") == "同字换位"
@@ -2447,9 +2534,85 @@ def selftest():
     feature_merge(d16, r16, t17, backend=_BE0())
     assert feature_merge(d16, r16, t17, backend=_BE0())["pairs"] == 0
 
+    # ⑰ 性别只是辅助证据，不是否决票（用户 12-10）：作者常写「少女…我是男的」
+    #     再往后又变回女的（伪装／双生／笔误），性别对冲只降分、不拦。
+    #     从前这里 `continue`，与「同章并存」一起把银发少女／小男孩／高等精灵
+    #     这条真线索整条掐死。
+    ps18 = [{"line": 1, "kind": "narration",
+             "text": "那是一个个子娇小，有着一头银白色长发的萝莉少女。",
+             "action_text": "那是一个个子娇小，有着一头银白色长发的萝莉少女。",
+             "speech_text": ""},
+            {"line": 2, "kind": "dialogue", "text": "“这里是世界追忆。”",
+             "action_text": "“这里是世界追忆。”",
+             "speech_text": "“这里是世界追忆。”"}]
+    ps19 = [{"line": 10, "kind": "narration",
+             "text": "有着一头华丽银白色长发的少年，少年轻轻撩开发丝。",
+             "action_text": "有着一头华丽银白色长发的少年，少年轻轻撩开发丝。",
+             "speech_text": ""},
+            {"line": 11, "kind": "dialogue", "text": "“我是男的啊。”",
+             "action_text": "“我是男的啊。”", "speech_text": "“我是男的啊。”"},
+            {"line": 12, "kind": "narration", "text": "少年神色平静。",
+             "action_text": "少年神色平静。", "speech_text": ""}]
+    d18 = {"chapters": [{"title": "第一章", "paragraphs": ps18},
+                        {"title": "第二章", "paragraphs": ps19}]}
+    r18 = {"chapters": {
+        "第一章": {"cast": [{"name": "银发少女"}], "blocks": {"2": {"pred": "银发少女"}}},
+        "第二章": {"cast": [{"name": "乖乖女"}], "blocks": {"11": {"pred": "乖乖女"}}}}}
+    be18 = _BE()
+    t18 = Table(None)
+    feature_merge(d18, r18, t18, backend=be18)
+    assert be18.asked and "银发少女" in be18.asked[0], be18.asked
+
+    # ⑱ 台词数只数**机器判出来的块**。真实数据（我就是大灾变！）里，
+    #     「小男孩」第 19/20/29 章共 27 块，其中 23 块 source='人工'——这是
+    #     用户手工改的旧结论，不是书里这个称呼自身的台词量。用它们凑出
+    #     「台词 >5 的正常配角」，`feature_merge` 就把「小男孩」当成真配角
+    #     挡在门外，和「高等精灵」（第 33 章）永远接不上（用户 12-10）。
+    #
+    #     为什么包含「未定/延续/接续/后接/待定」：这些是**跑模型之前**就地
+    #     推出来的，属于系统自己的判断，书里确实有这么多句归到这个名字下。
+    #     只排除 source='人工'——它来自用户，用户改过之后系统再没法自己看。
+    def _one_ch(res_row):
+        return {"chapters": {"第一章": {"cast": [], "blocks": res_row}}}
+    ps21 = [{"line": 1, "kind": "narration",
+             "text": "那个银白色长发的男孩站在门口，发丝垂到腰际。",
+             "action_text": "那个银白色长发的男孩站在门口，发丝垂到腰际。",
+             "speech_text": ""}]
+    for k in range(2, 10):
+        ps21.append({"line": k, "kind": "dialogue", "text": "“第%d句。”" % k,
+                     "action_text": "“第%d句。”" % k, "speech_text": "“第%d句。”" % k})
+    d21 = {"chapters": [{"title": "第一章", "paragraphs": ps21},
+                        {"title": "第二章", "paragraphs": [
+                            {"line": 20, "kind": "narration",
+                             "text": "银白色长发垂到腰际，那位精灵少年抬起头。",
+                             "action_text": "银白色长发垂到腰际，那位精灵少年抬起头。",
+                             "speech_text": ""},
+                            {"line": 21, "kind": "dialogue", "text": "“是我。”",
+                             "action_text": "“是我。”", "speech_text": "“是我。”"}]}]}
+    r21 = {"chapters": {
+        "第一章": {"cast": [], "blocks": {
+            str(k): {"pred": "小男孩", "source": "人工"} for k in range(2, 10)}},
+        "第二章": {"cast": [{"name": "高等精灵"}],
+                 "blocks": {"21": {"pred": "高等精灵", "source": "未定"}}}}}
+    be21 = _BE()
+    t21 = Table(None)
+    feature_merge(d21, r21, t21, backend=be21)
+    assert be21.asked and "小男孩" in be21.asked[0], ("人工块不该抬高台词数", be21.asked)
+    assert t21.canon("小男孩") == "高等精灵", t21.aliases
+    # 反例仍然要挡：8 句都是系统自己判的 → 这是真配角，不是待认的代称
+    r21b = {"chapters": {
+        "第一章": {"cast": [], "blocks": {
+            str(k): {"pred": "小男孩", "source": "未定"} for k in range(2, 10)}},
+        "第二章": {"cast": [{"name": "高等精灵"}],
+                 "blocks": {"21": {"pred": "高等精灵", "source": "未定"}}}}}
+    be21b = _BE()
+    t21b = Table(None)
+    feature_merge(d21, r21b, t21b, backend=be21b)
+    assert not be21b.asked, ("系统判出 8 句的是正常配角", be21b.asked)
+
     print("role_alias selftest: 通过（描述指称/自称/对应表/反证/结构归一/"
           "原文错字/同位声明/待定角色表/候选证据/纯泛称剔除/身份前缀/唯一指代/"
-          "跨章特征合并/端到端）")
+          "跨章特征合并/性别不否决/人工块不构成反证/端到端）")
 
 
 if __name__ == "__main__":

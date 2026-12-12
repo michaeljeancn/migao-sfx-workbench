@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -366,13 +367,33 @@ class EngineError(RuntimeError):
     pass
 
 
-def run_stage(argv, st, stage, pct_from, pct_to, heartbeat=True, extra_env=None):
-    """跑一个子进程，输出逐行进状态文件；非 0 退出即抛错。"""
+def _metrics_tmp():
+    """给子进程用的临时指标文件路径（每次跑一个新的，避免读到上次残留）。"""
+    import tempfile
+    fd, p = tempfile.mkstemp(prefix="migao_metrics_", suffix=".json")
+    os.close(fd)
+    try:
+        os.remove(p)      # mkstemp 建了个空文件；让子进程自己写真的
+    except OSError:
+        pass
+    return p
+
+
+def run_stage(argv, st, stage, pct_from, pct_to, heartbeat=True, extra_env=None,
+              metrics_out=None):
+    """跑一个子进程，输出逐行进状态文件；非 0 退出即抛错。
+
+    metrics_out 给了就设 MIGAO_METRICS_OUT，子进程退出前把 meter 计数
+    写到该文件；本函数在子进程结束后把它并进父进程的 meter——
+    子进程的计数在父进程内存里是看不见的（「初步分析」这一列全靠它）。
+    """
     st.flush(force=True, stage=stage, pct=pct_from, detail="")
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
+    if metrics_out:
+        env["MIGAO_METRICS_OUT"] = metrics_out
     # 密钥走环境变量而不是命令行：命令行参数在任务管理器里能看见。
     for k, v in (extra_env or {}).items():
         if v:
@@ -419,6 +440,17 @@ def run_stage(argv, st, stage, pct_from, pct_to, heartbeat=True, extra_env=None)
             th.join(timeout=1.0)
         child.stdout.close()
     rc = child.wait()
+    if metrics_out:
+        # 子进程崩了不会有文件，merge 内部静默跳过——少一列好过整步失败。
+        try:
+            import meter as _M
+            _M.merge(metrics_out)
+        except Exception:
+            pass
+        try:
+            os.remove(metrics_out)
+        except OSError:
+            pass
     if rc != 0:
         tail = " / ".join(st.lines[-3:])
         raise EngineError("%s 失败（退出码 %s）：%s" % (stage, rc, tail or "看日志"))
@@ -1086,27 +1118,14 @@ def _resolve_llm(st, quiet=False, force_local=False):
         port = 8080
 
     say("正在启动本地模型（%s）…" % os.path.basename(gguf))
-    log_path = os.path.join(HERE, "_llm_server.log")
-    try:
-        logf = open(log_path, "ab")
-        # 上下文 8192 与手动 `serve.py 4b` 对齐：4B 判一章要带基调上下文 + 候选批次，
-        # 4096 在长章（对白密集）里会截断，判断层拿不到结尾就该删的段落。
-        _LLM_PROC = subprocess.Popen(
-            [exe, "-m", gguf, "--host", "127.0.0.1", "--port", str(port),
-             "-ngl", "99", "-c", "8192", "-np", "1"],
-            cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT)
-    except Exception as e:
-        say("启动模型服务失败（%s），改用规则模式" % e)
-        return "off", None, "", "", 0
-    for _ in range(180):
-        time.sleep(1)
-        if _llm_alive(endpoint, timeout=1.0):
-            say("模型服务已就绪")
-            return "local", endpoint, "local", "", 400
-        if _LLM_PROC.poll() is not None:
-            say("模型服务启动后退出，改用规则模式（详见 _llm_server.log）")
-            return "off", None, "", "", 0
-    say("等待模型服务超时，改用规则模式")
+    # 启动走统一降级链：端口被占 → 自动顺延；GPU 不可用 → 自动退纯 CPU。
+    # 两条都在 `_launch_llm_with_fallback` 里，且每次降级都写进状态栏，
+    # 不让用户在「换了显卡的老电脑」上看到「装好了却一直走规则模式」。
+    _LLM_PROC, ep = _launch_llm_with_fallback(
+        exe, gguf, port, timeout_s=180, st=st)
+    if _LLM_PROC is not None and ep:
+        return "local", ep, "local", "", 400
+    say("本地模型启动失败（GPU 与 CPU 都没起来），改用规则模式")
     return "off", None, "", "", 0
 
 
@@ -1278,7 +1297,8 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
             st.flush(force=True, stage=_stage_deep, pct=SPAN["analyze"][0])
             try:
                 run_stage(server_argv, st, _stage_deep,
-                          *SPAN["analyze"], extra_env=child_env)
+                          *SPAN["analyze"], extra_env=child_env,
+                          metrics_out=_metrics_tmp())
             except Exception as e:
                 st.push("模型分析失败（%s）" % e)
                 # 云端跑到一半失败：先试本地 4B，有就继续跑完，不直接掉到规则。
@@ -1301,7 +1321,8 @@ def ensure_md(proj, src_path, pdir, st, limit_lines=0, md_name="建议文档.md"
                     st.flush(force=True, stage=_stage_deep, pct=SPAN["analyze"][0])
                     try:
                         run_stage(retry_argv, st, _stage_deep,
-                                  *SPAN["analyze"], extra_env={})
+                                  *SPAN["analyze"], extra_env={},
+                                  metrics_out=_metrics_tmp())
                         ok = True
                     except Exception as e2:
                         st.push("本地 4B 也没跑通（%s）" % e2)
@@ -1343,6 +1364,177 @@ def _llm_alive(endpoint="http://127.0.0.1:8080/v1", timeout=1.2):
             return 200 <= int(getattr(r, "status", 0) or 0) < 300
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------- 本地模型启动
+# 用户在别的电脑上装完即用，不能因为他换了显卡 / 8080 被占用就起不来。
+# 两条降级必须自动完成，且**不许静默**：每次降级都往状态栏写一行，用户能看见。
+
+_LLM_CTX = 8192                  # 与 serve.py 默认 -c 对齐，避免两条路结果不一致
+_LLM_PORT_SPAN = 6               # 8080 起往后找几个，找满仍不行才放弃
+
+
+def _llm_ctx():
+    """本地模型上下文长度。与 `serve.py` 的 `-c` 默认值必须一致。"""
+    try:
+        return int(os.environ.get("MIGAO_LLM_CTX") or _LLM_CTX)
+    except ValueError:
+        return _LLM_CTX
+
+
+def _llm_start_port():
+    """起始端口：环境变量优先，否则 8080。只影响「自己拉起」，不影响「连已有服务」。"""
+    ep = os.environ.get("MIGAO_LLM_ENDPOINT") or ""
+    try:
+        return int(urllib.parse.urlparse(ep).port or 8080)
+    except Exception:
+        return 8080
+
+
+def _port_is_free(port, host="127.0.0.1"):
+    """端口是否真的能拿来 bind。用 bind 探，不用 connect 探。
+
+    这里踩过一个真坑：早先用 connect 探活，把「连接超时」也当成空闲。Windows 上
+    某进程 bind+listen 却不 accept（backlog 塞满）时，connect 一定超时，于是引擎
+    判定端口为空、再用 SO_REUSEADDR 抢占同一端口起服务；流量被原进程抢走，
+    `_llm_alive` 永远 false，白等两轮 180 秒后退成规则模式。
+    实测三种形态（只 bind / 正常 listen / listen 不 accept）：bind 全都返回
+    10048「已被占用」，connect 有两种会超时误判。故 bind 是唯一可靠判据。
+    """
+    s = socket.socket()
+    try:
+        s.bind((host, int(port)))
+        return True                        # 绑得上 = 真空闲
+    except OSError:
+        return False                       # 10048/10013 都算被占
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def _llm_candidate_ports(start=None):
+    """端口候选表：起始端口在前，其后依次顺延，用于 8080 被占用时自动换。
+
+    不用 os.bind 试占：Windows 上这里没有 SO_REUSEADDR 语义，绑定能成功但服务
+    真正 listen 时才报错，等于制造「看着有空其实不能用」的假阳性。直接 connect
+    探活最准：连得上就是有人真的在听。
+    """
+    base = int(start if start is not None else _llm_start_port())
+    out, seen = [], set()
+    for i in range(max(1, _LLM_PORT_SPAN)):
+        p = base + i
+        if p in seen or p > 65535:
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
+def _pick_port(ports):
+    """挑第一个空闲端口；全被占返回 None（调用方据此报错，而不是硬起失败）。"""
+    for p in ports:
+        if _port_is_free(p):
+            return p
+    return None
+
+
+def _llm_server_cmd(exe, gguf, port, gpu=True):
+    """构造 llama-server 参数。gpu=False 时纯 CPU 推理。
+
+    GPU 参数是**唯一**在两次尝试间变化的东西：模型、端口、上下文、槽数必须完全
+    一致，否则「降级后行为不同」根本没法对照。
+
+    `-rea off` 与 `serve.py` 必须一致：Qwen3.5 是混合思考模型，不关思考时它会把
+    token 全烧在 reasoning_content 上，正文回来是空串，判断层一条裁定都解析不到。
+    此前这段只写在 serve.py 里、引擎自动拉起时漏了——手动起能跑、自动起却全空，
+    正是「同一台机器两种结果」的来源。
+    """
+    cmd = [exe, "-m", gguf, "--host", "127.0.0.1", "--port", str(port),
+           "-ngl", ("99" if gpu else "0"), "-c", str(_llm_ctx()), "-np", "1"]
+    if os.path.basename(gguf).startswith("Qwen3.5"):
+        cmd += ["-rea", "off"]
+    return cmd
+
+
+def _launch_llm_with_fallback(exe, gguf, start_port, timeout_s=180, st=None, _fake=None):
+    """拉起本地模型，带两条自动降级。返回 (proc, endpoint)；失败 (None, "")。
+
+    1. **端口被占** → 顺延下一个空闲端口，并在状态栏说明换了哪个。
+    2. **GPU 启动失败** → 用 `-ngl 0` 纯 CPU 重试一次。这是老显卡 / 集显机器的
+       唯一生路：仓库里的 runtime 是 Vulkan 版，显卡不支持就会在加载时退出，
+       此前没有任何回退，用户看到的就是「装好了却永远走规则模式」。
+
+    _fake 仅供测试：给一个假启动器路径，验证降级链本身跑得对。
+    """
+    def say(msg):
+        if st is not None:
+            try:
+                st.push(msg)
+            except Exception:
+                pass
+
+    ports = _llm_candidate_ports(start_port)
+    port = _pick_port(ports)
+    if port is None:
+        say("本地模型：端口 %s 全被占用，无法启动服务" % ports[0])
+        return None, ""
+    if port != ports[0]:
+        say("本地模型：端口 %d 已被占用，改用 %d" % (ports[0], port))
+
+    log_path = os.path.join(HERE, "_llm_server.log")
+    endpoint = "http://127.0.0.1:%d/v1" % port
+    cwd = os.path.dirname(os.path.abspath(exe)) if exe else HERE
+
+    for gpu in (True, False):
+        cmd = _llm_server_cmd(exe, gguf, port, gpu=gpu)
+        if _fake:
+            # 测试：用 python + 假脚本，脚本里按 -ngl 的值决定成功还是失败
+            cmd = [sys.executable, _fake_script_of(_fake)] + cmd[1:]
+        label = "GPU(Vulkan)" if gpu else "纯 CPU"
+        say("本地模型：正在启动（%s，端口 %d）…" % (label, port))
+        try:
+            # Popen 会把 fd 复制给子进程，父进程随后关掉自己的句柄不影响它继续写日志；
+            # 用 with 保证不泄漏（每次降级都开一次，漏了就是两个句柄）。
+            with open(log_path, "ab") as logf:
+                proc = subprocess.Popen(cmd, cwd=cwd, stdout=logf,
+                                        stderr=subprocess.STDOUT)
+        except Exception as e:
+            say("本地模型：启动进程失败（%s）" % e)
+            return None, ""
+        t0 = time.time()
+        while time.time() - t0 < timeout_s:
+            time.sleep(1)
+            if _llm_alive(endpoint, timeout=1.0):
+                say("本地模型：已就绪（%s，端口 %d）" % (label, port))
+                return proc, endpoint
+            if proc.poll() is not None:
+                break
+        # 没起来 / 中途退出：收尸，不准留僵尸进程占端口
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=8)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        if gpu:
+            say("本地模型：GPU 启动失败（显卡不支持 Vulkan 或驱动异常），"
+                "自动改用纯 CPU 重试——会明显变慢，但能跑完")
+        else:
+            say("本地模型：纯 CPU 也启动失败，详见 _llm_server.log")
+    return None, ""
+
+
+def _fake_script_of(_fake):
+    """测试辅助：_fake 传的是 {'script': '...'} 的 JSON，取脚本路径。"""
+    try:
+        return (json.loads(_fake) if isinstance(_fake, str) else _fake).get("script", "")
+    except Exception:
+        return ""
 
 
 def _llm_target(st, quiet=False):
@@ -1856,9 +2048,28 @@ def step_cast(ctx, st):
     scope = None if _want_all else list(range(min(_nch, len(data["chapters"]))))
     scope_titles = ([c["title"] for c in data["chapters"]] if scope is None
                     else [data["chapters"][i]["title"] for i in scope])
-    if cached and cached.get("fp") == fp and (cached.get("scope") or []) == scope_titles:
+    # 旧版规则判的缓存也直接命中：版本升级不等于「用户要求重判」。
+    # 只有原文变了（fp 不符）或判章范围变了才重算；要按新规则重判，
+    # 由用户自己在页面点「重判全书」（settings.cast_force=true 一次性生效）。
+    _force = bool((_set or {}).get("cast_force"))
+    if _force:
+        # 一次性开关：决定重算的这一刻就清掉，不等跑完——否则中途失败会在
+        # 之后每次跑角色确认时都重算全书一遍。
+        _set.pop("cast_force", None)
+        proj["settings"] = _set
+        try:
+            write_json(os.path.join(pdir, "项目.json"), proj)
+        except Exception:
+            pass
+    if (cached and not _force and cached.get("fp") == fp
+            and (cached.get("scope") or []) == scope_titles):
         result = cached
-        st.push("命中既有角色判定（原文未变，不重算）")
+        _ver = str(cached.get("version") or "")
+        if _ver and _ver != str(RA.VERSION):
+            st.push("沿用上一版规则（v%s）判的角色结果（当前规则 v%s）；"
+                    "要按新规则重判，点「角色确认」页的「重判全书」" % (_ver, RA.VERSION))
+        else:
+            st.push("命中既有角色判定（原文未变，不重算）")
     else:
         # 角色判定也要能用模型：应用自己把本地模型拉起来，用户不需要先开终端。
         # 找不到模型就退回规则 + 回合推断，流程照走，只是预选少一些。

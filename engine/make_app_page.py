@@ -1221,6 +1221,7 @@ MIDPANES = """  </div>
   <div class="pane-foot" id="castFoot">
     <div class="foot-note" id="castFootNote">确认完点右边保存；保存后进入下一步，逐句看对白归谁。</div>
     <div class="foot-acts">
+      <button class="foot-link" id="castRebuild" hidden>重判全书</button>
       <button class="btn btn-primary" id="castNext">保存，下一步：样章对白检查</button>
     </div>
   </div>
@@ -2911,6 +2912,8 @@ JS = """
       btn.hidden=!on;
       if(save)save.hidden=on;
       if(next)next.hidden=on;
+      var rb=document.getElementById('castRebuild');
+      if(rb)rb.hidden=on||!CAST;
       if(note){
         if(on)note.textContent='改完点上方「同步到文稿」；同步完成后可以继续下一步。';
         else if(typeof paintCastFoot==='function')paintCastFoot();
@@ -4061,6 +4064,10 @@ JS = """
         if(!opts.length)opts.push('未定');
         var who=b.kind==='system'?'系统':((b.pred&&b.pred!=='未定')?b.pred:
                 ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定'));
+        // 角色表用 manualCanon 应用了手工合并，对白检查从前不用，同一句在
+        // 角色表里叫「高等精灵」、在对白检查里还叫「小男孩」——用户以为手工
+        // 合并被重判盖掉了（12-10）。显示层统一走同一张表。
+        if(who!=='未定'&&who!=='系统')who=manualCanon(who)||who;
         var full=CASTTEXT[String(ln)]||b.text||'';
         h.push('<div class="cast-line"><span class="ln">L'+ln+'</span>');
         h.push('<span class="cast-tx tx" data-line="'+ln+'" style="color:'+castColor(who)+'">'+escCast(full)+'</span>');
@@ -4104,6 +4111,9 @@ JS = """
       var now=(who==='音效'?'未定':who);
       var was=(b.pred&&b.pred!=='未定')?b.pred:
               ((b.suggest&&b.suggest!=='未定')?b.suggest:'未定');
+      // 框里显示的是合并后的名字，数据里还是旧名；两边先折到同一张表再比，
+      // 否则用户没动过也会被当成「人工改过」，把干净的建议标成人工（12-10）。
+      if(was!=='未定'&&was!=='系统')was=manualCanon(was)||was;
       b.pred=now;
       if(now!==was){b.source='人工';CAST_DIRTY=true;}
       syncLineRole(ln,who);
@@ -4339,8 +4349,18 @@ JS = """
     // 以前两条都用 id=castFootNote，getElementById 只命中第一个，对白页那条永远不变。
     var el=document.getElementById('castFootNote'),el2=document.getElementById('castLineFootNote');
     var g=document.getElementById('castGen');
+    var rb=document.getElementById('castRebuild');
     if(!el)return;
+    // 规则升级不再自动作废缓存（12-12 用户定）：判不判这本书由用户自己点。
+    // 有判定结果就在页脚露「重判」入口，要不要按新规则重跑由用户决定。
     var partial=!!(PROJ&&PROJ.cast_all!==true);
+    if(rb){
+      // 只判了样章时对白页已经有「全书角色还没判 · 现在判完」，那是同一件事，
+      // 角色页不再重复放一个重判入口。同步按钮出现时也收起来（同步会先整份保存）。
+      var syncOn=!!(document.getElementById('roleSync')&&!document.getElementById('roleSync').hidden);
+      rb.hidden=!(CAST&&!partial)||syncOn;
+      rb.textContent='重判全书'+(CAST&&CAST.version?('（当前结果 v'+CAST.version+'）'):'');
+    }
     var n=(CAST&&CAST.scope&&CAST.scope.length)||0;
     if(el)el.textContent='确认完点右边保存；保存后进下一步，逐句看对白归谁。';
     if(partial){
@@ -4364,6 +4384,22 @@ JS = """
     (PROJ?writeProjectFile():Promise.resolve()).then(function(){runJob('cast');})
       .catch(function(){runJob('cast');});
   }
+  function castRebuildAll(){
+    // 规则升级后要按新规则重判：写一次 cast_force，引擎跑完自己把它清掉，
+    // 免得以后每次跑角色确认都重算全书。原文没变时缓存照常可用，只有点了这里才重算。
+    if(JOB.busy&&JOB.step==='cast'){stat('角色判定正在跑，等它结束再点','var(--warn)');return;}
+    if(!PROJ){stat('先建一个项目','var(--warn)');return;}
+    if(!CAST){stat('还没有角色判定结果，直接点「现在判完」就行','var(--warn)');return;}
+    var n=Object.keys((CAST&&CAST.chapters)||{}).length;
+    if(!confirm('按当前规则把全书重新判一遍？\\n共 '+n+' 章，要跑一阵；你改过的角色名、演员、性别、小传都会保留，只重算每句对白归谁。'))return;
+    PROJ.settings=PROJ.settings||{};
+    PROJ.settings.cast_scope='all';
+    PROJ.settings.cast_force=true;
+    writeProjectFile().then(function(){runJob('cast');})
+      .catch(function(){runJob('cast');});
+  }
+  var castRebuildBtn=document.getElementById('castRebuild');
+  if(castRebuildBtn)castRebuildBtn.onclick=castRebuildAll;
   var _csc=document.getElementById('castSelClose');
   if(_csc)_csc.onclick=closeCastSel;
   var _csp=document.getElementById('castSelPop');
