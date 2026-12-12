@@ -883,6 +883,40 @@ def run_identity_gates():
 
     got3, conf3, why3 = sc2.resolve("大王子", 8)
     check("裸头衔不成条目", got3 is None, got3.display() if got3 else None)
+
+    # 假扮：引导语写黑袍人，台词自称德亚，不能把对白改记到德亚名下。
+    L3 = RI.Ledger()
+    a = L3.new("德亚", 1)
+    L3.rename(a, "德亚")
+    L3.new("黑袍人", 2)
+    sc3 = RI.ChapterScan(L3, "第X章 测试", ["德亚", "黑袍人"])
+    paras = [{"line": 3, "kind": "narration", "clean": "黑袍人压低声音道。",
+              "action_text": "黑袍人压低声音道", "text": "黑袍人压低声音道。"},
+             {"line": 4, "kind": "dialogue", "clean": "“我叫德亚。”",
+              "action_text": "", "speech_text": "我叫德亚。", "text": "“我叫德亚。”"}]
+    blocks = {4: {"line": 4, "kind": "dialogue", "speech_text": "我叫德亚。"}}
+    sc3.scan(paras, blocks)
+    rec = sc3.by_line.get(4) or {}
+    check("假扮：仍归说话人", rec.get("entry") is not None and
+          rec["entry"].display() == "黑袍人",
+          rec["entry"].display() if rec.get("entry") else None)
+    check("假扮：不判确定", rec.get("conf") != "确定", rec.get("conf"))
+    check("假扮：记下自称", rec.get("claimed") == "德亚", rec.get("claimed"))
+
+    # 边界：描述性指称（银发少年）说「我叫德亚」就是正常自报，不降级。
+    L5 = RI.Ledger()
+    L5.new("银发少年", 1)
+    sc5 = RI.ChapterScan(L5, "第X章 测试", ["德亚"])
+    blk5 = {2: {"line": 2, "kind": "dialogue", "speech_text": "我叫德亚。"}}
+    sc5.scan([{"line": 1, "kind": "narration", "clean": "银发少年开口。",
+               "action_text": "银发少年开口", "text": "银发少年开口。"},
+              {"line": 2, "kind": "dialogue", "clean": "“我叫德亚。”",
+               "action_text": "", "speech_text": "我叫德亚。", "text": "“我叫德亚。”"}],
+             blk5)
+    rec5 = sc5.by_line.get(2) or {}
+    check("正常自报不降级", rec5.get("conf") == "确定" and
+          rec5["entry"].display() == "德亚",
+          (rec5.get("conf"), rec5["entry"].display() if rec5.get("entry") else None))
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
