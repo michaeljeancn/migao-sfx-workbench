@@ -1303,6 +1303,35 @@ def _next_subject(paras, i, names):
     return role_rules.unique_narr_wide("", txt(paras[i + 1]), names)
 
 
+def _adj_narr_name(paras, ix, names):
+    """紧邻叙述段里的唯一主语（跳过 blank，只认紧跟的那一段）。
+
+    12-13 实测（侵蚀游戏前 100 章，画本当真值）：642 条「真为具名·我落群演」
+    里，366 条（57%）夹在裸对白中间，且前/后**紧邻叙述段**里就写着人名
+    （「苟霍战战兢兢的站起身来…」→ `"终……终于停下来了吗？"`）。原来只按
+    相邻对白接续，不看叙述里的人名，于是全落龙套。这里只取紧随其后的那一段
+    叙述（不许跳过别的对白块，撞上对白即返回 None），命中率最高：
+    unique_narr_wide 口径下 134 绑定 / 102 判对 / 0 误伤真群演。
+    """
+    if not paras or ix is None:
+        return None, None
+    for j in range(ix + 1, len(paras)):
+        p = paras[j] or {}
+        kind = p.get("kind")
+        if kind == "blank":
+            continue
+        if kind not in _NARRATION_KINDS:
+            return None, None
+        t = p.get("clean") or p.get("text") or ""
+        if not t.strip():
+            return None, None
+        # 多人同段由 unique_narr_wide 自己判：它按分句主语逐个收候选，收出两个
+        # 以上就返回 None。这里不再另加「出现两人名就放弃」的粗筛——实测那样会
+        # 误杀 53 条正确的（「苟霍看着连汐的背影」里连汐是宾语，说话人仍是苟霍）。
+        return role_rules.unique_narr_wide("", t, names), p.get("line")
+    return None, None
+
+
 def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
     """兜底：对白不能留空；只有连续对白才继承相邻说话人。
 
@@ -1396,14 +1425,26 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
         elif next_ok:
             who, how = q, "后接"
         else:
-            # 四级漏斗判性别（引导语 → 本段叙述 → 相邻叙述 → 随机兜底）。
-            # 只在「引导语+同段+邻段叙述」都无线索时才落随机，并打上
-            # is_random 让页面和演员表能看出这条是猜的，不是读出来的。
+            # 12-13 新增（MIGAO_ADJ_NARR，默认关）：紧邻叙述段唯一主语。
+            # 实测空名册 344（25.58%）→ 397（29.52%），但灌入画本名册后两种
+            # 口径都停在 419（31.15%）——名册里同名多指（红衣幸子/筱崎幸子）
+            # 让 wide 口径收不出唯一主语，收益被吃掉。影响面：大灾变 617 块、
+            # 超忆神探 174 块改判，尚未逐条核对真值，所以先做成开关，默认关。
             ix = para_at(i)
-            g, gsrc = _lobby_gender(paras, ix, attr_text(i), names)
-            who = _fallback_name(chapter_no, attr_text(i), used, gender=g)
-            used.add(who)
-            how = "龙套"
+            sub, sub_line = ((None, None) if os.environ.get("MIGAO_ADJ_NARR") != "1"
+                             else _adj_narr_name(paras, ix, names))
+            if (sub and not identity_here and sub != UNK
+                    and not _scene_break(paras, line_of(i), sub_line or 0,
+                                         names, sub)):
+                who, how = sub, "邻段"
+            else:
+                # 四级漏斗判性别（引导语 → 本段叙述 → 相邻叙述 → 随机兜底）。
+                # 只在「引导语+同段+邻段叙述」都无线索时才落随机，并打上
+                # is_random 让页面和演员表能看出这条是猜的，不是读出来的。
+                g, gsrc = _lobby_gender(paras, ix, attr_text(i), names)
+                who = _fallback_name(chapter_no, attr_text(i), used, gender=g)
+                used.add(who)
+                how = "龙套"
         b["pred"] = who
         b["source"] = how
         if how == "龙套":
@@ -1412,7 +1453,8 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
             if gsrc == "none":
                 b["is_random"] = True
         b["why"] = ((b.get("why") or "") + "·" + how).strip("·")
-        key = {"接续": "fill_prev", "后接": "fill_next", "龙套": "fill_extra"}[how]
+        key = {"接续": "fill_prev", "后接": "fill_next", "邻段": "fill_narr",
+               "龙套": "fill_extra"}[how]
         stats[key] = stats.get(key, 0) + 1
         done += 1
     return done
@@ -2687,6 +2729,32 @@ def selftest():
     _fill_unowned(ps, blocks, st, set(), chapter_no=23, names=["德亚"])
     assert blocks[3]["pred"] == "第23章龙套", blocks[3]
     assert blocks[3]["source"] == "龙套", blocks[3]
+
+    # ⑲b 紧邻叙述段唯一主语：裸对白后面写着「德亚……」就归德亚（12-13，需开关）
+    _adj_bak = os.environ.get("MIGAO_ADJ_NARR")
+    os.environ["MIGAO_ADJ_NARR"] = "1"
+    ps = [_pn("“终于停下来了吗？”", action=""),
+          _pn("", kind="blank"),
+          _pn("德亚战战兢兢的站起身来。", kind="narration")]
+    for n, p in enumerate(ps, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps, blocks, st, set(), chapter_no=3, names=["德亚"])
+    assert blocks[1]["pred"] == "德亚" and blocks[1]["source"] == "邻段", blocks[1]
+    # 叙述段用代词、主语不明 → 不猜，仍落龙套
+    ps = [_pn("“终于停下来了吗？”", action=""),
+          _pn("他回头看了一眼贝尔。", kind="narration")]
+    for n, p in enumerate(ps, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps, blocks, st, set(), chapter_no=3, names=["德亚", "贝尔"])
+    assert blocks[1]["source"] == "龙套", blocks[1]
+    if _adj_bak is None:
+        del os.environ["MIGAO_ADJ_NARR"]
+    else:
+        os.environ["MIGAO_ADJ_NARR"] = _adj_bak
 
     # ⑳ 连续对白（中间没有叙述）仍沿用上一说话人
     ps = [_pn("“走吧。”", action=""), _pn("“好。”", action="")]
