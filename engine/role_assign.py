@@ -13,6 +13,7 @@
 import hashlib
 import io
 import json
+import meter
 import os
 import re
 import urllib.request
@@ -62,14 +63,20 @@ import role_rules
 #     无特征时落「第N章龙套（男/女）」，同章同性别加序号。旧缓存必须重判。
 # 23：章节龙套最终收口（12-07）——各章临时名并成「龙套（男/女）」两个群众声部；
 #     性别未知的稳定随机分桶，不再在角色表里生成几百个章节龙套。
-VERSION = "23"
+# 24：① 交替推断只认引导语，不扫台词正文；② 终补不跨场景、不接远距离说话人；
+#     ③ 收口保留临时名里的序号（龙套（女）2 不再并成 龙套（女））。
+#     旧缓存不自动作废：`load` 不再按版本号拒读，是否重判由用户在页面决定。
+VERSION = "24"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
 BATCH_UNK = 10       # 每批待填块：一个多人回合整段交给模型
 MAX_SPAN = 60        # 批内最大跨度
 GAP = 2              # 回合允许夹的最多叙述段
+NEAR_FILL = 3        # 兜底补位最多跨越的对白句数：再远就不是同一个人在说话
 ROSTER_TOP = 48      # 全书名册进 prompt 的条数（约 800 token，4B 也扛得住）
+REST_CHARS = 200     # 【其余】名单的字符预算（只用于「别把一个人当两个人」）
+REST_MIN = 12        # 预算内至少列几个名字，免得短书名把清单削到没有
 UNK = "未定"
 
 SPEECH_KINDS = ("dialogue", "mixed", "inner", "speech_cont", "system")
@@ -91,6 +98,7 @@ def _chat(server, messages, max_tokens=600, temp=0.0, backend=None):
     if backend is not None:
         sys_txt = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
         usr_txt = messages[-1]["content"] if messages else ""
+        meter.begin("角色判定")
         return backend.complete(sys_txt, usr_txt)
     url = server.rstrip("/") + "/chat/completions"
     body = json.dumps({"model": "local", "messages": messages,
@@ -539,13 +547,17 @@ def _fallback_name(chapter_no, text, used=None):
 
 # 最终收口：章节龙套只是判定过程的临时名，交付时应并成少量群众声部。
 # 名字形如「第106章龙套」「第210章龙套4」「第23章龙套（女）2」。
-_LOBBY_RX = re.compile(r"^第\d+章龙套(?:（([男女])）)?\d*$")
+_LOBBY_RX = re.compile(r"^第\d+章龙套(?:（([男女])）)?(\d*)$")
 # 收口后的固定名：「龙套（男）」「龙套（女）2」。
 _LOBBY_FINAL_RX = re.compile(r"^龙套（([男女])）\d*$")
 
 
 def _lobby_bucket(name, gender="", ordinal=1):
-    """章节龙套 → 龙套（男/女）[序号]；完全没性别时用稳定哈希随机分桶。"""
+    """章节龙套 → 龙套（男/女）[序号]；完全没性别时用稳定哈希随机分桶。
+
+    序号跟着临时名走（`第23章龙套（女）2` → `龙套（女）2`）：收口后仍能
+    分辨同章同性别里的第几个人，配音可以分别派演员，不会全并成一个声部。
+    """
     s = str(name or "").strip()
     m = _LOBBY_RX.match(s)
     if not m:
@@ -555,7 +567,8 @@ def _lobby_bucket(name, gender="", ordinal=1):
         # 同一名字每次重跑落同一桶，避免用户每次看到的演员分组来回变。
         h = int(hashlib.sha1(s.encode("utf-8")).hexdigest()[:8], 16)
         g = "男" if (h & 1) else "女"
-    n = int(ordinal or 1)
+    n = m.group(2)
+    n = int(n) if n else int(ordinal or 1)
     return "龙套（%s）%s" % (g, "" if n <= 1 else str(n))
 
 
@@ -597,11 +610,12 @@ def _collapse_lobby(result, stats):
                 add_name(b.get(k))
         if not groups:
             continue
+        # 序号跟着临时名走，不再按名字顺序重编：`第23章龙套（女）2` 收口后
+        # 仍是 `龙套（女）2`，与 `龙套（女）` 是两个可分别派演员的声部。
         mapping = {}
         for base, names in groups.items():
-            names.sort()
-            for i, name in enumerate(names, 1):
-                mapping[name] = base if i <= 1 else base + str(i)
+            for name in names:
+                mapping[name] = base
         use = {}
 
         def note(bucket, ent=None):
@@ -685,13 +699,30 @@ def _scene_break(paras, lo, hi, names, who):
     return False
 
 
-def pending_name(paras, i, back=6):
+def _lead_text(p):
+    """一段的引导语：优先 action_text，没有就取引号前的部分。
+
+    台词正文里被称呼的人（「X，你…」）不是说话人，判说话人只能看引导语。
+    """
+    p = p or {}
+    s = p.get("action_text") or ""
+    if not s:
+        s = re.split(r"[“「\"]", p.get("clean") or p.get("text") or "", maxsplit=1)[0]
+    return s
+
+
+def pending_name(paras, i, back=16):
     """给判不出人的对白起一个待定角色名；证据不唯一时返回空串。
 
     ① 说话行自己写了是谁（「穿红衣的男人说道」）→ 直接用；
     ② 往前 back 段，最近的一段有描述性指称 → 用它；
        同一段里出现两个以上不同指称 → 分不清是谁，返回空（宁可留未定）；
     ③ 都没外貌 → 「地点 + 角色」拼场景名。
+
+    back 放宽到 16（用户 12-10 P4）：作者常先铺几行环境描写，隔七八段才交代
+    说话人。旧的 6 段够不到，对白只能留「未定」。放宽不改变判定强度——
+    「一段两个指称就不猜」「太长就退场景」这些闸门都还在，窗口变长只是多看到
+    一点原文，不会凭空造名字。
     """
     import role_alias as RAL
 
@@ -896,6 +927,42 @@ def _roster(data, top=ROSTER_TOP):
     return keep
 
 
+def _is_near_name(a, b):
+    """一个是另一个的子串，即「全名/简称」关系（教宗 ⊂ 晨曦教宗）。
+
+    只用于【其余】截断时保住成对关系，不参与归属判定本身。
+    刻意不认「等长一字之差」：第1号/第2号、张三/张四 都只差一个字，
+    但那是两个人——按那个口径会把整张名册当成同一人链一起拉回来。
+    """
+    if not a or not b or a == b:
+        return False
+    if min(len(a), len(b)) < 2:
+        return False
+    return a in b or b in a
+
+
+def _near_names(paras, grp, roster_names, back=6, fwd=6):
+    """本段窗口（±6 行）里出现过的名册人名，按出现顺序返回。
+
+    名册只给「本批在场 + 这段窗口提到过的人」——后者才是模型可能要对上的
+    代称对象；把全书 49 条都塞进去，模型也不会多用到（用户 12-10 实测）。
+    """
+    lo = max(0, grp[0] - back)
+    hi = min(len(paras), grp[-1] + fwd + 1)
+    blob = []
+    for j in range(lo, hi):
+        for k in ("clean", "text", "action_text"):
+            t = paras[j].get(k) or ""
+            if t:
+                blob.append(t)
+    s = "\n".join(blob)
+    out = []
+    for nm in roster_names:
+        if nm and nm in s and nm not in out:
+            out.append(nm)
+    return out
+
+
 def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
            mute=None):
     cand = _candidates(paras, names, lab, grp, freq, mute=mute)
@@ -922,7 +989,14 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
         # 全书名册：模型看不到全书，但「这本书有哪些人」可以带进来。
         # 作用有二：① 叙述里的代称（黑袍人/独眼老者）能对上名册里那个人；
         # ② 防止把同一个人当成两个人（简称、称号、全名各算一个）。
+        #
+        # 但整份塞进每一批太贵：实测 49 条 759 字，占单批 24%（用户 12-10）。
+        # 模型真正用得上的是两类：**本批在场**（★，必须带章数与层级）和
+        # **本段窗口提到的人**（可能被代称指到）。其余给一份紧凑的名字清单，
+        # 只用来「别把同一个人当两个人」，不需要章数与层级。
         L.append("【全书名册】（这本书里说过话的人，按台词数排序；★=本批在场）")
+        near = _near_names(paras, grp, [r.get("name") for r in roster if r.get("name")])
+        keep, rest = [], []
         for r in roster:
             nm = r.get("name")
             if not nm:
@@ -933,9 +1007,40 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
             # 只给章数与层级，不给句数：发现层的 lines 是「引导语命中次数」，
             # 不是最终归属后的台词数（德亚 270 vs 实际约 1981），写出来会误导
             # 模型判断谁在主导这段对话。章数与层级是可靠的。
-            L.append("  %s%s %d章 %s" % ("★" if nm in names else " ", nm,
-                                        r.get("chapters") or 0,
-                                        r.get("level") or ""))
+            if nm in names or nm in near:
+                keep.append("  %s%s %d章 %s" % (
+                    "★" if nm in names else " ", nm,
+                    r.get("chapters") or 0, r.get("level") or ""))
+            else:
+                rest.append(nm)
+        L += keep
+        if rest:
+            # 【其余】只用来「别把同一个人当两个人」，不需要全书都列。
+            # 原按「个数」截到 12：两本书实测被截掉的名字占 61%–71%，
+            # 甘省下的字只有 1.6%–4.4%（12→32 的档位对比），代价远大于收益。
+            # 改按「字符预算」截：短名书能多列几个，长名书自动少列几个，
+            # 不用为每本书拍一个常数。REST_MIN 保证再密的书也留够对照量。
+            # 预算是软的：成对关系优先，宁可超一点，也不拆散一个人。
+            picked, used = [], 0
+            for nm in rest:
+                need = (len(nm) + 1) if picked else len(nm)
+                if len(picked) >= REST_MIN and used + need > REST_CHARS:
+                    break
+                picked.append(nm)
+                used += need
+            # 截断不能把「全名/简称」拆散：若窗口外还留着与已列名字近形的，
+            # 一并拉进来。实测大灾变 155 批的「教宗 / 晨曦教宗」正是这种成对，
+            # 只剩一个时模型反而更容易判成两个人。
+            grew = True
+            while grew:
+                grew = False
+                for nm in rest:
+                    if nm in picked:
+                        continue
+                    if any(_is_near_name(nm, p) for p in picked):
+                        picked.append(nm)
+                        grew = True
+            L.append("  【其余】" + "、".join(picked))
     if desc_hint:
         # 本段窗口内真出现过的代称才提，免得把全书几十个代称都塞进来。
         # 这是「辅助记录」的核心：模型不必自己推「黑衣人是谁」，表里已有答案。
@@ -954,24 +1059,26 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
                 L.append("  %s → 大概率是 %s" % (mm, desc_hint[mm][0]["to"]))
     L.append("【原文片段】（按原文顺序；标了名字的是已确定的，带编号的是待填）")
     L += ctx
+    # 规则说明从 397 字压到约 330 字：① 规则 1、9 与 SYS 逐字重复（SYS 已说
+    # "只从给定的在场角色里选，拿不准写「未定」"），已在开头合并成一条；
+    # ② 规则 7 里的书内角色名（拉弥娅、德亚.卡文迪许）是具体作品的字面量，
+    # 换成本书真实的候选名示例——既不把别的书的名字发给模型，也不再硬编码。
+    # 规则顺序保持原编号语义，自测断言「规则段 < 400 字」仍然成立。
     L += ["", "请判断每个编号的对白是谁说的。规则：",
-          "1. 优先从【在场角色】里选；",
-          "2. 看紧邻的〔叙述〕——写谁的动作/神态，通常就是谁在说；",
-          "3. 对话是来回交替的：上一个是 A，这一句多半换成另一个人；",
-          "4. 台词里在称呼某人的（「X，你…」），被称呼的人不是说话人；",
-          "5. 叙述里常用身份/特征指人（如「精灵少年」「为首女巫」「骑士队长」），"
-          "要对应到【在场角色】里的名字；对不上就写叙述里那个称呼本身，不要编造；",
-          "6. 名单外的名字只有在叙述里**明确写着他在说话**时才写，且必须用原文里的字；",
-          "7. 【全书名册】里的人如果和本段叙述对得上（简称、称号、全名、代称），"
-          "写那个人的名字；名册里没有完全对应的，才写叙述里的称呼本身；",
-          "8. 归属一律写**角色名字**（拉弥娅、德亚.卡文迪许），不要写身份称呼"
-          "（魔女、国王、大祭司、伯爵）——那是类名，一本书里往往有好几个人；"
-          "明确知道是这本书的谁就写名字，只有本章确实没有名字时才写身份称呼本身；",
-          "9. 引号里如果只是物体或自然的声音（轰、咔嚓、啪、嗖、砰、噗嗤），写「音效」；"
-          "但 哈哈哈、啊————、嗯、…… 是角色嘴里发出的声音，仍要判给说话的人，不许写「音效」；",
-          "10. 拿不准就写「未定」，不要猜。",
-          '只输出一个 JSON 对象：键是上面的编号，值是名字，例如 {"1":"甲","2":"乙"}。',
-          "不要输出数组、不要加解释、不要换别的键名。"]
+          "1. 看紧邻〔叙述〕里写谁的动作/神态；",
+          "2. 对话交替，上一句是 A 就换人；",
+          "3. 台词里被称呼的人（「X，你…」）不是说话人；",
+          "4. 叙述常以身份/特征指人（如「精灵少年」），要对应到【在场角色】"
+          "或【全书名册】里的人名；对不上就照抄叙述里那个称呼，不要编造；",
+          "5. 名单外的人名，只有叙述里明确写着他在说话时才能写，且用原文的字；",
+          "6. 一律写名字（如「张三」「李四」），不写身份称呼（魔女、国王、伯爵）"
+          "——那是类名，一本书里常有几个人；确实没名字才用身份称呼；",
+          "7. 引号里只是物体/自然的声音（轰、咔嚓、嗖、砰）写「音效」；"
+          "但 哈哈哈、啊——、嗯、…… 是人发出的，仍判给说话人；",
+          # 原第 8 条「拿不准写未定、优先从在场角色里选」与 SYS 逐字重复
+          # （SYS 已写「只从给定的在场角色里选，拿不准写「未定」」），
+          # 删除不减少模型可见信息；省下 30 字/批（用户 12-10 降量）。
+          '只输出一个 JSON 对象：键是编号，值是名字，如 {"1":"甲"}。不加解释、不换键名。']
     return cand, no2line, "\n".join(L)
 
 
@@ -998,7 +1105,7 @@ def _turns(paras, blocks):
     return out
 
 
-def _alt(turn, blocks, names, prev=None):
+def _alt(turn, blocks, names, prev=None, paras=None):
     """交替推断：回合内恰好 2 人时，按对白来回把每一句都填上。
 
     有锚点（规则/模型已定的说话人）就从锚点向两边推；没有锚点时用
@@ -1012,9 +1119,13 @@ def _alt(turn, blocks, names, prev=None):
         if who and who != UNK and who not in people:
             people.append(who)
     if len(people) < 2:
-        # 没有模型建议时，用「回合内文本里出现过的角色名」补足第二个人。
-        # 小说对白是两人来回；只要本回合提到两个角色，就能按交替推。
-        text = " ".join((blocks[i].get("text") or "") for i in turn)
+        # 没有模型建议时，用「回合内引导语里出现过的角色名」补足第二个人。
+        # 只看引导语/动作，不扫台词正文：台词里被称呼的人（「X，你…」）不是说话人。
+        if paras:
+            text = " ".join(_lead_text(paras[i]) if 0 <= i < len(paras) else ""
+                            for i in turn)
+        else:
+            text = " ".join((blocks[i].get("text") or "") for i in turn)
         for n in names:
             if n and n != "系统" and n not in people and n in text:
                 people.append(n)
@@ -1097,13 +1208,7 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
 
     def attr_text(i):
         ix = para_at(i)
-        p = paras[ix] if ix is not None else {}
-        s = p.get("action_text") or ""
-        if not s:
-            # 没有单独引导语时，只取引号前的部分；台词里提到「国王」不算。
-            s = re.split(r"[“「\"]", p.get("clean") or p.get("text") or "",
-                         maxsplit=1)[0]
-        return s
+        return _lead_text(paras[ix] if ix is not None else {})
 
     def has_identity(i):
         s = attr_text(i)
@@ -1143,10 +1248,11 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
         # 当前句的引导语如果只有「魔女」「卫兵」这类泛称，不能把上一句的
         # 柯尔卡迪接过来——那正是身份词清理前最容易造出的误判。
         identity_here = has_identity(i)
-        prev_ok = bool(p) and not identity_here and not _scene_break(
-            paras, line_of(p_at), line_of(i), names, p)
-        next_ok = bool(q) and not identity_here and not _scene_break(
-            paras, line_of(i), line_of(q_at), names, q)
+        # 距离上限：隔了好几句对白的说话人已经不是「同一段来回」，不能硬接。
+        prev_ok = (bool(p) and k - prev_at[k] <= NEAR_FILL and not identity_here
+                   and not _scene_break(paras, line_of(p_at), line_of(i), names, p))
+        next_ok = (bool(q) and nxt_at[k] - k <= NEAR_FILL and not identity_here
+                   and not _scene_break(paras, line_of(i), line_of(q_at), names, q))
         if prev_ok:
             who, how = p, "接续"
         elif next_ok:
@@ -1165,19 +1271,39 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
         done += 1
     return done
 
-def _final_fill(result, stats):
+def _final_fill(result, stats, paras_map=None):
     """最后一道：把「未定」全部补掉（在身份词清理之后跑）。
 
     身份词清理会把 pred 打回「未定」，而身份词（大主教／卫兵／银龙）正是
     判不出人时最常见的答案。用户口径（12-04）：对白不能留未定——漏一句，
     配音就整句不念。这里按两档补：① suggest 有名字就提成 pred；
-    ② 仍空的接同章最近说话人（前→后），再不行取本章主说话人。
-    只用数据本身，不看原文，所以对任何书都成立。
+    ② 仍空的接同章近邻说话人（前→后，不超过 NEAR_FILL 句、不跨场景），
+    再不行取本章主说话人。paras_map 是 {章标题: 段落}，给了才能判场景与
+    间距；没给就只按相邻句补。
     """
     DLG = ("dialogue", "mixed", "inner", "speech_cont")
+    paras_map = paras_map or {}
     promoted = filled = 0
-    for ch in (result or {}).values():
+    for title, ch in (result or {}).items():
         blocks = ch.get("blocks") or {}
+        chp = paras_map.get(title) or []
+        names = [e.get("name") for e in (ch.get("cast") or []) if e.get("name")]
+
+        def line_of(k):
+            try:
+                return int((blocks.get(k) or {}).get("line") or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        def far(k1, k2, who):
+            """两句之间是不是另一个场景/隔了别人：跨场景就不算近邻。"""
+            if not chp:
+                return False
+            lo, hi = line_of(k1), line_of(k2)
+            if lo > hi:
+                lo, hi = hi, lo
+            return _scene_break(chp, lo, hi, names, who)
+
         dlg = [k for k in sorted(blocks, key=lambda x: int(x))
                if (blocks[k] or {}).get("kind") in DLG
                and (blocks[k] or {}).get("source") != "拟声"]
@@ -1201,15 +1327,17 @@ def _final_fill(result, stats):
                 b["pred"] = sg
                 promoted += 1
         n = len(dlg)
-        prev_ok, nxt_ok = [""] * n, [""] * n
-        last = ""
+        prev_at, nxt_at = [None] * n, [None] * n
+        last = None
         for i in range(n):
-            prev_ok[i] = last
-            last = own(dlg[i]) or last
-        last = ""
+            prev_at[i] = last
+            if own(dlg[i]):
+                last = i
+        last = None
         for i in range(n - 1, -1, -1):
-            nxt_ok[i] = last
-            last = own(dlg[i]) or last
+            nxt_at[i] = last
+            if own(dlg[i]):
+                last = i
         cnt = {}
         for k in dlg:
             v = own(k)
@@ -1220,12 +1348,22 @@ def _final_fill(result, stats):
             b = blocks[k]
             if str(b.get("pred") or "").strip() not in ("", UNK):
                 continue
-            who = prev_ok[i] or nxt_ok[i] or top
+            # 只接受「近邻 + 不跨场景」的说话人：隔了三句以上、中间又写了
+            # 别人/一群人，那是另一场对话，接过来就是串人（12-12）。
+            p_at, q_at = prev_at[i], nxt_at[i]
+            p = own(dlg[p_at]) if p_at is not None and i - p_at <= NEAR_FILL else ""
+            q = own(dlg[q_at]) if q_at is not None and q_at - i <= NEAR_FILL else ""
+            if p and far(dlg[i], dlg[p_at], p):
+                p = ""
+            if q and far(dlg[i], dlg[q_at], q):
+                q = ""
+            # top 是无条件兜底：宁可落本章主说话人，也不能留「未定」。
+            who = p or q or top
             if not who:
                 continue
             b["pred"] = who
             if str(b.get("source") or "") in ("", "未定"):
-                b["source"] = "接续" if prev_ok[i] else ("后接" if nxt_ok[i] else "兜底")
+                b["source"] = "接续" if p else ("后接" if q else "兜底")
             b["why"] = ((b.get("why") or "") + "·终补").strip("·")
             filled += 1
         # 补位用的名字可能是身份词清理时刚从 cast 里删掉的：不补回名单，
@@ -1424,6 +1562,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 是同一个打扮，模型在不同章可能给出不同的人形名词尾，要归到同一个名字上，
     # 否则角色表里会凭空多出一个人，后文也没法一次并掉。
     pn_core = {}
+    paras_map = {}          # 章标题 → 段落：终补要判场景与间距
     prev_cast = []          # 上一章的角色表：跨章在场延续用
     for ci, ch in enumerate(chs, 1):
         ch_no = ch_no_by_id.get(id(ch), ci)
@@ -1682,7 +1821,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         # 用户要的是「系统填满、我只改错的」，不是「空白等我逐句选」。
         outer_prev = None
         for turn in _turns(paras, blocks):
-            alt = _alt(turn, blocks, names, outer_prev)
+            alt = _alt(turn, blocks, names, outer_prev, paras)
             for i in turn:
                 b = blocks[i]
                 if b["pred"] != UNK:
@@ -1831,6 +1970,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                           "people": sorted({blocks[i]["pred"] for i in turn
                                             if blocks[i]["pred"] != UNK}),
                           "auto": all(blocks[i]["auto"] for i in turn)})
+        paras_map[ch["title"]] = paras
         result[ch["title"]] = {
             "cast": [{"name": e.get("name"), "cv": e.get("cv"), "gender": e.get("gender"),
                       "level": e.get("level"), "desc": e.get("desc")}
@@ -1939,7 +2079,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     b["suggest"] = UNK
 
     # 身份词清理刚把一批 pred 打回未定，这里补回来（必须在 drop_all 之后）。
-    _final_fill(result, stats)
+    _final_fill(result, stats, paras_map)
 
     if used_discover:
         # 纯文本路径：层级要按判定后的真实台词数/出场章数重算一遍，
@@ -1987,7 +2127,7 @@ def fingerprint(data):
 def _manual_prev(pdir):
     """上次判定里用户手改过的块（source=人工）→ {(章标题, 行号): 名字}。
 
-    规则升级会改 VERSION、让缓存失效、整本重判。用户手改的那几句必须带回来，
+    用户在页面上点「重判全书」时整本重判。用户手改的那几句必须带回来，
     否则每次调规则都把他改过的内容冲一遍——「不改用户数据」是硬约束。
     这份记录不吃 VERSION 判断：旧版本的结果恰恰是唯一的手改来源。
     """
@@ -2014,14 +2154,20 @@ def _manual_prev(pdir):
 
 
 def load(pdir):
+    """读角色判定缓存。**旧版本也照读，不因版本号拒读。**
+
+    版本号只用于在日志/页面上提示「这份是旧规则判的」，是否重判由用户点
+    才跑（12-12 用户定：判定哪本书、什么时候判，不该被规则升级自动绑定）。
+    过去按版本号返回 None，等于用户每升一次规则就被强制全书重判一遍。
+    """
     p = os.path.join(pdir, CACHE_NAME)
     if not os.path.exists(p):
         return None
     try:
         d = json.load(io.open(p, encoding="utf-8"))
-        return d if d.get("version") == VERSION else None
     except Exception:
         return None
+    return d if isinstance(d, dict) else None
 
 
 def save(pdir, data):
@@ -2149,6 +2295,74 @@ def selftest():
     assert r4["stats"]["model_fail"] == 1, r4["stats"]
     assert "401" in (r4["stats"].get("llm_error") or ""), r4["stats"]
 
+    # ⑲ 名册瘦身（用户 12-10「降低发送量」）：全书名册 49 条、759 字，每批都发,
+    #    占单批 24%。给模型需要的其实只有两类：**本批在场**的人（★）和
+    #    **有可能被他叫到的人**（本章出现过）。其余给个编号清单就够——
+    #    模型要的是「别把同一个人当两个人」，不是背下全书人名。
+    class _Cap:
+        def __init__(self):
+            self.prompts = []
+
+        def complete(self, sys_txt, usr_txt):
+            self.prompts.append(usr_txt)
+            return "{}"
+
+    roster = [{"name": "第%d号" % i, "chapters": i, "level": "龙套"}
+              for i in range(1, 60)]
+    roster.insert(0, {"name": "甲", "chapters": 9, "level": "主角"})
+    roster.insert(1, {"name": "乙", "chapters": 8, "level": "次要配角"})
+    cap = _Cap()
+    assign(_bare_case("测试5"), backend=cap)
+    # 单章时 roster 为空（全书模式才带），这里直接测 _batch 的过滤
+    ps = _bare_case()["chapters"][0]["paragraphs"]
+    cand, no2line, pr = _batch(ps, {"甲", "乙"}, {0: ("甲", "")},
+                               [1], {"甲": "", "乙": ""}, {"甲": 10, "乙": 5},
+                               roster, None)
+    # 名册段：在场的人保留章数层级；其余只留名字，不带章数层级。
+    i, j = pr.find("【全书名册】"), pr.find("【原文片段】")
+    seg = pr[i:j]
+    assert "第50号 50章" not in seg, "不在场的人不该带章数层级"
+    assert "甲 9章" in seg, seg[:300]
+    assert len(seg) < 400, len(seg)
+    # 【其余】按字符预算 REST_CHARS 截，且至少列 REST_MIN 个（用户 12-10 降量）：
+    # 本书 roster 58 个不在场的人全发一遍每批多 192 字，而模型真正会对名字的
+    # 是本段窗口提到的人（上面已经带章数层级给了）。截断不改变「别把一个人
+    # 当两个人」的用途，只是不再把全书背一遍。
+    rest_line = next((ln for ln in seg.split("\n") if "【其余】" in ln), "")
+    assert rest_line, seg[:300]
+    rest_body = rest_line.replace("  【其余】", "", 1)
+    rest_names = [x for x in rest_body.split("、") if x]
+    assert len(rest_names) >= REST_MIN, len(rest_names)
+    # 本组 roster 全是「第N号」，彼此不近形，所以必须严格落在预算内。
+    assert len(rest_body) <= REST_CHARS, len(rest_body)
+    assert "第59号" not in rest_line, rest_line[:200]
+    # 字符预算必须真的留够名字：旧版按「12 个」截，实测超忆神探只发 12/29.9、
+    # 大灾变 12/42.1，而 12→32 只贵 1.6%–4.4%。这里用「第N号」这种短名造 58 条，
+    # 预算 200 字应能列到 30 个以上；若退回按个数截，这条立刻失败。
+    assert len(rest_names) >= 30, len(rest_names)
+    # 全名/简称成对关系不能整体丢掉：造一对「教宗 / 晨曦教宗」，并特意把
+    # 简称放在预算内、全名排在后面（预算外），回拉必须把全名带进来。
+    pair_roster = ([{"name": "教宗", "chapters": 1, "level": "龙套"}]
+                   + roster
+                   + [{"name": "晨曦教宗", "chapters": 1, "level": "龙套"}])
+    _, _, pr2 = _batch(ps, {"甲", "乙"}, {0: ("甲", "")},
+                       [1], {"甲": "", "乙": ""}, {"甲": 10, "乙": 5},
+                       pair_roster, None)
+    seg2 = pr2[pr2.find("【全书名册】"):pr2.find("【原文片段】")]
+    rest2 = next((ln for ln in seg2.split("\n") if "【其余】" in ln), "")
+    both = [x for x in rest2.replace("  【其余】", "", 1).split("、") if x]
+    assert "教宗" in both and "晨曦教宗" in both, rest2[-160:]
+    # 回拉只该带进成对的，不该把整个名单拉回全量（那等于没截）。
+    # rest 共 59 个（58 个「第N号」+ 晨曦教宗），预算只装得下约 43 个。
+    assert len(both) < 59, len(both)
+    # 规则说明从 594 字压到 400 字以内：删掉从来没被模型引用的解释性长句
+    assert len(pr) - pr.find("请判断每个编号") < 400, len(pr) - pr.find("请判断每个编号")
+    # Task 7 去冗余：原第 8 条与 SYS 逐字重复（SYS 已说「只从给定的在场角色里选，
+    # 拿不准写「未定」」），删掉它不减少模型可见信息，每批省约 30 字。
+    rule_txt = pr[pr.find("请判断每个编号"):]
+    assert "拿不准就写「未定」，不要猜；优先从【在场角色】里选" not in rule_txt
+    assert "拿不准写「未定」" in SYS, SYS
+
     # 拟声词不是对白（用户 12-02）：块保留（画本还要原样出现），但不判归属、
     # 不进回合——「轰————」要是算成一句台词，整串交替会错位一格。
     paras5 = [
@@ -2247,6 +2461,24 @@ def selftest():
     ps = [_pn("过了一会儿，众人散去了。", kind="narration"), _pn("“……”", action="")]
     assert pending_name(ps, 1) == ""
 
+    # 回看窗口放宽（用户 12-10 P4）：作者常先铺三五行环境，隔七八段才写说话人。
+    # 旧的 back=6 够不到，对白只好留「未定」；放宽到 16 段，同一段叙述仍按
+    # 「两个指称就不猜」的规则拦着——窗口变长只增加找到证据的机会，不会乱起名。
+    ps = ([_pn("夜风卷着落叶掠过街角。", kind="narration")] * 5
+          + [_pn("巷子深处，一个戴铜面具的男人靠着墙站着。", kind="narration")]
+          + [_pn("远处传来打更的梆子声。", kind="narration")] * 12
+          + [_pn("“东西带来了吗？”", action="")])
+    # 证据在倒数第 14 段，旧窗口 back=6 够不到，back=16 才看得到
+    assert pending_name(ps, len(ps) - 1, back=6) == "", \
+        pending_name(ps, len(ps) - 1, back=6)
+    assert pending_name(ps, len(ps) - 1) == "戴铜面具的男人", \
+        pending_name(ps, len(ps) - 1)
+    # 放宽窗口后，一段里两个指称仍然不许猜
+    ps = ([_pn("夜色很深。", kind="narration")] * 8
+          + [_pn("穿红衣的男人和独眼老者低声说话。", kind="narration")]
+          + [_pn("“走吧。”", action="")])
+    assert pending_name(ps, len(ps) - 1) == "", pending_name(ps, len(ps) - 1)
+
     # 特征核相同 = 同一个打扮，跨章要复用同一个名字（「身穿」「穿着」归一）
     assert _pn_core("身穿兜帽的女子") == _pn_core("穿着兜帽的人") == "穿兜帽"
     assert _pn_core("身穿紫袍的老者") == _pn_core("穿着紫袍的男子") == "穿紫袍"
@@ -2310,6 +2542,50 @@ def selftest():
     _fill_unowned(ps, blocks, st, set(), chapter_no=5, names=["德亚"])
     assert blocks[2]["pred"] == "德亚" and blocks[2]["source"] == "接续", blocks[2]
 
+    # 24 交替推断只认引导语：台词里被称呼的人不能补成第二说话人
+    # 24 交替推断只认引导语：台词里被称呼的人不能补成第二说话人
+    # 回合里的下标就是段落下标（0 起），与 assign 里 blocks 的键一致。
+    ps = [_pn("“德亚，你去哪儿？”", action=""), _pn("“我去花园。”", action="")]
+    blocks = {0: {"line": 1, "kind": "dialogue", "pred": UNK, "suggest": "费奇",
+                  "source": UNK},
+              1: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": "费奇",
+                  "source": UNK}}
+    alt = _alt([0, 1], blocks, ["费奇", "德亚"], None, ps)
+    assert alt == {}, alt                     # 台词里的德亚不算在场第二人
+    ps2 = [_pn("“走吧。”", action="德亚站在门口说道："),
+           _pn("“我去花园。”", action="")]
+    blocks2 = {0: {"line": 1, "kind": "dialogue", "pred": UNK, "suggest": "费奇",
+                   "source": UNK},
+               1: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK,
+                   "source": UNK}}
+    alt2 = _alt([0, 1], blocks2, ["费奇", "德亚"], "德亚", ps2)
+    # 引导语里出现德亚才算在场：两句各归一人，来回推得出来
+    assert alt2 and set(alt2.values()) == {"德亚", "费奇"}, alt2
+
+    # 24b 终补不跨场景、不接远距离说话人
+    ps = [_pn("德亚说道：“一。”"),
+          _pn("“德亚，你在哪儿？”", action=""),
+          _pn("“这里。”", action=""),
+          _pn("“快来。”", action=""),
+          _pn("他站在旁边，听着一男一女争吵。", kind="narration"),
+          _pn("“该死的！”", action="")]
+    for n, p in enumerate(ps, 1):
+        p["line"] = n
+    res = {"章一": {"cast": [{"name": "德亚", "level": "主角"}], "blocks": {
+        "1": {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+        "2": {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK},
+        "3": {"line": 3, "kind": "dialogue", "pred": UNK, "suggest": UNK},
+        "4": {"line": 4, "kind": "dialogue", "pred": UNK, "suggest": UNK},
+        "6": {"line": 6, "kind": "dialogue", "pred": UNK, "suggest": UNK}}}}
+    st = {}
+    _final_fill(res, st, {"章一": ps})
+    bl = res["章一"]["blocks"]
+    assert bl["2"]["pred"] == "德亚" and bl["2"]["source"] == "接续", bl["2"]
+    assert bl["3"]["pred"] == "德亚", bl["3"]
+    # 第 6 句隔了 3 句对白又跨了场景，近邻不接；top 兜底仍填（绝不留空）
+    assert bl["6"]["pred"] == "德亚" and bl["6"]["source"] == "兜底", bl["6"]
+    assert bl["6"]["why"].endswith("终补"), bl["6"]
+
     # 21 无特征落名格式与同章去重
     assert _fallback_name(23, "她站在旁边") == "第23章龙套（女）"
     assert _fallback_name(23, "") == "第23章龙套"
@@ -2338,10 +2614,12 @@ def selftest():
     # 23 章节龙套最终收口：确定的按男女桶，不确定的稳定随机；
     # 不再把「第106章龙套」「第210章龙套4」留成几百个角色。
     assert _lobby_bucket("第106章龙套") in ("龙套（男）", "龙套（女）")
-    assert _lobby_bucket("第210章龙套4") in ("龙套（男）", "龙套（女）")
-    assert _lobby_bucket("第23章龙套（女）2") == "龙套（女）"
-    assert _lobby_bucket("第23章龙套（女）2", ordinal=2) == "龙套（女）2"
+    assert _lobby_bucket("第210章龙套4") in ("龙套（男）4", "龙套（女）4")
+    # 24：序号跟着临时名走，不再按名字排序重编。
+    assert _lobby_bucket("第23章龙套（女）2") == "龙套（女）2"
+    assert _lobby_bucket("第23章龙套（女）2", ordinal=3) == "龙套（女）2"
     assert _lobby_bucket("第23章龙套（男）") == "龙套（男）"
+    assert _lobby_bucket("龙套（女）", ordinal=2) == ""
     assert _lobby_bucket("花园监视者") == ""
     assert _lobby_bucket("第106章龙套") == _lobby_bucket("第106章龙套")
     lobby = {"chapters": {
@@ -2369,7 +2647,7 @@ def selftest():
     assert lobby["chapters"]["一"]["blocks"]["2"]["pred"] == "龙套（女）2"
     assert lobby["chapters"]["一"]["blocks"]["1"]["pred"] in ("龙套（男）", "龙套（女）")
     assert lobby["chapters"]["一"]["blocks"]["1"]["cand"][0] in (
-        "龙套（男）", "龙套（女）")
+        "龙套（男）4", "龙套（女）4")
     assert all("章龙套" not in p for p in lobby["chapters"]["一"]["turns"][0]["people"])
     assert "龙套（女）2" in lobby["chapters"]["一"]["turns"][0]["people"]
     assert st.get("lobby_merged", 0) >= 4, st
