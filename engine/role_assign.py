@@ -2192,12 +2192,22 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 放在名册复核之后，避免复核层再从 cast 里看到几百个临时角色。
     _collapse_lobby(result, stats)
 
-    # 身份台账（role_identity）暂不接线：它在 12-04 直接改写 pred，造出了
-    # 「被国王」「你成为了女神的枢机主教成员甲」这类假角色名（章名拆出的
-    # 「成员甲」），824 行代码在 selftest 里零覆盖。判定主线仍走已验证的
-    # 六档 + 待定指称 + 跨章合并；台账收紧造名规则、补上自检后再启用。
-    # 关掉是通用决定：任何书里的被动句「被X…」和纯对白章都会触发同一问题。
-    stats["identity"] = {"enabled": False}
+    # 身份台账（role_identity）：阶段一只读产出报告，不改 pred。
+    # 阶段二（MIGAO_IDENTITY_APPLY=1）才启用写回；12-04 直接写回改错 1693 行，
+    # 造出「被国王」「你成为了女神的枢机主教成员甲」这类假角色名。
+    _id_rep = None
+    try:
+        import role_identity as _RI
+        _id_apply = os.environ.get("MIGAO_IDENTITY_APPLY") == "1"
+        _id_rep = _RI.build(result, data, apply_changes=_id_apply)
+        if _id_apply:
+            stats["identity"] = {"enabled": True,
+                                 "entries": _id_rep["stats"]["entries"],
+                                 "conflict": _id_rep["stats"].get("conflict", 0)}
+        else:
+            stats["identity"] = {"enabled": False, "report": _id_rep["report"]}
+    except Exception as e:
+        stats["identity"] = {"enabled": False, "error": str(e)[:200]}
     return {"version": VERSION, "source": data.get("source") or "",
             "chapters": result, "stats": stats}
 
