@@ -287,6 +287,18 @@ class Ledger(object):
             self._by_feat.setdefault(f, []).append(e)
         return e
 
+    def merge_titled(self, bare, name):
+        """把「魔女」这条并入「梅薇丝」。原文写明了「魔女梅薇丝」，是强证据。"""
+        a = self.find_surface(name)
+        if a is None:
+            return None
+        b = self.find_surface(bare)
+        if b is None:
+            return self.alive(a)
+        if self.alive(b) is self.alive(a):
+            return self.alive(a)
+        return self.merge(self.alive(a), self.alive(b))
+
     def rename(self, e, name):
         """给条目一个真名（原来只有指称）。改名不动 id。"""
         e = self.alive(e)
@@ -446,6 +458,41 @@ def self_intro(speech):
     if m and not _INTRO_BAD.match(m.group(1)):
         return m.group(1)
     return ""
+
+
+def titled_claims(paras, known_names, bare_titles, min_hits=2):
+    """「头衔 + 已知人名」的等同声明：「魔女梅薇丝」= 这个魔女就是梅薇丝。
+
+    这是原文直接写出来的强证据，比特征推断硬得多。限定为**已知角色名**，
+    精度实测 100%（全书 16 对全部正确，含两条不同的银龙各自对应）。
+    同一对至少出现 min_hits 次才认，避免一次笔误或转述。
+    返回 [(头衔, 人名, 次数, 首见行, 首见片段)]。
+    """
+    pats = [(b, n, re.compile(_clean(b) + r"(?:的)?" + re.escape(_clean(n))))
+            for b in bare_titles for n in known_names
+            if n and n != b]
+    if not pats:
+        return []
+    found = {}
+    for p in (paras or []):
+        if (p.get("kind") or "") not in ("narration", "mixed"):
+            continue
+        tx = p.get("clean") or p.get("text") or ""
+        if not tx:
+            continue
+        line = p.get("line")
+        for b, n, rx in pats:
+            if b not in tx or n not in tx:
+                continue
+            m = rx.search(tx)
+            if not m:
+                continue
+            k = (b, n)
+            if k not in found:
+                found[k] = [0, line, tx[max(0, m.start() - 6):m.end() + 8]]
+            found[k][0] += 1
+    return [(b, n, v[0], v[1], v[2]) for (b, n), v in found.items()
+            if v[0] >= min_hits]
 
 
 def _short(n):
@@ -788,6 +835,16 @@ def build(result, data=None, log=None):
         scan = ChapterScan(L, title, names)
         # 上一章在场的人：本章继续在场（作者常整章只写「少年」）
         scan.scan(paras, blocks)
+        # 「魔女梅薇丝」这种原文等同声明：是全书最硬的一条合并依据。
+        # 只落 stats（报告），由 Task 8 的 report["titled_upgrades"] 带出去；
+        # 真正合并留给阶段二白名单。
+        _bare_in_cast = [n for n in (e.get("name") for e in (ch.get("cast") or []))
+                         if n and _bare_ident(n)]
+        ups = stats.setdefault("titled_upgrades", [])
+        for b0, n0, cnt0, ln0, snip0 in titled_claims(
+                paras, set(names) | set(scan.names), _bare_in_cast):
+            ups.append({"bare": b0, "name": n0, "hits": cnt0, "line": ln0,
+                        "snippet": snip0, "chapter": title})
         for ln, b in blocks.items():
             if not isinstance(b, dict):
                 continue

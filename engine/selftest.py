@@ -960,6 +960,25 @@ def run_identity_gates():
     app = RAL.apposition("真正让德亚动杀心的，是那个买他命的人，也就是大王子。")
     check("apposition 不再产出残片",
           not any(a.endswith("的人") for a, _b, _s in app), app)
+
+    # 头衔 + 已知人名，需 ≥2 次才认（一次笔误或转述不构成等同声明）。
+    paras = [{"line": 1, "kind": "narration", "clean": "魔女梅薇丝把圣女梅薇丝的头给"},
+             {"line": 2, "kind": "narration", "clean": "魔女梅薇丝没有再说话"},
+             {"line": 3, "kind": "narration", "clean": "魔女只出现一次的名字甲"}]
+    got = RI.titled_claims(paras, {"梅薇丝", "名字甲"}, ["魔女"], min_hits=2)
+    check("两次以上才升级", [c[:2] for c in got] == [("魔女", "梅薇丝")], got)
+    check("只出现一次的不升级", all(c[1] != "名字甲" for c in got), got)
+
+    L4 = RI.Ledger()
+    L4.new("魔女", 1)
+    me = L4.new("梅薇丝", 2)
+    L4.rename(me, "梅薇丝")
+    merged = L4.merge_titled("魔女", "梅薇丝")
+    check("裸头衔并入具体人", merged is not None and merged.display() == "梅薇丝",
+          merged.display() if merged else None)
+    check("合并后裸头衔不再是独立条目",
+          L4.find_surface("魔女") is L4.find_surface("梅薇丝"),
+          L4.find_surface("魔女").display() if L4.find_surface("魔女") else None)
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
