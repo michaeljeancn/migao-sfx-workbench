@@ -836,6 +836,30 @@ def run_delivery_rules():
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
+def run_identity_gates():
+    """同人证据链的闸门：可区分特征 vs 类属词、裸头衔、假扮、合并不越界。"""
+    import role_identity as RI
+    ok = n = 0
+    def check(name, cond, got=""):
+        nonlocal ok, n
+        n += 1
+        ok += 1 if cond else 0
+        print(("  ✓ " if cond else "  ✗ ") + name + ("" if cond else "  ← %s" % (got,)))
+
+    check("类属词不算可区分特征：木精灵",
+          "精灵" not in RI._distinct_feats("木精灵"), RI._distinct_feats("木精灵"))
+    check("类属词不算可区分特征：高等精灵",
+          "精灵" not in RI._distinct_feats("高等精灵"), RI._distinct_feats("高等精灵"))
+    check("类属词仍记在类属集里",
+          "精灵" in RI._class_words("高等精灵"), RI._class_words("高等精灵"))
+    check("发色算可区分特征", "银发" in RI._distinct_feats("银发少女"),
+          RI._distinct_feats("银发少女"))
+    check("衣着定语算可区分特征", "暗月教服" in RI._distinct_feats("身穿暗月教服的女子"),
+          RI._distinct_feats("身穿暗月教服的女子"))
+    print(f"小计：{ok}/{n} 通过\n")
+    return ok, n
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -847,9 +871,10 @@ def main():
     q, r = run_human_review_learn()
     s1, s2 = run_role_colors()
     t1, t2 = run_delivery_rules()
+    u1, u2 = run_identity_gates()
     run_book_snapshots()
-    passed, total = (a + c + e + g + i + m + o + q + s1 + t1,
-                     b + d + f + h + k + n + p + r + s2 + t2)
+    passed, total = (a + c + e + g + i + m + o + q + s1 + t1 + u1,
+                     b + d + f + h + k + n + p + r + s2 + t2 + u2)
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1

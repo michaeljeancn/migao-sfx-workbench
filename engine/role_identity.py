@@ -62,10 +62,24 @@ _FEAT_RX = re.compile(
     r"(?:色)?(?:的)?(?:长|短|卷|直|披肩)?(?:发|须)"
     r"|(?:独眼|独臂|断臂|断腿|跛脚|疤脸|刀疤|纹身|光头|秃头)")
 _FEAT_IDENT = re.compile("|".join(_IDENT))
+
+# 类属词：说明「这是哪一类人」，不是「这是哪一个人」。
+# 木精灵 与 高等精灵 都会命中「精灵」——旧版拿它当特征，两个不同种族的人
+# 因此被并成一人（12-11 实测复现）。类属词只用于判断「裸指称能不能指向
+# 那一条」，永远不参与合并。
+_CLASS_WORDS = frozenset(_IDENT) | frozenset((
+    "精灵", "矮人", "兽人", "亡灵", "骷髅", "魔女", "女巫", "人类", "龙族",
+    "贵族", "法师", "骑士", "修士", "修女", "神父", "主教", "司祭", "侍女",
+    "守卫", "卫兵", "士兵", "商人", "工匠", "学徒",
+))
 # 「有着…的」「穿着一身…的」这类出场描写
 _INTRO_RX = re.compile(
     r"(?:有着|长着|生着|披着|穿着|身穿|身披|一身|戴着|手持|拄着|裹着)"
     r"[^。！？]{1,18}?的([^\s，。！？、：；“”]{2,12})")
+# 可区分特征里的衣着定语：「身穿暗月教服的女子」→ 暗月教服。
+# 只取「的」前面那截，不会把「女子」当成特征；也不用非贪婪，短词优先。
+_CLOTH_RX = re.compile(
+    r"(?:身穿|身披|披着|穿着|着一身|一身|裹着)([^。！？，、：；“”]{2,12})的")
 
 
 def _clean(s):
@@ -80,18 +94,37 @@ def _head(s):
     return "", ""
 
 
-def _feats(s):
-    """可区分特征集：发色/瞳色/标记 + 身份词 + 有实义的修饰语。"""
+def _distinct_feats(s):
+    """只含「能区分到具体某个人」的特征：发色/瞳色/身体标记/衣着定语。
+
+    类属词（精灵、魔女、骑士…）说明的是「哪一类」，两个人可能是同一类，
+    所以它们不在这里——拿它合并会把木精灵和高等精灵并成一人。
+    """
     s = _clean(s)
     out = set()
     for m in _FEAT_RX.finditer(s):
         out.add(m.group(0).replace("色", ""))
+    # 衣着/手持物定语：「身穿暗月教服的女子」→ 暗月教服（取「的」之前那段）
+    for m in _CLOTH_RX.finditer(s):
+        w = m.group(1)
+        if len(w) >= 2 and w not in _CLASS_WORDS and w not in _HEAD:
+            out.add(w)
+    return out
+
+
+def _class_words(s):
+    """这段指称里出现的类属/身份词：只用于判断相容，不用于合并。"""
+    s = _clean(s)
+    out = set()
     for m in _FEAT_IDENT.finditer(s):
         out.add(m.group(0))
-    core, _h = _head(s)
-    for w in ("司祭", "精灵", "魔女", "法师", "骑士"):
-        if w in s:
-            out.add(w)
+    return out & _CLASS_WORDS
+
+
+def _feats(s):
+    """可区分特征集：旧的对外语义保持不变（显示/兜底用）。"""
+    s = _clean(s)
+    out = _distinct_feats(s) | _class_words(s)
     return out
 
 
@@ -122,7 +155,7 @@ def _ident_of(s):
 # ---------------------------------------------------------------- 条目
 
 class Entry(object):
-    __slots__ = ("id", "name", "surf", "feats", "cls", "ident", "desc",
+    __slots__ = ("id", "name", "surf", "feats", "distinct", "cls", "ident", "desc",
                  "first", "chapters", "lines", "merged_into")
 
     def __init__(self, eid, desc, line):
@@ -130,6 +163,9 @@ class Entry(object):
         self.name = ""          # 真名；空＝还没有真名
         self.surf = {desc} if desc else set()
         self.feats = _feats(desc) if desc else set()
+        # 只含可区分特征（发色/标记/衣着定语），合并只看这一集：
+        # 类属词即使重合也不足以证明是同一人（木精灵 ≠ 高等精灵）。
+        self.distinct = _distinct_feats(desc) if desc else set()
         self.cls = _cls_of(desc) if desc else ""
         self.ident = _ident_of(desc) if desc else ""
         self.desc = desc        # 第一次出现时原文怎么写的
@@ -147,6 +183,8 @@ class Entry(object):
             self.surf.add(s)
         for f in _feats(s or ""):
             self.feats.add(f)
+        for f in _distinct_feats(s or ""):
+            self.distinct.add(f)
         if not self.cls:
             self.cls = _cls_of(s or "")
         if not self.ident:
@@ -180,16 +218,18 @@ class Ledger(object):
         return self.alive(e) if e else None
 
     def find_feats(self, feats, cls=""):
-        """特征重合最多、且不冲突的那一条。"""
+        """可区分特征重合最多、且不冲突的那一条。
+
+        只看 `distinct`（发色/标记/衣着定语）：类属词重合（同为精灵）不能
+        说明是同一人，木精灵与高等精灵是两个人。
+        """
         best, best_n = None, 0
         for f in feats:
             for e in self._by_feat.get(f, ()):
                 e = self.alive(e)
-                if e.name and not e.desc:
-                    pass
-                if cls and e.cls and cls != e.cls and not (e.feats & feats):
+                if cls and e.cls and cls != e.cls and not (e.distinct & feats):
                     continue
-                n = len(feats & e.feats)
+                n = len(feats & e.distinct)
                 if n > best_n:
                     best, best_n = e, n
         return best
@@ -199,7 +239,7 @@ class Ledger(object):
         self.entries.append(e)
         for s in e.surf:
             self._by_surf.setdefault(s, e)
-        for f in e.feats:
+        for f in e.distinct:
             self._by_feat.setdefault(f, []).append(e)
         return e
 
@@ -214,7 +254,7 @@ class Ledger(object):
         e.name = name
         e.add_surface(name)
         self._by_surf[name] = e
-        for f in _feats(name):
+        for f in _distinct_feats(name):
             self._by_feat.setdefault(f, []).append(e)
         return e
 
@@ -233,12 +273,13 @@ class Ledger(object):
             keep.ident = drop.ident
         keep.surf |= drop.surf
         keep.feats |= drop.feats
+        keep.distinct |= drop.distinct
         keep.lines += drop.lines
         drop.merged_into = keep
         drop.lines = 0
         for s in keep.surf:
             self._by_surf[s] = keep
-        for f in keep.feats:
+        for f in keep.distinct:
             self._by_feat.setdefault(f, []).append(keep)
         self.merges += 1
         return keep
@@ -485,13 +526,14 @@ class ChapterScan(object):
         e = self.L.find_surface(p)
         if e is not None:
             return e, "确定", "同一指称"
-        # ③ 特征重合：银发少女 / 银发少年 / 高等精灵
-        feats = _feats(p)
+        # ③ 可区分特征重合：银发少女 / 身穿暗月教服的女子
+        # 只按 distinct（发色/标记/衣着）合并；类属词重合不算同人。
+        feats = _distinct_feats(p)
         if feats:
             e = self.L.find_feats(feats, _cls_of(p))
-            if e is not None and (feats & e.feats):
+            if e is not None and (feats & e.distinct):
                 e.add_surface(p)
-                return e, "确定", "特征相同（%s）" % "、".join(sorted(feats & e.feats))
+                return e, "确定", "特征相同（%s）" % "、".join(sorted(feats & e.distinct))
         # ④ 身份词：司祭少年 / 那个年轻司祭 / 高等精灵
         ident = _ident_of(p)
         if ident:
