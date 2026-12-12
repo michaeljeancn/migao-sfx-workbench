@@ -979,6 +979,54 @@ def run_identity_gates():
     check("合并后裸头衔不再是独立条目",
           L4.find_surface("魔女") is L4.find_surface("梅薇丝"),
           L4.find_surface("魔女").display() if L4.find_surface("魔女") else None)
+
+    # 只读模式：绝不改 pred/source/eid/cast，只产出报告。
+    r1 = {"version": "t", "chapters": {"第1章 测试": {
+        "cast": [{"name": "魔女", "level": "配角"}, {"name": "德亚", "level": "主角"}],
+        "blocks": {"1": {"line": 1, "kind": "dialogue", "pred": "魔女",
+                         "suggest": "魔女", "source": "规则"}}}}}
+    blk1 = r1["chapters"]["第1章 测试"]["blocks"]["1"]
+    cast1 = list(r1["chapters"]["第1章 测试"]["cast"])
+    _d1 = {"chapters": [{"title": "第1章 测试", "paragraphs": [
+        {"line": 1, "kind": "narration", "clean": "德亚推开门道。",
+         "action_text": "德亚推开门道", "text": "德亚推开门道。"}]}]}
+    rep = RI.build(r1, _d1, apply_changes=False)
+    check("只读模式不改 pred", blk1.get("pred") == "魔女", blk1.get("pred"))
+    check("只读模式不改 source", blk1.get("source") == "规则", blk1.get("source"))
+    check("只读模式不写 eid", "eid" not in blk1, blk1)
+    check("只读模式不动 cast", r1["chapters"]["第1章 测试"]["cast"] == cast1,
+          r1["chapters"]["第1章 测试"]["cast"])
+    check("只读模式仍建台账", len(rep["entries"]) >= 1,
+          [e["display"] for e in rep["entries"]])
+    check("只读模式产出报告", "report" in rep and rep["report"]["entries"] >= 1,
+          list(rep.keys()))
+    check("报告列出裸头衔", "魔女" in rep["report"]["bare_titles"],
+          rep["report"]["bare_titles"])
+
+    # 一个裸头衔指到多个人时不能当合并白名单（法师→5 人、银龙→2 人）。
+    cl = [("法师", "德亚", 3, 1, ""), ("法师", "艾维斯", 5, 2, ""),
+          ("银龙", "亚摩斯", 4, 3, ""), ("银龙", "伊格妮丝", 4, 4, ""),
+          ("管家", "凯尔特", 10, 5, "")]
+    uq = RI.unique_titled(cl)
+    check("多义头衔不进拟合并", [c[0] for c in uq] == ["管家"], uq)
+    check("多义头衔单独列清单",
+          [x["bare"] for x in RI.ambiguous_titled(cl)] == ["法师", "银龙"],
+          RI.ambiguous_titled(cl))
+
+    # 同样一份结果，写回模式应当仍能补上 pred（阶段二开关打开时行为不变）。
+    r2 = {"version": "t", "chapters": {"第1章 测试": {
+        "cast": [{"name": "德亚", "level": "主角"}],
+        "blocks": {"2": {"line": 2, "kind": "dialogue", "pred": "",
+                         "suggest": "", "source": "未定"}}}}}
+    _d2 = {"chapters": [{"title": "第1章 测试", "paragraphs": [
+        {"line": 1, "kind": "narration", "clean": "德亚推开门。",
+         "action_text": "德亚推开门", "text": "德亚推开门。"},
+        {"line": 2, "kind": "dialogue", "clean": "“走吧。”",
+         "action_text": "", "speech_text": "走吧。", "text": "“走吧。”"}]}]}
+    RI.build(r2, _d2, apply_changes=True)
+    check("写回模式仍能补 pred",
+          r2["chapters"]["第1章 测试"]["blocks"]["2"].get("pred") not in ("", "未定"),
+          r2["chapters"]["第1章 测试"]["blocks"]["2"])
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 

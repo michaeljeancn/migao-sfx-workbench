@@ -464,15 +464,22 @@ def titled_claims(paras, known_names, bare_titles, min_hits=2):
     """「头衔 + 已知人名」的等同声明：「魔女梅薇丝」= 这个魔女就是梅薇丝。
 
     这是原文直接写出来的强证据，比特征推断硬得多。限定为**已知角色名**，
-    精度实测 100%（全书 16 对全部正确，含两条不同的银龙各自对应）。
     同一对至少出现 min_hits 次才认，避免一次笔误或转述。
     返回 [(头衔, 人名, 次数, 首见行, 首见片段)]。
     """
+    # 已知人名里混着裸头衔（名册有时把「大祭司」也收进来）时必须剔掉：
+    # 「精灵大祭司」是「精灵族的大祭司」，不是「精灵」这个人叫大祭司。
+    known = [n for n in known_names if n and not _bare_ident(n)]
+    if not known:
+        return []
     pats = [(b, n, re.compile(_clean(b) + r"(?:的)?" + re.escape(_clean(n))))
-            for b in bare_titles for n in known_names
-            if n and n != b]
+            for b in bare_titles for n in known if n != b]
     if not pats:
         return []
+    # 定语修饰过的写法不是这个裸头衔本身：「半精灵卡米尔」不能让「精灵」
+    # 整条都并到卡米尔身上（另一个人可能是高等精灵）。
+    mod_pfx = ("半", "木", "高", "暗", "血", "银", "黑", "红", "绿", "金",
+               "大", "小", "老", "女", "男", "众")
     found = {}
     for p in (paras or []):
         if (p.get("kind") or "") not in ("narration", "mixed"):
@@ -487,12 +494,37 @@ def titled_claims(paras, known_names, bare_titles, min_hits=2):
             m = rx.search(tx)
             if not m:
                 continue
+            if m.start() > 0 and tx[m.start() - 1] in mod_pfx:
+                continue          # 前面还挂着定语，不是裸头衔
             k = (b, n)
             if k not in found:
                 found[k] = [0, line, tx[max(0, m.start() - 6):m.end() + 8]]
             found[k][0] += 1
     return [(b, n, v[0], v[1], v[2]) for (b, n), v in found.items()
             if v[0] >= min_hits]
+
+
+def unique_titled(claims):
+    """只留「一个裸头衔在全书只指一个人」的对——这才是可以自动合并的白名单。
+
+    实测大灾变：「法师」同时指 德亚/艾维斯/伊尔文/阿道夫/梅薇丝，「教宗」
+    同时指 柯尔卡迪二世/格莉丝塔芙，「银龙」同时指 亚摩斯/伊格妮丝。
+    这些头衔是类名，把整条并进其中任何一个人都会把别人的台词带走。
+    多义头衔保留在报告里供人工裁定，但不进拟合并清单。
+    """
+    am = {}
+    for b, n, _c, _l, _s in claims:
+        am.setdefault(b, set()).add(n)
+    return [c for c in claims if len(am.get(c[0], ())) == 1]
+
+
+def ambiguous_titled(claims):
+    """一个裸头衔指向多个人时的明细，供人工裁定。"""
+    am = {}
+    for b, n, c, l, s in claims:
+        am.setdefault(b, []).append({"name": n, "hits": c, "line": l,
+                                     "snippet": s})
+    return [{"bare": b, "names": v} for b, v in am.items() if len(v) > 1]
 
 
 def _short(n):
@@ -807,23 +839,36 @@ class ChapterScan(object):
 
 # ---------------------------------------------------------------- 对外
 
-def build(result, data=None, log=None):
-    """建台账并把归属写回结果。返回 {"entries", "stats"}。
+def build(result, data=None, log=None, apply_changes=False):
+    """建台账。apply_changes=False 时**只读**：绝不改 pred/source/why/eid，
+    只产出 report 供比对。阶段二验收通过后由 MIGAO_IDENTITY_APPLY=1 打开写回。
 
-    写回口径：
+    写回口径（apply_changes=True 时）：
       · 台账给「确定」→ 覆盖 pred（源：指代）；
-      · 台账给「推断」且这块原本没归属 → 补上（源：指代推断）；
+      · 台账给「推断」且原本没归属 → 补上（源：指代推断）；
       · 台账给「推断」但原本有归属 → 保留原判，只记条目 id（合并时一起改）；
-      · 台账也落不上的对白 → 按本章场景立一条，保证没有空行。
+      · 台账也落不上的对白 → 标 lobby，由龙套汇总兜底。
     """
     chapters = (result or {}).get("chapters") or {}
     L = Ledger()
     stats = {"entries": 0, "filled": 0, "override": 0, "merged": 0,
              "unresolved": 0}
+    report = {"bare_titles": [], "merges_proposed": [], "conflicts": [],
+              "bad_aliases": [], "titled_upgrades": [], "ambiguous_titled": [],
+              "lobby_pending": 0, "entries": 0}
     paras_by_title = {}
     if data is not None:
         for ch in data.get("chapters") or []:
             paras_by_title[ch.get("title")] = ch.get("paragraphs") or []
+    # 全书已知人名与裸头衔：真人名常常到很后面才进 cast（梅薇丝第 40 章才出现），
+    # 只按本章 cast 找「头衔+人名」会漏掉绝大多数对。
+    all_known, all_bare = set(), set()
+    for ch in chapters.values():
+        for e in ch.get("cast") or []:
+            n = e.get("name") or ""
+            if not n or n == "系统":
+                continue
+            (all_bare if _bare_ident(n) else all_known).add(n)
 
     for title, ch in chapters.items():
         blocks = ch.get("blocks") or {}
@@ -838,13 +883,18 @@ def build(result, data=None, log=None):
         # 「魔女梅薇丝」这种原文等同声明：是全书最硬的一条合并依据。
         # 只落 stats（报告），由 Task 8 的 report["titled_upgrades"] 带出去；
         # 真正合并留给阶段二白名单。
-        _bare_in_cast = [n for n in (e.get("name") for e in (ch.get("cast") or []))
-                         if n and _bare_ident(n)]
+        for n in (e.get("name") for e in (ch.get("cast") or [])):
+            if n and _bare_ident(n) and n not in report["bare_titles"]:
+                report["bare_titles"].append(n)
         ups = stats.setdefault("titled_upgrades", [])
         for b0, n0, cnt0, ln0, snip0 in titled_claims(
-                paras, set(names) | set(scan.names), _bare_in_cast):
+                paras, (all_known | set(scan.names)),
+                sorted(all_bare | {x for x in report["bare_titles"]})):
             ups.append({"bare": b0, "name": n0, "hits": cnt0, "line": ln0,
                         "snippet": snip0, "chapter": title})
+            report["titled_upgrades"].append(
+                {"bare": b0, "name": n0, "hits": cnt0, "line": ln0,
+                 "snippet": snip0, "chapter": title})
         for ln, b in blocks.items():
             if not isinstance(b, dict):
                 continue
@@ -858,10 +908,11 @@ def build(result, data=None, log=None):
             if got is None:
                 continue
             e = got["entry"]
-            b["eid"] = e.id
-            if got.get("claimed"):
-                b["claimed"] = got["claimed"]
             disp = e.display()
+            if apply_changes:
+                b["eid"] = e.id
+                if got.get("claimed"):
+                    b["claimed"] = got["claimed"]
             # 改写已有归属只有一种情况站得住：**引导语里写明了是谁，而原判那个人
             # 在这句引导语里根本没出现**。那是原文与判断直接矛盾，不是两个猜测
             # 对冲（第 19 章：「神秘的少女……笑着道」判给拉弥娅，可这一句里没有
@@ -881,16 +932,21 @@ def build(result, data=None, log=None):
                 # 只登记，不改。原文与判断矛盾时，谁对不是我一个人拍脑袋定的：
                 # 记下这一行、原判、以及引导语里写的说话人，交给人确认。
                 # 12-04 上一版就是在这里直接覆盖，一次改错 1693 行。
-                b["conflict"] = {"picked": old_pick, "text_says": disp,
-                                 "ev": got["ev"], "act": _act[:80]}
+                c = {"picked": old_pick, "text_says": disp,
+                     "ev": got["ev"], "act": _act[:80],
+                     "chapter": title, "line": b.get("line")}
                 stats["conflict"] = stats.get("conflict", 0) + 1
+                report["conflicts"].append(c)
+                if apply_changes:
+                    b["conflict"] = dict(c)
             if not cur and not sug:
                 # 只在**两个字段都空**时才补：模型已经给了建议的行，说明证据链
                 # 还在，补上一句焦点推断只会把它盖掉（实测会改写 4500 行）。
-                b["pred"] = disp
-                b["source"] = "指代"
-                b["why"] = got["ev"]
                 stats["filled"] += 1
+                if apply_changes:
+                    b["pred"] = disp
+                    b["source"] = "指代"
+                    b["why"] = got["ev"]
         # 最后一档：本章一句都没落上的纯对白（没有引导语、没有焦点），按本章
         # 场景立一条「哪儿 + 什么身份」的指称。宁可给他一个「神殿中的声音」，
         # 也不能让这一行在标注稿里变成没有前缀的裸段落——那是配音直接漏掉一句。
@@ -910,8 +966,10 @@ def build(result, data=None, log=None):
                 # 没有场景指称：不改 pred，只标 lobby 交给龙套汇总（男/女）。
                 # 身份层的职责是指认「是谁」，不是造名——「不明身份的声音」
                 # 那种写法只是把「不知道」换了个说法。
-                b["lobby"] = True
                 stats["lobby_pending"] = stats.get("lobby_pending", 0) + 1
+                report["lobby_pending"] += 1
+                if apply_changes:
+                    b["lobby"] = True
                 continue
             elif len(_pool) == 1:
                 _scene = _pool[0]
@@ -921,24 +979,31 @@ def build(result, data=None, log=None):
                     _k = (_pool.index(_prev) + 1) % len(_pool) if _prev in _pool else _k
                 _scene = _pool[_k % len(_pool)]
                 _prev = _scene
-            b["pred"] = _scene.display()
-            b["source"] = "场景"
-            b["why"] = ((b.get("why") or "") + "·场景指代").strip("·")
-            b["eid"] = _scene.id
             _scene.lines += 1
             if title not in _scene.chapters:
                 _scene.chapters.append(title)
             stats["scene_fill"] = stats.get("scene_fill", 0) + 1
-        # cast 补全：本章每个说话人都要在角色表里
-        _sync_cast(ch, L, stats)
+            if apply_changes:
+                b["pred"] = _scene.display()
+                b["source"] = "场景"
+                b["why"] = ((b.get("why") or "") + "·场景指代").strip("·")
+                b["eid"] = _scene.id
+        # cast 补全：本章每个说话人都要在角色表里（只读模式不动 cast）
+        if apply_changes:
+            _sync_cast(ch, L, stats)
     stats["entries"] = len([e for e in L.entries if e.merged_into is None])
     stats["merged"] = L.merges
+    report["entries"] = stats["entries"]
+    # 拟合并对：只留「头衔在全书只指一个人」的对。多义头衔（法师→5 人、
+    # 教宗→2 人、银龙→2 人）是类名，不能整条并进其中任何一个。
+    report["merges_proposed"] = unique_titled(list(report["titled_upgrades"]))
+    report["ambiguous_titled"] = ambiguous_titled(list(report["titled_upgrades"]))
     if log:
         log("身份台账：%d 人，合并 %d 处，补全 %d 行，改写 %d 行"
             % (stats["entries"], stats["merged"], stats["filled"],
                stats["override"]))
     return {"entries": [e.as_dict() for e in L.entries if e.merged_into is None],
-            "stats": stats}
+            "stats": stats, "report": report}
 
 
 _TITLE_HEAD = re.compile(r"^第[一二三四五六七八九十百零\d]+章\s*")
