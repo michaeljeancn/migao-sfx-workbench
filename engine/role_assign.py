@@ -524,6 +524,25 @@ _PN_FEM_HINT = ("她", "女性", "女子", "少女", "姑娘", "女人", "妇人
                 "女巫", "侍女", "小姐", "夫人", "女士")
 _PN_MALE_HINT = ("他", "男性", "男子", "少年", "男人", "汉子", "老者", "先生",
                  "骑士", "修士")
+# 「他」「她」是**子串**判据，很容易被别的词带进来：他人在此、他们、他娘、
+# 她俩。这些都不是「指一个人」。12-12 实测：大灾变 191 块、超忆神探 48 块
+# 的龙套性别就是靠这类词定出来的（「也是有其他房产」判成男性）。
+# 只列**明确不是指人**的写法。像「他妈」「他娘」「他家」这类要留：
+# 「他妈妈连声问道」里的「他」确实指一个男性，一刀切会把真线索也挖掉。
+_PN_MASK = ("他妈的", "他娘的", "其他", "他人", "他们", "她们", "他俩", "她俩",
+            "他处", "他乡", "他日", "他年", "他物")
+
+
+def _pn_masked(s):
+    """把「他/她」的非人称用法挖掉，只留真正指人的代词。
+
+    不删除而是替换成顿号：替换成长度不同的字符串会改变位置，这里只做
+    「有没有」判断，所以换成等长的占位符最安全。
+    """
+    for w in _PN_MASK:
+        if w in s:
+            s = s.replace(w, "　" * len(w))
+    return s
 # 场景切换：中间叙述出现别人/多人，不能把上一说话人接过来。
 _PN_OTHER_PEOPLE = re.compile(
     r"一男一女|两人|二人|他们|她们|众人|争吵|对面|旁边|另外|其他|一群|几个|双方|人群")
@@ -545,7 +564,8 @@ def _lobby_gender(paras, ix, lead, names=None):
 
     ① 引导语性别词（「她低声说」「少女道」）——说话人就在这句里，最可信；
     ② 本段叙述（去掉台词后的旁白）——同一段里的动作/称呼；
-    ③ 相邻两段叙述——同一场景内紧邻的旁白，仍算「这人这时的描写」；
+    ③ 相邻两段叙述——同一场景内紧邻的旁白，仍算「这人这时的描写」。
+       两边都有线索时必须一致；互相矛盾就落到第④级，不挑一边猜。
     ④ 都没有 → 返回空，交给稳定哈希分桶，并标 is_random 让人知道是猜的。
 
     第②③级只看叙述、不看台词内容：台词里「她走了」说的是别人，
@@ -563,6 +583,14 @@ def _lobby_gender(paras, ix, lead, names=None):
             return g, "self_narr"
         # 紧邻的叙述段：先往后（常是「说完」后的动作），再往前。
         # 段间常夹 blank 空行，必须跳过——否则 ±1 全是空行，这一级永远不命中。
+        #
+        # 12-12 实测：两边的叙述**互相矛盾**时（后一段说「他」、前一段说「她」），
+        # 原实现取了先扫到的后一段。实测大灾变 101/2992 = 3.38%、超忆神探
+        # 25/908 = 2.75% 的龙套块落在这种两边打架的局面里，两本不同题材的书
+        # 比例接近，说明这不是个别章节的问题。所以这里先各取一边，一致才认，
+        # 矛盾就往下走随机档，让演员看到「这条是猜的」而不是一条看起来有
+        # 出处的错性别。
+        side = {}
         for step, tag in ((1, "next_narr"), (-1, "prev_narr")):
             seen = 0
             j = ix + step
@@ -571,11 +599,20 @@ def _lobby_gender(paras, ix, lead, names=None):
                 if kind in _NARRATION_KINDS:
                     g = _gender_hint(_narr_txt(seq[j]), names)
                     if g:
-                        return g, tag
+                        side[tag] = g
+                        break
                     seen += 1
                 elif kind != "blank":
                     break          # 撞上别的对白块就不是同一段来回了
                 j += step
+        if side.get("next_narr") and side.get("prev_narr"):
+            if side["next_narr"] != side["prev_narr"]:
+                return "", "none"      # 两边各说一个性别 → 不猜
+            return side["next_narr"], "both_narr"
+        if side.get("next_narr"):
+            return side["next_narr"], "next_narr"
+        if side.get("prev_narr"):
+            return side["prev_narr"], "prev_narr"
     return "", "none"
 
 
@@ -587,7 +624,7 @@ def _gender_hint(text, names=None):
     （「魏东拍拍他的后背。他跟于和搭档多年」里的「他」是魏东还是于和说不清），
     这一级宁可放弃，改由下一级或随机兜底，不拿不确定的代词定性别。
     """
-    s = str(text or "")
+    s = _pn_masked(str(text or ""))
     f = any(w in s for w in _PN_FEM_HINT)
     m = any(w in s for w in _PN_MALE_HINT)
     if names and (f or m):
@@ -692,14 +729,23 @@ def _collapse_lobby(result, stats):
         use = {}
 
         def note(bucket, ent=None, blk=None):
-            slot = use.setdefault(bucket, {"cv": "", "desc": ""})
+            slot = use.setdefault(bucket, {"cv": "", "desc": "",
+                                           "lines": 0, "guess_lines": 0})
             if ent:
                 slot["cv"] = slot["cv"] or str(ent.get("cv") or "")
                 slot["desc"] = slot["desc"] or str(ent.get("desc") or "")
-            if blk and blk.get("is_random"):
-                # 这个声部里有对白块的性别是哈希猜的：演员表要能看见，
-                # 免得录到一半才发现不是自己的性别。
-                slot["gender_guess"] = True
+            if blk:
+                slot["lines"] += 1
+                if blk.get("is_random"):
+                    # 这个声部里有对白块的性别是哈希猜的：演员表要能看见，
+                    # 免得录到一半才发现不是自己的性别。
+                    #
+                    # 还记**数量**：一个声部横跨几十章，桶里只要有一句是猜的，
+                    # 整桶就被标成「猜的」。实测大灾变 255 章：39 个声部里 37 个
+                    # 被标猜——这不是「几乎全靠猜」，是布尔标记把聚合口径撑爆了。
+                    # 给数量（按块口径 2992 块里 1453 块是猜的，49%），演员才能
+                    # 判断这个声部要不要核。
+                    slot["guess_lines"] += 1
 
         for e in cast:
             final = mapping.get(str(e.get("name") or ""))
@@ -707,12 +753,18 @@ def _collapse_lobby(result, stats):
                 note(final, e)
                 total += 1
         for b in blocks.values():
+            # 一个块 pred 与 suggest 常是同一个临时名，逐个计数会把同一句
+            # 台词算两遍（实测大灾变 63 块被记成 63 次 note，实际台词远少于此）。
+            # 所以一个块只 note 一次，但要尽量带上块自己的 is_random。
+            done = None
             for k in ("pred", "suggest"):
                 final = mapping.get(str(b.get(k) or ""))
                 if final:
                     b[k] = final
-                    note(final, None, b)
-                    total += 1
+                    done = done or final
+            if done:
+                note(done, None, b)
+                total += 1
             cand = b.get("cand") or []
             if cand:
                 new = []
@@ -752,9 +804,14 @@ def _collapse_lobby(result, stats):
                    "gender": fm.group(1) if fm else "",
                    "desc": slot.get("desc") or "群众龙套（按性别归组）",
                    "lines": "", "level": "龙套", "is_extra": True}
-            if slot.get("gender_guess"):
+            if slot.get("guess_lines"):
                 # 性别来自稳定哈希，不是原文读出来的。标出来让演员先核。
                 ent["gender_guess"] = True
+            # 让演员看得见「这个声部里几句是猜的、一共几句」——
+            # gender_guess 是布尔聚合，255 章下来几乎每桶都有猜的，只看它
+            # 等于没有信息；数量才能区分「354 块里 132 块」和「12 块里 1 块」。
+            ent["lines_n"] = slot.get("lines") or 0
+            ent["guess_n"] = slot.get("guess_lines") or 0
             new_cast.append(ent)
             have.add(bucket)
         ch["cast"] = new_cast
@@ -2716,6 +2773,24 @@ def selftest():
             {"kind": "blank", "clean": "", "text": ""},
             {"kind": "narration", "clean": "那少女回头。", "text": "那少女回头。"}]
     assert _lobby_gender(psn4, 0, "") == ("女", "next_narr"), _lobby_gender(psn4, 0, "")
+    # ⑦ 「他/她」的非人称子串不是线索（12-12 实测：大灾变 191 块、
+    #    超忆神探 48 块的龙套性别就是被「其他」「他们」定出来的）
+    assert _gender_hint("卡文迪许家在首都也是有其他房产。") == "", _gender_hint(
+        "卡文迪许家在首都也是有其他房产。")
+    assert _gender_hint("德亚第一时间想到的，是他们家的祖坟。") == ""
+    assert _gender_hint("所以他们必须摒弃掉国王那一派。") == ""
+    assert _gender_hint("他妈连声问道。") == "男"      # 这个「他」确实指人
+    assert _gender_hint("他妈的，快跑。") == ""        # 脏话里的「他」不指人
+    # ⑧ 相邻两边叙述互相矛盾 → 不挑一边猜，落随机档
+    psn5 = [{"kind": "narration", "clean": "那少女点头。", "text": "那少女点头。"},
+            {"kind": "dialogue", "clean": "“进来吧。”", "text": "“进来吧。”"},
+            {"kind": "narration", "clean": "那老者转身。", "text": "那老者转身。"}]
+    assert _lobby_gender(psn5, 1, "") == ("", "none"), _lobby_gender(psn5, 1, "")
+    # 两边一致 → 认，来源标 both_narr（比单边更硬）
+    psn6 = [{"kind": "narration", "clean": "那少女点头。", "text": "那少女点头。"},
+            {"kind": "dialogue", "clean": "“进来吧。”", "text": "“进来吧。”"},
+            {"kind": "narration", "clean": "那少女转身。", "text": "那少女转身。"}]
+    assert _lobby_gender(psn6, 1, "") == ("女", "both_narr"), _lobby_gender(psn6, 1, "")
 
     # 22 待定名必须先于补位：上一句是德亚，花园里的人不能变成德亚
     d8 = {"source": "selftest", "chapters": [
