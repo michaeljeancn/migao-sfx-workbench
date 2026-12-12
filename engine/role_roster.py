@@ -20,6 +20,7 @@
 import hashlib
 import io
 import json
+import meter
 import os
 import re
 
@@ -189,6 +190,7 @@ def judge(data, result, backend, path=None):
             pass
     prompt = build_prompt(rows)
     try:
+        meter.begin("名册复核")
         raw = backend.complete(SYS, prompt)
     except Exception as e:
         stats["roster_fail"] = 1

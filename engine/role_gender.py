@@ -23,6 +23,7 @@
 """
 import io
 import json
+import meter
 import os
 import re
 
@@ -429,6 +430,7 @@ def judge(data, names, backend, progress=None, mode=1):
                "看不出性别的写 \"未知\"。")
         raw, err = "", ""
         try:
+            meter.begin("角色性别")
             raw = backend.complete(_SYS, usr)
         except Exception as e:
             err = str(e)
