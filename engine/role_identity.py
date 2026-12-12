@@ -536,11 +536,13 @@ class ChapterScan(object):
         self.focus = [x for x in self.focus if x is not e]
         self.focus.append(e)
 
-    def _from_focus(self, want_cls="", want_head=""):
+    def _from_focus(self, want_cls="", want_head="", include_bare=False):
         for e in reversed(self.focus):
             e = self.L.alive(e)
             # 裸头衔（魔女/大王子/守卫）不是一个人，焦点永远不该落在它身上。
-            if _bare_ident(e.display()):
+            # 唯一的例外是判假扮：要认出「黑袍人说自己叫德亚」，就得看一眼
+            # 这个裸头衔本身——它不是一个人，恰恰是假扮的标记。
+            if _bare_ident(e.display()) and not include_bare:
                 continue
             if want_cls and e.cls and e.cls != want_cls:
                 continue
@@ -660,6 +662,33 @@ class ChapterScan(object):
             # 排在一切推断之前，也算台账里最硬的一条证据。
             said = self_intro(p.get("speech_text") or "")
             if said:
+                # 假扮：引导语写的是甲、台词自称乙，且甲乙都已有名有姓时，
+                # 台词不能改记到乙名下——那会把两个人的台词对调（12-11 实测：
+                # 任何人说「我是德亚」都被记成「本人自报姓名·确定」）。
+                host = None
+                subj0 = speaker_subject(act, self.names) if act else ""
+                if subj0:
+                    host, _c, _w = self.resolve(subj0, line, allow_new=False)
+                if host is None and said in self.names:
+                    # 没有引导语时，「谁在说」只能看焦点：上一段写「黑袍人…道」，
+                    # 下一句「我叫德亚」——说话人仍是黑袍人。
+                    host = self._from_focus(include_bare=True) or self.last
+                host = self.L.alive(host) if host is not None else None
+                # 降级条件：说话人已经有真名（且不是他自报的那个），或者说话人
+                # 本身是裸头衔（黑袍人/大王子——这类称呼天底下不止一个，正好
+                # 就是假扮。银发少年这类描述性指称不算，那句「我叫德亚」仍是自报）。
+                if host is not None and (
+                        _bare_ident(host.display()) or
+                        (host.name and _clean(host.name) != _clean(said))):
+                    host.add_surface(said)   # 乙这名字确实出现在这句里
+                    self.by_line[line] = {"entry": host, "conf": "推断",
+                                          "ev": "自称（存疑：原文另有指称）",
+                                          "subj": subj0, "act": act,
+                                          "claimed": said}
+                    host.lines += 1
+                    self.last = host
+                    self._push(host)
+                    continue
                 e = self.L.find_surface(said) or self.L.new(said, line)
                 e.add_surface(said)
                 self.L.rename(e, said)
@@ -766,6 +795,8 @@ def build(result, data=None, log=None):
                 continue
             e = got["entry"]
             b["eid"] = e.id
+            if got.get("claimed"):
+                b["claimed"] = got["claimed"]
             disp = e.display()
             # 改写已有归属只有一种情况站得住：**引导语里写明了是谁，而原判那个人
             # 在这句引导语里根本没出现**。那是原文与判断直接矛盾，不是两个猜测
