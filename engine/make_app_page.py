@@ -3142,6 +3142,13 @@ JS = """
         if(!r.gender&&e.gender)r.gender=e.gender;
         // 性别是哈希猜的（原文没线索）：表里要标出来，演员别照着定行当。
         if(e.gender_guess)r.genderGuess=true;
+        // 猜的句数也要累加：龙套声部横跨几十章，只靠布尔标记时 39 个声部里
+        // 37 个都标「猜」，演员没法判断该不该核。给数量才看得出这个声部是
+        // 「354 块里 132 块」还是「12 块里 1 块」。
+        if(e.lines_n||e.guess_n){
+          r.guessN=(r.guessN||0)+(e.guess_n||0);
+          r.linesN=(r.linesN||0)+(e.lines_n||0);
+        }
       });
       var bl=ch.blocks||{};
       Object.keys(bl).forEach(function(ln){
@@ -3416,13 +3423,18 @@ JS = """
           var inner;
           if(c.k==='gender'){
             var gtip=ph?'性别还没判出来，从下拉选「男」或「女」'
-              :(r.genderGuess?'性别是按稳定分桶猜的：原文没有线索，录音前请先核实': '点一下改性别');
+              :(r.genderGuess?(r.guessN?
+                 ('性别是猜的：这个声部 '+r.linesN+' 句台词里有 '+r.guessN+
+                  ' 句判不出性别、按稳定分桶填的；录音前请先核实')
+                 :'性别是按稳定分桶猜的：原文没有线索，录音前请先核实')
+                : '点一下改性别');
             inner='<select class="gsel" data-r="'+ri+'" data-c="'+ci+'" title="'+gtip+'">'+
               '<option value=""'+(v?'':' selected')+'>未定</option>'+
               '<option value="男"'+(v==='男'?' selected':'')+'>男</option>'+
               '<option value="女"'+(v==='女'?' selected':'')+'>女</option>'+
               '</select>'+
-              (r.genderGuess&&v?'<span class="g-guess" title="'+gtip+'">猜</span>':'');
+              (r.genderGuess&&v?'<span class="g-guess" title="'+gtip+'">'+
+                '猜'+(r.guessN?(' '+r.guessN+'/'+r.linesN):'')+'</span>':'');
           }else{
             inner='<span class="cell'+(missBio?' cell-bio miss':'')+'" title="'+
               escCast(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':tip)+'">'+
