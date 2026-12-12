@@ -390,6 +390,9 @@ html[data-theme="dark"] .file-badge.gen{background:rgba(255,255,255,.14);
 .role-silent{margin-left:14px;color:var(--ink-50);cursor:help;border-bottom:1px dotted var(--ink-30)}
 /* 性别没判出来：显示「未定」，值仍是空，双击可填 */
 .cell-unset{color:var(--ink-30)}
+/* 性别是稳定分桶猜的（原文没有任何线索）：跟一个「猜」字，别让演员照着定行当 */
+.g-guess{margin-left:4px;font-size:11px;padding:0 4px;border-radius:3px;
+  color:var(--warn,#b26a00);background:rgba(178,106,0,.12);cursor:help}
 .cast-tools .btn{flex:0 0 auto}
 /* 状态文字只占工具条右侧的余量：写长了会把「补齐档案 / 同步到文稿」挤出屏幕 */
 #roleStat{flex:1 1 auto;min-width:0;text-align:right;overflow:hidden;
@@ -3137,6 +3140,8 @@ JS = """
         if(!r.level&&e.level)r.level=e.level;
         if(!r.desc&&e.desc)r.desc=e.desc;
         if(!r.gender&&e.gender)r.gender=e.gender;
+        // 性别是哈希猜的（原文没线索）：表里要标出来，演员别照着定行当。
+        if(e.gender_guess)r.genderGuess=true;
       });
       var bl=ch.blocks||{};
       Object.keys(bl).forEach(function(ln){
@@ -3410,12 +3415,14 @@ JS = """
           if(c.k==='lines'&&r.sug){v+='*';tip=v+'：其中 '+r.sug+' 句是按上下文推断的，可在「样章对白检查」里逐句核对';}
           var inner;
           if(c.k==='gender'){
-            inner='<select class="gsel" data-r="'+ri+'" data-c="'+ci+'" title="'+
-              (ph?'性别还没判出来，从下拉选「男」或「女」':'点一下改性别')+'">'+
+            var gtip=ph?'性别还没判出来，从下拉选「男」或「女」'
+              :(r.genderGuess?'性别是按稳定分桶猜的：原文没有线索，录音前请先核实': '点一下改性别');
+            inner='<select class="gsel" data-r="'+ri+'" data-c="'+ci+'" title="'+gtip+'">'+
               '<option value=""'+(v?'':' selected')+'>未定</option>'+
               '<option value="男"'+(v==='男'?' selected':'')+'>男</option>'+
               '<option value="女"'+(v==='女'?' selected':'')+'>女</option>'+
-              '</select>';
+              '</select>'+
+              (r.genderGuess&&v?'<span class="g-guess" title="'+gtip+'">猜</span>':'');
           }else{
             inner='<span class="cell'+(missBio?' cell-bio miss':'')+'" title="'+
               escCast(missBio?'还没有小传：双击可以自己写，或点「补齐档案」让模型写':tip)+'">'+
