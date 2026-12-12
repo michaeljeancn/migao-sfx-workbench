@@ -78,14 +78,23 @@ def save(pdir, data):
 
 
 def cast_index(result):
-    """{角色名: {level, gender}}，全书只取第一次出现的那条（同一个人分级一致）。"""
+    """{角色名: {level, gender, gender_guess}}，全书只取第一次出现的那条。
+
+    gender_guess=True 表示这个声部的性别是哈希猜的、不是原文读出来的：
+    龙套按性别批量挂演员时，猜错性别就要换人，演员表必须能先看见。
+    """
     out = {}
     for ch in ((result or {}).get("chapters") or {}).values():
         for e in ch.get("cast") or []:
             nm = (e.get("name") or "").strip()
             if nm and nm not in out:
                 out[nm] = {"level": e.get("level") or "",
-                           "gender": e.get("gender") or ""}
+                           "gender": e.get("gender") or "",
+                           "gender_guess": bool(e.get("gender_guess"))}
+            elif nm and e.get("gender_guess"):
+                # 同名条目出现过多次：任一条是猜的就当真，不能因为先看到
+                # 一条「读出来的」就把这个声部当成确定性别。
+                out[nm]["gender_guess"] = True
     return out
 
 
@@ -196,6 +205,16 @@ def selftest():
     assert st["roles"] == 6 and st["actors"] == 5 and st["groups"] == 3, st
     # 只有性别没标的那一本：@龙套 单独也能兜住
     assert expand({"@龙套": "群杂"}, idx)["某兵"] == "群杂"
+
+    # gender_guess：同名任一条是哈希猜的就整体标猜，不能被先读到的那条洗白
+    gi = cast_index({"chapters": {
+        "第一章": {"cast": [{"name": "龙套（男）", "gender": "男", "level": "龙套"}]},
+        "第二章": {"cast": [{"name": "龙套（男）", "gender": "男", "level": "龙套",
+                             "gender_guess": True}]}}})
+    assert gi["龙套（男）"]["gender_guess"] is True, gi
+    gi2 = cast_index({"chapters": {
+        "第一章": {"cast": [{"name": "德亚", "gender": "男", "level": "主角"}]}}})
+    assert gi2["德亚"]["gender_guess"] is False, gi2
     print("actor_cast selftest: 通过")
 
 

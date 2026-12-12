@@ -528,13 +528,86 @@ _PN_MALE_HINT = ("他", "男性", "男子", "少年", "男人", "汉子", "老�
 _PN_OTHER_PEOPLE = re.compile(
     r"一男一女|两人|二人|他们|她们|众人|争吵|对面|旁边|另外|其他|一群|几个|双方|人群")
 
+_NARRATION_KINDS = frozenset({"narration", "mixed"})
+_QUOTE_RX = re.compile(r"“[^”]*”|\"[^\"]*\"|「[^」]*」")
 
-def _fallback_name(chapter_no, text, used=None):
-    """无特征时的可区分标识：第N章龙套（男/女），同章同性别自动加序号。"""
+
+def _narr_txt(p):
+    """段落里的叙述部分：台词引号换成句号，只留旁白/动作。"""
+    q = p or {}
+    s = q.get("clean") or q.get("text") or ""
+    s = _QUOTE_RX.sub("。", s)
+    return s
+
+
+def _lobby_gender(paras, ix, lead, names=None):
+    """龙套性别的四级漏斗，从强到弱，前一档成立就不再往下问。
+
+    ① 引导语性别词（「她低声说」「少女道」）——说话人就在这句里，最可信；
+    ② 本段叙述（去掉台词后的旁白）——同一段里的动作/称呼；
+    ③ 相邻两段叙述——同一场景内紧邻的旁白，仍算「这人这时的描写」；
+    ④ 都没有 → 返回空，交给稳定哈希分桶，并标 is_random 让人知道是猜的。
+
+    第②③级只看叙述、不看台词内容：台词里「她走了」说的是别人，
+    拿它判说话人性别正是旧版 70% 准确率的来源。
+    """
+    g = _gender_hint(lead, names)
+    if g:
+        return g, "lead"
+    if ix is None:
+        return "", "none"
+    seq = paras or []
+    if 0 <= ix < len(seq):
+        g = _gender_hint(_narr_txt(seq[ix]), names)
+        if g:
+            return g, "self_narr"
+        # 紧邻的叙述段：先往后（常是「说完」后的动作），再往前。
+        # 段间常夹 blank 空行，必须跳过——否则 ±1 全是空行，这一级永远不命中。
+        for step, tag in ((1, "next_narr"), (-1, "prev_narr")):
+            seen = 0
+            j = ix + step
+            while 0 <= j < len(seq) and seen < 2:
+                kind = seq[j].get("kind")
+                if kind in _NARRATION_KINDS:
+                    g = _gender_hint(_narr_txt(seq[j]), names)
+                    if g:
+                        return g, tag
+                    seen += 1
+                elif kind != "blank":
+                    break          # 撞上别的对白块就不是同一段来回了
+                j += step
+    return "", "none"
+
+
+def _gender_hint(text, names=None):
+    """一段文本里的性别线索：只男女单向才算，双证冲突返回空。
+
+    这是四级漏斗每一级共用的判据，抽出来才能逐级验证而不重复逻辑。
+    names 是已知角色名：同段里出现别人时，人称代词的指向就不唯一
+    （「魏东拍拍他的后背。他跟于和搭档多年」里的「他」是魏东还是于和说不清），
+    这一级宁可放弃，改由下一级或随机兜底，不拿不确定的代词定性别。
+    """
     s = str(text or "")
     f = any(w in s for w in _PN_FEM_HINT)
     m = any(w in s for w in _PN_MALE_HINT)
-    gender = "女" if (f and not m) else ("男" if (m and not f) else "")
+    if names and (f or m):
+        others = [n for n in names if len(n) >= 2 and n in s]
+        if len(others) >= 2:
+            # 至少两个人名同段：代词归属不明，只有强称谓（少女/老者）还能用。
+            f = any(w in s for w in ("女性", "少女", "姑娘", "女人", "妇人",
+                                     "女巫", "侍女", "夫人", "女士"))
+            m = any(w in s for w in ("男性", "少年", "男人", "汉子", "老者",
+                                     "先生", "骑士", "修士"))
+    return "女" if (f and not m) else ("男" if (m and not f) else "")
+
+
+def _fallback_name(chapter_no, text, used=None, gender=None):
+    """无特征时的可区分标识：第N章龙套（男/女），同章同性别自动加序号。
+
+    gender 可外部传入（四级漏斗前三级得出的结论）；不传就只看 text。
+    """
+    if gender not in ("男", "女"):
+        gender = _gender_hint(text)
     base = "第%s章龙套%s" % (chapter_no, ("（%s）" % gender) if gender else "")
     used = set(used or ())
     if base not in used:
@@ -618,11 +691,15 @@ def _collapse_lobby(result, stats):
                 mapping[name] = base
         use = {}
 
-        def note(bucket, ent=None):
+        def note(bucket, ent=None, blk=None):
             slot = use.setdefault(bucket, {"cv": "", "desc": ""})
             if ent:
                 slot["cv"] = slot["cv"] or str(ent.get("cv") or "")
                 slot["desc"] = slot["desc"] or str(ent.get("desc") or "")
+            if blk and blk.get("is_random"):
+                # 这个声部里有对白块的性别是哈希猜的：演员表要能看见，
+                # 免得录到一半才发现不是自己的性别。
+                slot["gender_guess"] = True
 
         for e in cast:
             final = mapping.get(str(e.get("name") or ""))
@@ -634,7 +711,7 @@ def _collapse_lobby(result, stats):
                 final = mapping.get(str(b.get(k) or ""))
                 if final:
                     b[k] = final
-                    note(final)
+                    note(final, None, b)
                     total += 1
             cand = b.get("cand") or []
             if cand:
@@ -671,10 +748,14 @@ def _collapse_lobby(result, stats):
                 continue
             slot = use[bucket]
             fm = _LOBBY_FINAL_RX.match(bucket)
-            new_cast.append({"name": bucket, "cv": slot.get("cv") or "",
-                             "gender": fm.group(1) if fm else "",
-                             "desc": slot.get("desc") or "群众龙套（按性别归组）",
-                             "lines": "", "level": "龙套", "is_extra": True})
+            ent = {"name": bucket, "cv": slot.get("cv") or "",
+                   "gender": fm.group(1) if fm else "",
+                   "desc": slot.get("desc") or "群众龙套（按性别归组）",
+                   "lines": "", "level": "龙套", "is_extra": True}
+            if slot.get("gender_guess"):
+                # 性别来自稳定哈希，不是原文读出来的。标出来让演员先核。
+                ent["gender_guess"] = True
+            new_cast.append(ent)
             have.add(bucket)
         ch["cast"] = new_cast
     if stats is not None:
@@ -1258,13 +1339,21 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
         elif next_ok:
             who, how = q, "后接"
         else:
-            # 只看引导语/动作，不拿台词内容判性别：一句「她走了」说的是别人，
-            # 不能因此把说话人当成女性。
-            who = _fallback_name(chapter_no, attr_text(i), used)
+            # 四级漏斗判性别（引导语 → 本段叙述 → 相邻叙述 → 随机兜底）。
+            # 只在「引导语+同段+邻段叙述」都无线索时才落随机，并打上
+            # is_random 让页面和演员表能看出这条是猜的，不是读出来的。
+            ix = para_at(i)
+            g, gsrc = _lobby_gender(paras, ix, attr_text(i), names)
+            who = _fallback_name(chapter_no, attr_text(i), used, gender=g)
             used.add(who)
             how = "龙套"
         b["pred"] = who
         b["source"] = how
+        if how == "龙套":
+            # 记下性别线索的来源，页面/演员表能区分「读出来的」和「猜的」。
+            b["gender_src"] = gsrc
+            if gsrc == "none":
+                b["is_random"] = True
         b["why"] = ((b.get("why") or "") + "·" + how).strip("·")
         key = {"接续": "fill_prev", "后接": "fill_next", "龙套": "fill_extra"}[how]
         stats[key] = stats.get(key, 0) + 1
@@ -2590,6 +2679,33 @@ def selftest():
     assert _fallback_name(23, "她站在旁边") == "第23章龙套（女）"
     assert _fallback_name(23, "") == "第23章龙套"
     assert _fallback_name(23, "她", {"第23章龙套（女）"}) == "第23章龙套（女）2"
+
+    # 21b 龙套性别四级漏斗（用户 12-12：龙套不该几乎全靠随机）
+    # ① 引导语优先
+    assert _gender_hint("她低声道") == "女" and _lobby_gender(None, None, "她低声道")[0] == "女"
+    # ② 本段叙述：引导语无线索，但同段旁白写着「少女」
+    psn = [{"kind": "narration", "clean": "那名少女回过头。", "text": "那名少女回过头。"},
+           {"kind": "mixed", "clean": "“谁？”", "text": "“谁？”"}]
+    assert _lobby_gender(psn, 1, "")[0] == "女", _lobby_gender(psn, 1, "")
+    # ③ 相邻叙述：本段无可判，下一段旁白有线索
+    psn2 = [{"kind": "dialogue", "clean": "“站住。”", "text": "“站住。”"},
+            {"kind": "narration", "clean": "那位老者拄杖走来。", "text": "那位老者拄杖走来。"}]
+    assert _lobby_gender(psn2, 0, "") == ("男", "next_narr"), _lobby_gender(psn2, 0, "")
+    # ④ 都没有 → 空，且台词内容不得被拿来判性别
+    psn3 = [{"kind": "dialogue", "clean": "“她走了。”", "text": "“她走了。”"}]
+    assert _lobby_gender(psn3, 0, "") == ("", "none"), _lobby_gender(psn3, 0, "")
+    # 双证冲突也不判
+    assert _gender_hint("她又看着他") == ""
+    # ⑤ 同段两个以上具名角色时，代词归属不明 → 宁缺勿错
+    assert _gender_hint("魏东拍拍他的后背。他跟于和搭档多年。",
+                        ["魏东", "于和"]) == ""
+    # 只有一个具名角色时照常用代词
+    assert _gender_hint("他跟于和搭档多年。", ["于和"]) == "男"
+    # ⑥ 相邻叙述中间夹着空白段也要能穿过（真实书段间全是 blank）
+    psn4 = [{"kind": "dialogue", "clean": "“站住。”", "text": "“站住。”"},
+            {"kind": "blank", "clean": "", "text": ""},
+            {"kind": "narration", "clean": "那少女回头。", "text": "那少女回头。"}]
+    assert _lobby_gender(psn4, 0, "") == ("女", "next_narr"), _lobby_gender(psn4, 0, "")
 
     # 22 待定名必须先于补位：上一句是德亚，花园里的人不能变成德亚
     d8 = {"source": "selftest", "chapters": [
