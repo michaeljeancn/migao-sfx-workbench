@@ -856,6 +856,33 @@ def run_identity_gates():
           RI._distinct_feats("银发少女"))
     check("衣着定语算可区分特征", "暗月教服" in RI._distinct_feats("身穿暗月教服的女子"),
           RI._distinct_feats("身穿暗月教服的女子"))
+    for t in ("大祭司", "典狱长", "大萨满", "海军大臣", "皇帝", "黑袍人",
+              "大王子", "二王子", "王后", "村长", "女仆", "闺蜜", "侍者",
+              "亲信", "军官", "低环法师", "禁卫军团长", "龙首", "银龙",
+              "绿龙", "黑龙"):
+        check("裸头衔被识别：%s" % t, RI._bare_ident(t), RI._ident_of(t))
+    check("带定语的具体写法不算裸头衔", not RI._bare_ident("苏赛塔尼国王"),
+          RI._bare_ident("苏赛塔尼国王"))
+    check("原文定语写法被识别", RI._titled_form("苏赛塔尼国王"))
+    check("人名不算裸头衔", not RI._bare_ident("德亚.卡文迪许"))
+
+    # 合并只在「确定是同一人」时发生：同族不并、性别不相容不并、裸头衔不成条。
+    L = RI.Ledger()
+    e1 = L.new("高等精灵", 10)
+    sc = RI.ChapterScan(L, "第X章 测试", ["德亚"])
+    got, conf, why = sc.resolve("木精灵", 30)
+    check("木精灵不会并进高等精灵", got is not e1, got.display() if got else None)
+    check("同族不判确定", conf != "确定", conf)
+
+    L2 = RI.Ledger()
+    L2.new("银发少女", 1)
+    sc2 = RI.ChapterScan(L2, "第X章 测试", [])
+    got2, conf2, why2 = sc2.resolve("银发少年", 5)
+    check("银发少年不会并进银发少女", got2 is None or got2.desc != "银发少女",
+          got2.display() if got2 else None)
+
+    got3, conf3, why3 = sc2.resolve("大王子", 8)
+    check("裸头衔不成条目", got3 is None, got3.display() if got3 else None)
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
