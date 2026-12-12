@@ -46,6 +46,39 @@ _IDENT = ("大主教", "红衣主教", "司祭", "祭司", "司铎", "神父", "
           "矮人", "兽人", "亡灵", "骷髅", "魔女", "女巫", "教宗", "教皇",
           "国王", "女王", "公主", "王子", "伯爵", "子爵", "男爵", "公爵")
 
+_IDENT_SET = frozenset(_IDENT)
+
+# 裸头衔：整个称呼就是一个身份词。它不能当角色名——一本书可以同时有
+# 四个「魔女」、两个「国王」。带定语的写法（苏赛塔尼国王／晨曦教会的教宗）
+# 才是可区分的称呼，不在本表内。
+BARE_TITLES = frozenset("""
+国王 女王 王后 王妃 王子 公主 大王子 二王子 三王子 皇帝 女皇 帝君
+教宗 教皇 大主教 红衣主教 主教 大祭司 祭司 司祭 司铎 神父 牧师 修女
+魔女 女巫 大魔女 巫师 法师 低环法师 大法师 萨满 大萨满
+典狱长 禁卫军团长 军团长 副军团长 团长 队长 将军 元帅 副官 军官 海军大臣
+大臣 宰相 管家 老管家 仆从 女仆 侍女 侍者 酒保 车夫 马车夫 报童 村长
+商人 摊主 掌柜 老板 士兵 卫兵 守卫 骑士 刺客 杀手 佣兵 水手 船夫
+黑袍人 黑衣人 亲信 小弟 闺蜜 冒险者 女性冒险者 男性冒险者
+精灵 高等精灵 木精灵 银龙 黑龙 绿龙 红龙 龙首 兽人之王 矮人 兽人
+众人 众士兵 众卫兵 众水手 众商人 众木精灵 众高等精灵 众黑龙 众女巫 众守卫
+""".split()) | _IDENT_SET
+
+_TITLED_RX = re.compile(
+    r"^[一-龥]{2,8}(?:的)?"
+    r"(?:教宗|教皇|国王|大主教|主教|大祭司|祭司|魔女|女巫|大臣|皇帝|"
+    r"典狱长|大萨满|管家|王子|公主|王后|伯爵|公爵|侯爵|精灵|银龙|黑龙|红龙|绿龙)"
+    r"(?:[一二三四五六七八九十\d]+世)?$")
+
+
+def _titled_form(s):
+    """带定语的具体写法：「苏赛塔尼国王」「晨曦教会的教宗」「卡文迪许伯爵」。
+
+    定语任意 2~8 字，整串必须以头衔结尾，所以「国王的愤怒」不算；
+    本身就在 BARE_TITLES 里的（如「海军大臣」）一律不算——那是职位名。
+    """
+    t = _clean(s)
+    return t not in BARE_TITLES and bool(_TITLED_RX.match(t))
+
 # 只收性别无歧义的人形名词：用它们判断「这个裸指称能不能指那条」。
 _CLS = {}
 for _w in ("少女", "女孩", "女子", "女人", "姑娘", "妇人", "修女", "侍女",
@@ -140,8 +173,8 @@ def _cls_of(s):
 
 
 def _bare_ident(s):
-    """整个词就是一个身份称呼（司祭/魔女/守卫），不是名字。"""
-    return _clean(s) in _IDENT
+    """整个词就是一个身份称呼（司祭/魔女/大王子），不是名字。"""
+    return _clean(s) in BARE_TITLES
 
 
 def _ident_of(s):
@@ -227,7 +260,11 @@ class Ledger(object):
         for f in feats:
             for e in self._by_feat.get(f, ()):
                 e = self.alive(e)
-                if cls and e.cls and cls != e.cls and not (e.distinct & feats):
+                if _bare_ident(e.display()):
+                    continue
+                # 性别不相容一律不并：银发少年 ≠ 银发少女（同一条描写可以
+                # 有不同的人，性别是最便宜的硬闸门）。
+                if cls and e.cls and cls != e.cls:
                     continue
                 n = len(feats & e.distinct)
                 if n > best_n:
@@ -502,6 +539,9 @@ class ChapterScan(object):
     def _from_focus(self, want_cls="", want_head=""):
         for e in reversed(self.focus):
             e = self.L.alive(e)
+            # 裸头衔（魔女/大王子/守卫）不是一个人，焦点永远不该落在它身上。
+            if _bare_ident(e.display()):
+                continue
             if want_cls and e.cls and e.cls != want_cls:
                 continue
             if want_head and e.desc and not e.desc.endswith(want_head) and \
@@ -534,11 +574,13 @@ class ChapterScan(object):
             if e is not None and (feats & e.distinct):
                 e.add_surface(p)
                 return e, "确定", "特征相同（%s）" % "、".join(sorted(feats & e.distinct))
-        # ④ 身份词：司祭少年 / 那个年轻司祭 / 高等精灵
+        # ④ 身份词：只在**唯一候选**、且这个称呼本身不是裸头衔时成立。
+        #    「司祭少年」可以；裸「魔女」有四个，绝不并。
         ident = _ident_of(p)
-        if ident:
+        if ident and not _bare_ident(p):
             cand = [x for x in self.L.entries
-                    if self.L.alive(x) is x and ident in x.surf | x.feats]
+                    if self.L.alive(x) is x and not _bare_ident(x.display())
+                    and ident in (x.surf | x.feats)]
             if len(cand) == 1:
                 e = cand[0]
                 e.add_surface(p)
@@ -558,6 +600,9 @@ class ChapterScan(object):
             e = self._from_focus("男" if p == "他" else "女")
             if e is not None:
                 return e, "推断", "代词"
+        # 裸头衔不新立条目（即使 allow_new=True）：落龙套由调用方负责。
+        if _bare_ident(p):
+            return None, "", "裸头衔不成条"
         if not allow_new:
             return None, "", ""
         e = self.L.new(p, line)
