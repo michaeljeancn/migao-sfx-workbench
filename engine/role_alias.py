@@ -832,10 +832,19 @@ def bind_variants(result, data, table=None):
             if n and n not in ("未定", "系统"):
                 talk.setdefault(n, 0)
     names = sorted(n for n in talk if len(n) >= VARIANT_MIN and not _is_role_word(n))
+    whole, offs, chmap = _full_scan(data)
+    # 正文里一次都不出现的名字，_decide() 本来就判不了（它要求两边 n>=1）。
+    # 而这些「不出现」的名字绝大多数是兜底占位名「第N章龙套（男）10」：收口
+    # （_collapse_lobby）在这之后才跑，所以每个临时名都进来撑大了 O(n²)。
+    # 实测 120 章候选 1386 个、其中 1344 个是占位名，只这一处就拖到 100s 以上。
+    # 提前剔掉不改变任何结论（它们原本也全部被判「无从比」）。
+    absent = [n for n in names if n not in whole]
+    if absent:
+        names = [n for n in names if n in whole]
+    st["names_absent"] = len(absent)
     st["names"] = len(names)
     if not names:
         return st
-    whole, offs, chmap = _full_scan(data)
     prof = {}
 
     def _prof(n):
@@ -2327,6 +2336,24 @@ def selftest():
     assert st4["variant"] == 1, st4
     n4 = variant_notes(data4, bad_map(tab4))
     assert len(n4) == 1 and n4[0]["line"] == 40, n4
+
+    # ⑩b 正文里一次都不出现的名字不进两两比对：兜底占位名「第N章龙套（男）10」
+    #     在收口（_collapse_lobby）之前就进了角色表，全文一次都不会出现。
+    #     它们原本也全被判「无从比」，提前剔掉只是少算 O(n²)，结论不变。
+    res5 = {"chapters": {"第一章": {
+        "cast": [{"name": "卡米尔"}, {"name": "第9章龙套（男）2"}],
+        "blocks": {"1": {"pred": "卡米尔"},
+                   "2": {"pred": "第9章龙套（男）2"}}},
+        "第二章": {"cast": [{"name": "第9章龙套（男）10"}],
+                  "blocks": {"3": {"pred": "第9章龙套（男）10"}}}}}
+    data5 = {"chapters": [{"title": "第一章", "paragraphs": [
+        {"line": 1, "clean": "卡米尔说道。", "action_text": "卡米尔说道。"}]},
+        {"title": "第二章", "paragraphs": []}]}
+    tab5 = Table(None)
+    st5 = bind_variants(res5, data5, tab5)
+    assert st5.get("names_absent") == 2, st5        # 两个占位名在正文里都不出现
+    assert st5["names"] == 1, st5                    # 只留下正文里真出现过的卡米尔
+    assert not tab5.aliases, tab5.aliases            # 占位名之间不许互相并
 
     # ⑪ 待定角色表：前文只有代称 / 身份称呼 / 简称的人，要单独列出来
     def _mk(texts, pred=None):

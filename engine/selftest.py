@@ -968,6 +968,22 @@ def run_identity_gates():
     got = RI.titled_claims(paras, {"梅薇丝", "名字甲"}, ["魔女"], min_hits=2)
     check("两次以上才升级", [c[:2] for c in got] == [("魔女", "梅薇丝")], got)
     check("只出现一次的不升级", all(c[1] != "名字甲" for c in got), got)
+    # 字面量扫描的三个边界：每段每对只计一次、定语前缀不算、长的头衔先命中
+    # 也不能把短头衔的那对吃掉（「木精灵阿普顿」不该算成「精灵阿普顿」）。
+    gap = [{"line": 1, "kind": "narration",
+            "clean": "魔女梅薇丝走开，魔女梅薇丝又回来"},
+           {"line": 2, "kind": "narration", "clean": "半精灵卡米尔站着，木精灵阿普顿坐着"}]
+    got2 = RI.titled_claims(gap, {"梅薇丝", "卡米尔", "阿普顿"},
+                            ["魔女", "精灵", "木精灵"])
+    check("同段只计一次", [(c[0], c[1], c[2]) for c in got2] == [], got2)
+    check("定语前缀不算整条头衔",
+          not any(c[0] == "精灵" for c in got2), got2)
+    # 同一段里两种头衔各命中一次，凑够 2 次才认
+    two = [{"line": 1, "kind": "narration", "clean": "木精灵阿普顿说"},
+           {"line": 2, "kind": "narration", "clean": "木精灵阿普顿又"}]
+    got3 = RI.titled_claims(two, {"阿普顿"}, ["精灵", "木精灵"])
+    check("带定语的头衔自身成立", [(c[0], c[1]) for c in got3] == [("木精灵", "阿普顿")],
+          got3)
 
     L4 = RI.Ledger()
     L4.new("魔女", 1)
@@ -1012,6 +1028,42 @@ def run_identity_gates():
     check("多义头衔单独列清单",
           [x["bare"] for x in RI.ambiguous_titled(cl)] == ["法师", "银龙"],
           RI.ambiguous_titled(cl))
+    # 报告里是 dict（还带 chapter），不是 5 元组；两种形状都要能判。
+    # 255 章全量第一次跑到这里就因为多一个字段解包失败。
+    cd = [{"bare": "管家", "name": "凯尔特", "hits": 10, "line": 5,
+           "snippet": "", "chapter": "第一章"},
+          {"bare": "法师", "name": "德亚", "hits": 3, "line": 1,
+           "snippet": "", "chapter": "第一章"},
+          {"bare": "法师", "name": "艾维斯", "hits": 5, "line": 2,
+           "snippet": "", "chapter": "第二章"}]
+    check("报告 dict 形状也能判唯一头衔",
+          [RI._pair_of(c)[0] for c in RI.unique_titled(cd)] == ["管家"],
+          RI.unique_titled(cd))
+    check("报告 dict 形状也能列多义",
+          [x["bare"] for x in RI.ambiguous_titled(cd)] == ["法师"],
+          RI.ambiguous_titled(cd))
+    # 报告里一处命中一条：同一个「魔女梅薇丝」在第 130/154/198 章各一条。
+    # 按条目数判多义会把唯一的「魔女＝梅薇丝」误判成多义，和自己白名单打架。
+    same = [{"bare": "魔女", "name": "梅薇丝", "hits": 3, "line": 14010,
+             "snippet": "", "chapter": "第一百三十章"},
+            {"bare": "魔女", "name": "梅薇丝", "hits": 7, "line": 17418,
+             "snippet": "", "chapter": "第一百五十四章"},
+            {"bare": "魔女", "name": "梅薇丝", "hits": 2, "line": 23973,
+             "snippet": "", "chapter": "第一百九十八章"}]
+    check("同一对多处命中不算多义", not RI.ambiguous_titled(same),
+          RI.ambiguous_titled(same))
+    check("同一对多处命中只留一条白名单", len(RI.unique_titled(same)) == 1,
+          RI.unique_titled(same))
+    check("白名单取命中数最高的那条", RI.unique_titled(same)[0]["hits"] == 7,
+          RI.unique_titled(same)[0])
+    mixed = same + [{"bare": "教宗", "name": "柯尔卡迪二世", "hits": 4,
+                     "line": 6843, "snippet": "", "chapter": "第二十章"},
+                    {"bare": "教宗", "name": "格莉丝塔芙", "hits": 2,
+                     "line": 27213, "snippet": "", "chapter": "第二百四十章"}]
+    check("真多义按人名判", [x["bare"] for x in RI.ambiguous_titled(mixed)] == ["教宗"],
+          RI.ambiguous_titled(mixed))
+    check("真多义不进白名单", [x.get("bare") for x in RI.unique_titled(mixed)] == ["魔女"],
+          RI.unique_titled(mixed))
 
     # 同样一份结果，写回模式应当仍能补上 pred（阶段二开关打开时行为不变）。
     r2 = {"version": "t", "chapters": {"第1章 测试": {

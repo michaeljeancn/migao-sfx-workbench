@@ -466,16 +466,22 @@ def titled_claims(paras, known_names, bare_titles, min_hits=2):
     这是原文直接写出来的强证据，比特征推断硬得多。限定为**已知角色名**，
     同一对至少出现 min_hits 次才认，避免一次笔误或转述。
     返回 [(头衔, 人名, 次数, 首见行, 首见片段)]。
+
+    实现是**字面量扫描**，不是每条「头衔×人名」都编一个正则：255 章实测
+    per-章重编 70 万条正则、98 秒（`re.compile` 占 86 秒）。按首字给人名建
+    索引后，一段文本里只需按头衔找位置、再看后面是不是某个已知人名。
+    语义与逐对 `b(?:的)?n` 的正则搜索一致：**每段每对只计一次**，取该对
+    在本段里的首次命中；首见位置前挂着定语就不计这一对。
     """
     # 已知人名里混着裸头衔（名册有时把「大祭司」也收进来）时必须剔掉：
     # 「精灵大祭司」是「精灵族的大祭司」，不是「精灵」这个人叫大祭司。
-    known = [n for n in known_names if n and not _bare_ident(n)]
-    if not known:
+    known = [_clean(n) for n in known_names if n and not _bare_ident(n)]
+    bare = [_clean(b) for b in (bare_titles or []) if b]
+    if not known or not bare:
         return []
-    pats = [(b, n, re.compile(_clean(b) + r"(?:的)?" + re.escape(_clean(n))))
-            for b in bare_titles for n in known if n != b]
-    if not pats:
-        return []
+    by_first = {}
+    for n in known:
+        by_first.setdefault(n[0], []).append(n)
     # 定语修饰过的写法不是这个裸头衔本身：「半精灵卡米尔」不能让「精灵」
     # 整条都并到卡米尔身上（另一个人可能是高等精灵）。
     mod_pfx = ("半", "木", "高", "暗", "血", "银", "黑", "红", "绿", "金",
@@ -488,20 +494,42 @@ def titled_claims(paras, known_names, bare_titles, min_hits=2):
         if not tx:
             continue
         line = p.get("line")
-        for b, n, rx in pats:
-            if b not in tx or n not in tx:
-                continue
-            m = rx.search(tx)
-            if not m:
-                continue
-            if m.start() > 0 and tx[m.start() - 1] in mod_pfx:
-                continue          # 前面还挂着定语，不是裸头衔
-            k = (b, n)
-            if k not in found:
-                found[k] = [0, line, tx[max(0, m.start() - 6):m.end() + 8]]
-            found[k][0] += 1
+        done = set()              # 本段已裁决过的对：后面的命中不再计
+        for b in bare:
+            i = tx.find(b)
+            while i >= 0:
+                j = i + len(b)
+                if j < len(tx) and tx[j] == "的":
+                    j += 1
+                for n in by_first.get(tx[j] if j < len(tx) else "", ()):
+                    if n == b or not tx.startswith(n, j):
+                        continue
+                    k = (b, n)
+                    if k in done:          # 本段首次命中已计（或已弃）
+                        continue
+                    done.add(k)
+                    if i > 0 and tx[i - 1] in mod_pfx:
+                        continue           # 前面还挂着定语，不是裸头衔
+                    if k not in found:
+                        found[k] = [0, line,
+                                    tx[max(0, i - 6):j + len(n) + 8]]
+                    found[k][0] += 1
+                i = tx.find(b, i + 1)
     return [(b, n, v[0], v[1], v[2]) for (b, n), v in found.items()
             if v[0] >= min_hits]
+
+
+def _pair_of(c):
+    """一条「头衔+人名」claim → (裸头衔, 人名)。两种形状都认：
+
+    - `titled_claims()` 产出的 5 元组 (裸头衔, 人名, 命中数, 行号, 片段)
+    - `build()` 报告里的 dict（还多一个 chapter）
+    只读报告用的是 dict；两两比对函数只能挑出前两项，多一个字段就解包失败
+    （255 章全量第一次跑到这里就崩了）。
+    """
+    if isinstance(c, dict):
+        return c.get("bare") or "", c.get("name") or ""
+    return c[0], c[1]
 
 
 def unique_titled(claims):
@@ -511,20 +539,44 @@ def unique_titled(claims):
     同时指 柯尔卡迪二世/格莉丝塔芙，「银龙」同时指 亚摩斯/伊格妮丝。
     这些头衔是类名，把整条并进其中任何一个人都会把别人的台词带走。
     多义头衔保留在报告里供人工裁定，但不进拟合并清单。
+
+    同一对在报告里有很多条（一处命中一条），这里按 (头衔, 人名) 去重，
+    只留命中数最高的一条——拟合并清单是按「谁并进谁」列的，不是按出现处。
     """
-    am = {}
-    for b, n, _c, _l, _s in claims:
+    am, best = {}, {}
+    for c in claims:
+        b, n = _pair_of(c)
         am.setdefault(b, set()).add(n)
-    return [c for c in claims if len(am.get(c[0], ())) == 1]
+        hit = c.get("hits") if isinstance(c, dict) else c[2]
+        k = (b, n)
+        if k not in best or (hit or 0) > (best[k][0] or 0):
+            best[k] = (hit, c)
+    return [best[(b, n)][1] for b in am if len(am[b]) == 1
+            for n in sorted(am[b])]
 
 
 def ambiguous_titled(claims):
-    """一个裸头衔指向多个人时的明细，供人工裁定。"""
+    """一个裸头衔指向**多个人**时的明细，供人工裁定。
+
+    必须按**不同人名**去重：报告里一条 claim 是一处命中（「魔女梅薇丝」在
+    第 130～212 章各记一条，十几条全是同一个人）。按条目数判「多义」会把
+    唯一的「魔女＝梅薇丝」也判成多义，和 `unique_titled` 的白名单自相矛盾
+    （255 章全量实测：管家→凯尔特 两条、魔女→梅薇丝 十几条，都只有一个人）。
+    """
     am = {}
-    for b, n, c, l, s in claims:
-        am.setdefault(b, []).append({"name": n, "hits": c, "line": l,
-                                     "snippet": s})
-    return [{"bare": b, "names": v} for b, v in am.items() if len(v) > 1]
+    for c in claims:
+        b, n = _pair_of(c)
+        if isinstance(c, dict):
+            hit, line, snip = c.get("hits"), c.get("line"), c.get("snippet")
+        else:
+            hit, line, snip = c[2], c[3], c[4]
+        slot = am.setdefault(b, {})
+        cur = slot.get(n)
+        if cur is None or (hit or 0) > (cur["hits"] or 0):
+            slot[n] = {"name": n, "hits": hit, "line": line, "snippet": snip}
+    return [{"bare": b, "names": sorted(v.values(),
+                                        key=lambda x: -(x["hits"] or 0))}
+            for b, v in am.items() if len(v) > 1]
 
 
 def _short(n):
