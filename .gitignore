@@ -42,6 +42,9 @@ engine/script_ch1.json
 engine/style_choice.json
 engine/feedback.json
 engine/feedback_template.json
+# 判断层运行缓存（键含书中章节标题与原文指纹，属本机运行产物，不入库）
+engine/判断缓存.json
+engine/判断缓存_v*_对照.json
 shell/.zig-cache/
 
 # 发布密钥/卡密（本机填写，不入库；模板见 engine/builtin_card.example.py）
