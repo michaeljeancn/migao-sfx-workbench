@@ -23,6 +23,7 @@
 import hashlib
 import io
 import json
+import meter
 import os
 import re
 import sys
@@ -62,7 +63,12 @@ import voice_ann as VA
 #     ③synthetic 兜底「空旷」段不再作为独立音乐候选，旧裁定必须重算。
 # 14：2026-12-03 跨行【】系统块：开括号未闭合时后续行（含无【】的行）都算系统，
 #     遇】复位；书信抬头（亲启/敬启等，有落款人）除外。旧角色/判断裁定必须重算。
-JUDGE_VERSION = "14"
+# 15：2026-12-12 P0-2~P0-5——①同章后续批与音乐第二遍各自带紧凑判据（不再依赖
+#     不存在的对话历史）；②有坏批不落盘（半成品不当成品）；③裁定词认不出就弃权
+#     （不再把「也许／说不清」当保留）；④指纹计入基调卡实质字段。
+#     **旧缓存不再按版本号拒读**：严格按指纹命中/未命中，重判由用户决定
+#     （12-12 用户定：判哪本书、什么时候判，不该被规则升级自动绑定）。
+JUDGE_VERSION = "15"
 CACHE_NAME = "判断缓存.json"
 
 
@@ -371,6 +377,19 @@ _SYS = (
 _FW_CACHE = {}
 
 
+# P0-2：紧凑判定口径。后续批（_cont）与第二遍音乐（brief）都要自带这一块。
+# 为什么不能靠「第一批已经说过」：后端每次 complete 只发 [system, user] 两条，
+# 没有跨轮历史（local_analyze.py:534-543），上一批的判据不会自动进下文。
+# 内容与 build_prompt 里的整块 keep_rule 同义，只是压短；改口径时两处同改。
+# 留 `【判定口径` 抬头是有意的：自测拿它判断「这一批有没有判据」。
+_KEEP_RULE_COMPACT = (
+    "【判定口径（务必遵守）】\n"
+    "· 音效对上原文的具体动作/道具/声源就留；不要因为「可有可无」而删。\n"
+    "· 音乐作用是「情绪」不等于该删；只有纯信息交代、或与本章基调明显冲突才删。\n"
+    "· 判删的理由只能是「原文没这个声音 / 这段音乐无处安放」，不是「不确定」。\n\n"
+)
+
+
 def _family_words():
     """模板库层的族词表（`book_tone.json` 顶层），用于 role_word → 族名。
 
@@ -587,10 +606,43 @@ def _card_of(tone):
     return {}
 
 
-def build_prompt(chapter, cands, tone, patches, rules=None, mood="", voice=""):
+def _skel_lines(skeleton, lines):
+    """骨架行 → 紧凑文本：`L3 德亚（动作）[声：木门开合]`。
+
+    配乐/音效判断要的不是台词全文——它要的是「这行有没有人声、边上有什么动作、
+    有没有声源词」。台词只留一个很短的引子（判情绪用），动作留句首（判场景用），
+    声源词必须全留（音效候选就靠它）。这样一行的预算固定，比原文的 80 字切片短。
+    """
+    parts = []
+    for ln in lines:
+        r = (skeleton or {}).get(ln) or (skeleton or {}).get(str(ln))
+        if r is None:
+            continue
+        segs = ["L%d" % ln]
+        if r.get("who"):
+            segs.append(r["who"])
+        if r.get("say"):
+            segs.append("『%s』" % r["say"][:14])
+        if r.get("act"):
+            segs.append("（%s）" % r["act"][:20])
+        if r.get("sounds"):
+            segs.append("[声:%s]" % "、".join(r["sounds"]))
+        parts.append(" ".join(segs))
+    return "\n".join(parts)
+
+
+def build_prompt(chapter, cands, tone, patches, rules=None, mood="", voice="",
+                 skeleton=None, brief=False):
     text_at = _text_at(chapter)
     card = _card_of(tone)
     blocks, asks = [], []
+
+    def _ctx(lines):
+        # 有骨架就用骨架（谁/说什么/什么声），没有才回退到原文切片。
+        # 云端与本地 4B 走同一条路：骨架是纯字符串拼装，不依赖算力。
+        if skeleton:
+            return _skel_lines(skeleton, lines)
+        return _frag(text_at, lines)
 
     for i, m in enumerate(cands["music"], 1):
         seg_p = _seg_patches(m, patches)
@@ -624,23 +676,36 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood="", voice=""):
             # 段内已有用户处置时，必须连处置一起给：长段的原文采样只有
             # 首尾几行，光看原文会以为整段是一段音乐铺到底。
             head += "\n【本段内用户已做的处置（定论）】\n" + "\n".join(seg_p)
-        blocks.append(head + "\n" + _frag(text_at, _seg_lines(m, text_at)))
+        blocks.append(head + "\n" + _ctx(_seg_lines(m, text_at)))
         if m.get("tr"):
             asks.append("M%d 留|删 停|续 [作用域] [描述词]" % i)
         else:
             asks.append("M%d 留|删 [作用域] [描述词]" % i)
 
+    # 转场与音效候选共用一段窗口：同一行常被多个候选的 ±CTX 覆盖，
+    # 逐候选重复渲染等于同一句话发好几遍（实测第一章 42 行窗口只 34 行不同，
+    # 重复 8 行；整章合起来能省 16%）。合并成一张行号表，只渲染一次，
+    # 每个候选只写自己的行号与理由。
+    _tl_lines = set()
+    for _t in cands["transitions"]:
+        _tl_lines |= set(range(_t["line"] - CTX, _t["line"] + CTX + 1))
+    for _s in cands["sfx"]:
+        _tl_lines |= set(range(_s["line"] - CTX, _s["line"] + CTX + 1))
+    _tl_lines = sorted(_tl_lines)
+
     for i, t in enumerate(cands["transitions"], 1):
-        blocks.append("[T%d] 候选转场 L%d（规则判为「%s」：%s）\n%s" % (
-            i, t["line"], t["kind"] or "未定", t["why"],
-            _frag(text_at, range(t["line"] - CTX, t["line"] + CTX + 1))))
+        blocks.append("[T%d] 候选转场 L%d（规则判为「%s」：%s）" % (
+            i, t["line"], t["kind"] or "未定", t["why"]))
         asks.append("T%d 是|否 <地点|时间|情绪>" % i)
 
     for i, s in enumerate(cands["sfx"], 1):
-        blocks.append("[S%d] 候选音效 L%d：%s\n%s" % (
-            i, s["line"], "、".join(s["sounds"]),
-            _frag(text_at, range(s["line"] - CTX, s["line"] + CTX + 1))))
+        blocks.append("[S%d] 候选音效 L%d：%s" % (
+            i, s["line"], "、".join(s["sounds"])))
         asks.append("S%d 留|删" % i)
+
+    if _tl_lines:
+        blocks.append("【候选附近原文】（上面的 T/S 候选按行号对照这里）\n"
+                      + _ctx(_tl_lines))
 
     rb = _rules_block(rules)
     # 描述词修正：候选的描述词是 md（0.6B 分析阶段）给的，它按字面词判断——写「死灵
@@ -698,6 +763,41 @@ def build_prompt(chapter, cands, tone, patches, rules=None, mood="", voice=""):
         "（恐惧、紧张、悲愤都是常见配乐点），只有这段是纯信息交代、或与本章基调明显冲突时才删。\n"
         "· 判「删」的理由必须是「原文里没有这个声音 / 这段音乐无处安放」，不是「不确定」。\n\n"
     )
+    # brief = 本章的第二遍（音乐）：第一遍已经把本书基调、本书规则、评审示例、
+    # 转场判据、留删口径都发过一次，第二遍只做音乐取舍，再发一遍纯属重复。
+    # 但【本章基调】必须留——Review Focus 4：没有它，长铺音乐段会被判成情绪段。
+    #
+    # P0-2：这里过去假设「第二遍在同一段对话里」，于是把【判定口径】也省掉了。
+    # 实测 LocalServerBackend.complete 每次只发 [system(user 批)] 两条消息，
+    # 后端**没有任何跨轮历史**（local_analyze.py:534-543）。结果是最关键的那
+    # 一遍音乐判断，恰好丢掉了把删除率从 68% 压到 17% 的三条口径。
+    # 所以精简版必须自带一份紧凑口径，不能靠记忆。
+    if brief:
+        body = (
+            _mood_line(mood)
+            + word_hint
+            + _KEEP_RULE_COMPACT
+            + "【候选点】" + scope + "\n" + "\n\n".join(blocks) + "\n\n"
+            + "【回答格式】每个候选一行，按顺序，不要解释、不要多余文字：\n"
+            + "\n".join(asks) + "\n"
+            "示例：M1 留 氛围\nM2 删\n"
+        )
+        return body
+    # 同章后续批（_cont）：本书基调/本书规则/评审示例这几块属于「整本书的口味」，
+    # 同章内不变，第一批发过即可。但判法（转场三条 + 留删口径）必须每批自带：
+    # 后端不带对话历史，「判法与前面几批相同」这句空指代对小模型等于没给判据。
+    # 只保留【本章基调】——它决定音乐段的取舍方向，缺了会判错（Review Focus 4）。
+    if cands.get("_cont"):
+        body = (
+            _mood_line(mood)
+            + word_hint
+            + (trans_rule if cands.get("transitions") else "")
+            + _KEEP_RULE_COMPACT
+            + "【候选点】" + scope + "\n" + "\n\n".join(blocks) + "\n\n"
+            + "【回答格式】每个候选一行，按顺序，不要解释：\n"
+            + "\n".join(asks) + "\n"
+        )
+        return body
     body = (
         "【本书基调】\n" + _tone_block(tone) + "\n\n"
         + _mood_line(mood)
@@ -749,6 +849,41 @@ def _mood_line(mood):
 # ---------------------------------------------------------------------------
 _RE_LINE = re.compile(r"^\s*([MTS])\s*(\d+)\s+(.+?)\s*$")
 
+# P0-4：回答动词的正/反义词表。只认这些，认不出就弃权。
+# 为什么必须列全：过去是「不是留就删」——模型写「保留」「Keep」「删除」这类
+# 同义说法时，整行音效被删、转场被判否、音乐被判删，而日志一切正常。
+# 弃权的语义：这一条裁定不采纳，该候选沿用规则结果（规则结果不是空，
+# 所以不违反「绝不留空」）。
+_YES_WORDS = ("留", "保留", "是", "是的", "对", "要", "需要", "有", "确定",
+              "keep", "retain", "stay", "y", "yes", "true", "1", "ok", "√")
+_NO_WORDS = ("删", "删除", "去掉", "取消", "否", "不", "不是", "没有", "无需",
+             "无用", "不算",
+             "drop", "cut", "remove", "delete", "discard", "n", "no",
+             "false", "0", "×")
+
+
+def _verdict_word(verdict):
+    """回答首词 → True(正) / False(反) / None(认不出，弃权)。
+
+    先归一化再比：去掉标点与空白、转小写，避免「保留，。」这种尾巴影响判定。
+    """
+    w = re.sub(r"[^\w一-鿿]", "", str(verdict or "")).strip().lower()
+    if not w:
+        return None
+    if w in _YES_WORDS:
+        return True
+    if w in _NO_WORDS:
+        return False
+    # 「保留一下」「删除掉」这类带后缀的说法：只在词表命中时算数，
+    # 不做前缀模糊匹配——「不用」与「不用删」是两回事，模糊匹配会误判。
+    for x in _YES_WORDS:
+        if len(x) > 2 and w.startswith(x):
+            return True
+    for x in _NO_WORDS:
+        if len(x) > 2 and w.startswith(x):
+            return False
+    return None
+
 
 def parse_reply(text, cands):
     """返回 {music:{idx:verdict}, transitions:{line:verdict}, sfx:{line:[drop]}}。"""
@@ -773,7 +908,11 @@ def parse_reply(text, cands):
             if not (1 <= num <= len(cands["music"])):
                 continue
             seg = cands["music"][num - 1]
-            keep = verdict.startswith("留") or verdict.lower() in ("keep", "y", "yes")
+            keep = _verdict_word(verdict)
+            if keep is None:
+                # P0-4：认不出正反就弃权——音乐按规则结果（通常保留），
+                # 不能因为模型写了个没见过的词就把它删掉。
+                continue
             # 段末有转场时多一个「停|续」位。只认这两个字本身：
             # 小模型爱写「停 断」「续 接」，放进去会把作用域位挤掉。
             stop = ""
@@ -808,7 +947,9 @@ def parse_reply(text, cands):
             if not (1 <= num <= len(cands["transitions"])):
                 continue
             t = cands["transitions"][num - 1]
-            yes = verdict.startswith("是") or verdict.lower() in ("y", "yes", "true")
+            yes = _verdict_word(verdict)
+            if yes is None:
+                continue                 # P0-4：认不出的动词弃权，沿用规则的转场标记
             # 只采纳「是/否」，类别仍用规则判的：0.6B 分不清地点/时间/情绪，
             # 实测第三章 5 个转场（含 2 个情绪反转）全被它答成「地点」。
             out["transitions"][t["line"]] = {"is": yes, "kind": t["kind"]}
@@ -818,7 +959,10 @@ def parse_reply(text, cands):
             s = cands["sfx"][num - 1]
             # 判「删」就删整行：0.6B 没有能力从多个声名里挑哪一个，
             # 让它填声名只会照抄示例（实测答出候选里根本没有的「厮杀」）。
-            drop = [] if verdict.startswith("留") else list(s["sounds"])
+            keep = _verdict_word(verdict)
+            if keep is None:
+                continue                 # P0-4：认不出的动词弃权，这一行音效保持原样
+            drop = [] if keep else list(s["sounds"])
             out["sfx"][s["line"]] = drop
     return out
 
@@ -827,13 +971,24 @@ def parse_reply(text, cands):
 # 5. 缓存
 # ---------------------------------------------------------------------------
 def fingerprint(chapter, tone, patches, grade="", mood="", voice=""):
+    """指纹只认「会让这一章的结果不一样」的输入：正文、基调、补丁、档位、基调、
+    选段标注。
+
+    刻意**不含 JUDGE_VERSION**（12-12 用户定）：规则升级不再自动把全书打成
+    未命中、被动重判一遍。旧版判据的裁定该怎么处理由用户决定——要按新口径
+    重判，把 `run_project(..., force=True)` 的 force 打开即可。
+    """
     h = hashlib.sha256()
-    h.update(JUDGE_VERSION.encode("utf-8"))
     h.update((chapter.get("title") or "").encode("utf-8"))
     for p in chapter.get("paragraphs") or []:
         h.update(("%s\x01%s\x02" % (p.get("line"), p.get("text") or "")).encode("utf-8"))
-    # 基调只取名字/标识：整个 card 序列化既慢又可能含非 JSON 类型，
-    # 而判断真正依赖的是「哪张卡」，不是它的每个字段。
+    # P0-5：基调卡不再只取名字/标识。旧写法只哈希 name/id，而 _tone_block
+    # 实际把 core / avoid / palette / families / music_policy / sfx 密度全发进了
+    # 提示词（judge.py:483-546）。用户改了卡里的音乐政策、名字却没变时，旧裁定
+    # 会继续命中——「改了卡却判旧结论」是这个层最隐蔽的一类故障。
+    # 代价：指纹一变，已有缓存全部失效，每本书重判一次（已确认接受）。
+    # 只取发进提示词的那几个字段，且 sort_keys 序列化：卡里其它字段（备注、
+    # 时间戳）不该造成无谓重判。
     tone_sig = ""
     if tone:
         t0 = tone[0] if len(tone) > 0 else None
@@ -841,6 +996,16 @@ def fingerprint(chapter, tone, patches, grade="", mood="", voice=""):
         tone_sig = (t0.get("name") or t0.get("id") or "") if isinstance(t0, dict) else str(t0 or "")
         if isinstance(c1, dict):
             tone_sig += "|" + str(c1.get("name") or c1.get("id") or "")
+        card = _card_of(tone)
+        if card:
+            try:
+                tone_sig += "|" + json.dumps(
+                    {k: card.get(k) for k in
+                     ("core", "mood_core", "avoid", "mood_avoid", "palette",
+                      "families", "music_policy", "sfx", "category")},
+                    ensure_ascii=False, sort_keys=True, default=str)
+            except Exception:
+                tone_sig += "|" + repr(sorted(card.keys()))
     h.update(tone_sig.encode("utf-8"))
     h.update(json.dumps(patches or [], ensure_ascii=False, sort_keys=True).encode("utf-8"))
     h.update(str(grade or "").encode("utf-8"))
@@ -863,6 +1028,9 @@ def _keep_old_cache(p, old_ver):
 
     实测教训：10→11 时用户手上有整本 251 章的旧裁定，直接覆盖就没法对照新旧口径。
     旁路写失败绝不中断主流程（沿用状态文件那套原则）；已有对照文件不覆盖。
+
+    注意（12-12）：`load_cache` 已不再按版本号拒读，这里只在「模型档位切换」
+    时调用（旧档位的裁定挂起前另存对照），不再因规则版本升级自动触发。
     """
     try:
         # 非法字符换成下划线而不是删掉：切换模型时 tag 形如「12_remote_deepseek_chat」，
@@ -879,15 +1047,18 @@ def _keep_old_cache(p, old_ver):
 
 
 def load_cache(pdir):
+    """读判断缓存。**旧版本的也照读，不因版本号拒读。**
+
+    版本升级不等于「用户要求重判」：判不判这本书由用户在页面决定（12-12）。
+    旧缓存里的裁定行号与候选键仍然有效，出稿照常能命中；要按新口径重判，
+    把 `run_project(..., force=True)` 的 force 打开即可（当前无页面入口）。
+    """
     p = cache_path(pdir)
     if not os.path.exists(p):
         return {"version": JUDGE_VERSION, "chapters": {}}
     try:
         d = json.load(io.open(p, encoding="utf-8"))
     except Exception:
-        return {"version": JUDGE_VERSION, "chapters": {}}
-    if d.get("version") != JUDGE_VERSION:
-        _keep_old_cache(p, d.get("version"))
         return {"version": JUDGE_VERSION, "chapters": {}}
     d.setdefault("chapters", {})
     return d
@@ -930,31 +1101,38 @@ def _normalize_verdict(v):
 
 
 def _split_cands(cands, size=6):
-    """候选太多时分批。**按类分批，不跨类混编。**
+    """候选太多时分批。**音乐独立成批；转场与音效可同批。**
 
-    过去是混编计数：音乐 9 段 + 转场 5 个 + 音效 18 条，凑满 6 项就切，
-    于是「第 7–9 段音乐」和「前 2 个转场」挤在同一批里，上下文互相污染；
-    更要紧的是模型只看到半章的候选，会把「本批几段」当成整章——整章清空
-    有一半成因在这里。按类分批后每批只谈一件事，并带上本章总数 `_total`
-    与本批区间 `_span`，让模型知道全局还有段没送到。
+    音乐段看的是「这段戏整体什么感觉、配不配乐」，转场/音效看的是「原文这
+    一行有没有换场、有没有声源」——两者判据不同，混在一起会互相污染，所以
+    音乐永远单独分批。
+
+    转场与音效不必分开：两者都是基于原文的「有/没有」二分类，判据同一套，
+    上下文也用同一张行号表（见 build_prompt）。分开批会让固定开销（本书基调
+    / 章节基调 / 口径 / 格式，约 755 字）每类各付一次——实测 10 章里第二章
+    只有 2 个候选却付了两次，纯浪费 18.8%。合并后按总数切批，仍带 `_total`
+    与 `_span`，模型照样知道全局还有多少没送到。
     """
     music_all = list(cands.get("music") or [])
     groups = []
-    for k in ("music", "transitions", "sfx"):
-        items = list(cands.get(k) or [])
-        for i in range(0, len(items), size):
-            part = {"music": [], "transitions": [], "sfx": []}
-            part[k] = items[i:i + size]
-            if k == "music" and music_all:
-                part["_total"] = len(music_all)
-                part["_span"] = (i + 1, min(i + size, len(music_all)))
-            groups.append(part)
+    for i in range(0, len(music_all), size):
+        groups.append({"music": music_all[i:i + size], "transitions": [], "sfx": [],
+                       "_total": len(music_all),
+                       "_span": (i + 1, min(i + size, len(music_all)))})
+    ts = ([("t", x) for x in (cands.get("transitions") or [])]
+          + [("s", x) for x in (cands.get("sfx") or [])])
+    for i in range(0, len(ts), size):
+        part = {"music": [], "transitions": [], "sfx": []}
+        for kind, item in ts[i:i + size]:
+            part["transitions" if kind == "t" else "sfx"].append(item)
+        groups.append(part)
     return groups
 
 
 def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
                   use_cache=True, log=None, no_think=True, batch=6,
-                  verdict_base=None, save=True, tag="", rules=None, mood="", voice=""):
+                  verdict_base=None, save=True, tag="", rules=None, mood="", voice="",
+                  skeleton=None, brief=False):
     """返回 {"verdict": {...}, "cached": bool, "raw": str}，失败时 verdict 为空。
 
     verdict_base：本批之前的裁定（两遍判断时把第一遍的转场结论带进第二遍）。
@@ -993,10 +1171,16 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
         for k in verdict:
             verdict[k].update((verdict_base.get(k) or {}))
     raws, failed, bad, nb = [], 0, 0, 0
-    for part in _split_cands(cands, batch):
+    for _bi, part in enumerate(_split_cands(cands, batch)):
         nb += 1
-        prompt = build_prompt(chapter, part, tone, patches, rules, mood, voice)
+        # 第一批发全套判据；同章后续批只发候选与本批上下文（固定开销省掉）。
+        # brief（第二遍=音乐）本身就是精简版，不再叠加 _cont。
+        if _bi > 0 and not brief:
+            part["_cont"] = True
+        prompt = build_prompt(chapter, part, tone, patches, rules, mood, voice,
+                              skeleton=skeleton, brief=brief)
         try:
+            meter.begin("配乐音效判断")
             raw = backend.complete(sys_msg, prompt)
         except Exception as e:                   # 模型挂了不能拖垮出稿
             failed += 1
@@ -1032,10 +1216,18 @@ def judge_chapter(pdir, chapter, cands, tone, patches, backend, grade="",
     # force（use_cache=False）只表示「不读旧的」，不代表「不写新的」。
     # 过去这里写成 `use_cache and not failed`，导致重算跑完裁定全丢，
     # 出稿 cached_verdict 永远拿不到，判断层白跑一轮。
-    # 部分批没给出裁定仍要落盘：不落盘就每次出稿都重判，云端等于每章白烧一遍。
-    if save and not failed and bad < nb:
+    #
+    # P0-3：坏批也不许落盘。原来写的是 `bad < nb`——3 批坏 2 批只剩 1 批裁定
+    # 也照写缓存，之后 cached_verdict 永远命中这份缺三分之二的裁定，出稿一直
+    # 显示「已判」；这正是「看起来跑完了」的那类静默失败。宁可下次重判，
+    # 也不把半成品当成成品（云端多烧的那一点 token 买的是可发现性）。
+    if save and not failed and bad == 0:
         cache["chapters"][key] = verdict
         save_cache(pdir, cache)
+    elif save and (failed or bad):
+        if log:
+            log("判断层：%s 有 %d 批失败 / %d 批没给出裁定，本次不落缓存，下次重试"
+                % (chapter.get("title") or "?", failed, bad))
     return {"verdict": verdict, "cached": False, "raw": "\n".join(raws),
             "failed": failed, "bad": bad, "batches": nb}
 
@@ -1205,12 +1397,19 @@ def _selftest(src=None):
         print("[_selftest] 未找到自测文稿，跳过（需本地有一份 .docx 文稿）")
         return
     d = P.load_script(src)
-    ch = d["chapters"][1]
+    ch = d["chapters"][1] if len(d["chapters"]) > 1 else d["chapters"][0]
     import sfx_events as E
     scenes = E.detect_scenes(ch["paragraphs"], None)
-    bgms = [{"start": 161, "end": 206, "role": "氛围", "role_word": "空灵",
+    # 自测用的假段落必须落在本章行号区间内，否则 collect_candidates 的
+    # `start<=s<=end` 过滤会把它们全部丢掉（实测换一本书就整段候选为空，
+    # 自测失效却看着「跑过了」）。所以按本章实际行号挪，而不是写死 161/206。
+    _lns = [p["line"] for p in (ch.get("paragraphs") or [])] or [ch.get("line", 1)]
+    _mid = _lns[len(_lns) // 2]
+    _s0 = _lns[len(_lns) // 3]
+    _e0 = _lns[-1]
+    bgms = [{"start": _s0, "end": _e0, "role": "氛围", "role_word": "空灵",
              "bgm_genre": "空灵", "bgm_type": "环境音景"}]
-    events = {206: {"sounds": ["笑"], "evidence": [], "classes": []}}
+    events = {_mid: {"sounds": ["笑"], "evidence": [], "classes": []}}
     cands = collect_candidates(ch, scenes, bgms, events)
 
     class Fake:
@@ -1218,8 +1417,13 @@ def _selftest(src=None):
             self.reply = reply
 
         def complete(self, system_text, user_text):
+            # 【候选点】每批都有（那是这一批要判的东西）。
             assert "【候选点】" in user_text
-            assert "【评审取舍（示例）】" in user_text
+            # 评审示例只在每章的**第一批**发（后续批走 _cont，省掉整本书口味）。
+            # 但每一批都必须自带判据：【判定口径】或【本章基调】至少有一个。
+            # P0-2 之前这里放过了「判法与前面几批相同」这种空指代，等于没判据。
+            assert ("【判定口径" in user_text or "【本章基调】" in user_text), \
+                user_text[:200]
             return self.reply
 
     ok = fail = 0
@@ -1232,16 +1436,20 @@ def _selftest(src=None):
             fail += 1
             print("  ✗ %s %s" % (name, extra))
 
+    # 本批候选的真实坐标：问答断言都用它们，不写死行号（换一本书仍成立）。
+    m0 = cands["music"][0]["start"] if cands["music"] else _s0
+    sfx_ln = cands["sfx"][0]["line"] if cands["sfx"] else _mid
+
     tmp = tempfile.mkdtemp(prefix="judge_")
     try:
         r = judge_chapter(tmp, ch, cands, ("黑暗", {}), [], Fake("M1 删\nS1 删 笑"))
         v = r["verdict"]
-        check("音乐被删", v["music"].get(161, {}).get("keep") is False, v)
-        check("音效被删", v["sfx"].get(206) == ["笑"], v)
+        check("音乐被删", v["music"].get(m0, {}).get("keep") is False, v)
+        check("音效被删", v["sfx"].get(sfx_ln) == ["笑"], v)
 
         ev, sc, mu, st = apply_verdict(events, scenes, bgms, v)
         check("音乐段归零", len(mu) == 0, mu)
-        check("笑被剔除", 206 not in ev, ev)
+        check("笑被剔除", sfx_ln not in ev, ev)
         check("统计正确", st["music_dropped"] == 1 and st["sfx_dropped"] == 1, st)
 
         # 缓存：同指纹第二次应命中，且不再调模型
@@ -1262,16 +1470,177 @@ def _selftest(src=None):
                 return "M1 留 氛围 空灵\nS1 留"
 
         r3 = judge_chapter(tmp, ch, cands, ("黑暗", {}),
-                           [{"note": "这种内心独白不要音乐", "line": 161}], Fake2())
+                           [{"note": "这种内心独白不要音乐", "line": m0}], Fake2())
         # 按类分批后，每类各一批：调用次数应等于分组数（过去混编恒为 1 次）。
         check("补丁变了要重判",
               r3["cached"] is False and Fake2.calls == len(_split_cands(cands, 6)),
               (Fake2.calls, len(_split_cands(cands, 6))))
-        check("保留裁定生效", r3["verdict"]["music"][161]["keep"] is True, r3["verdict"])
+        check("保留裁定生效", r3["verdict"]["music"][m0]["keep"] is True, r3["verdict"])
+
+        # P0-3：有一批没给出裁定就不能落缓存。构造「音乐批好、转场/音效批空」
+        # 的半成品：过去 bad < nb 仍写盘，出稿永远命中这份缺一半的裁定。
+        _half = {"music": [{"idx": 0, "start": m0, "end": _e0, "role": "氛围",
+                            "role_word": "", "genre": "氛围", "type": ""}],
+                 "transitions": [{"line": _lns[len(_lns) // 4], "kind": "地点",
+                                  "why": ""}],
+                 "sfx": []}
+        _hd = tempfile.mkdtemp(prefix="judgehalf_")
+        try:
+            class Half:
+                def __init__(self):
+                    self.n = 0
+
+                def complete(self, a, b):
+                    self.n += 1
+                    # 第一批（音乐）正常答，第二批（转场）答非所问 → bad=1
+                    return "M1 留 氛围\n" if self.n == 1 else "我不确定。"
+
+            rh = judge_chapter(_hd, ch, _half, ("黑暗", {}), [], Half())
+            check("坏批计数", rh["bad"] == 1 and rh["failed"] == 0, rh)
+            check("坏批不落缓存", load_cache(_hd)["chapters"] == {},
+                  load_cache(_hd)["chapters"])
+            # 全批正常时才落盘（对照组，证明上面的断言不是恒真）
+            class AllOk:
+                def complete(self, a, b):
+                    return "M1 留 氛围\nT1 是 地点\n"
+
+            judge_chapter(_hd, ch, _half, ("黑暗", {}), [], AllOk())
+            check("全好才落缓存", len(load_cache(_hd)["chapters"]) == 1,
+                  load_cache(_hd)["chapters"])
+        finally:
+            import shutil
+            shutil.rmtree(_hd, ignore_errors=True)
+
+        # P0-4：认不出的动词必须弃权，不能默认成「删/否」。
+        # 过去是「不是留就删」，模型写「保留」「Keep」时音效被整行删、转场被判否。
+        c44 = {"music": [{"start": m0, "end": _e0, "role": "氛围",
+                          "role_word": "空灵", "genre": "空灵", "tr": False}],
+               "transitions": [{"line": _lns[len(_lns) // 4], "kind": "地点", "why": ""}],
+               "sfx": [{"line": sfx_ln, "sounds": ["推门"]}]}
+        g44 = parse_reply("M1 保留\nT1 Keep\nS1 删除", c44)
+        check("近义「保留」判留", g44["music"].get(m0, {}).get("keep") is True, g44)
+        check("近义「删除」判删", g44["sfx"].get(sfx_ln) == ["推门"], g44)
+        check("英文「Keep」判是",
+              g44["transitions"].get(_lns[len(_lns) // 4], {}).get("is") is True, g44)
+        # 认不出的动词整条丢弃（问题在动词层，不在编号越界）
+        g45 = parse_reply("M1 也许\nT1 说不清\nS1 算了", c44)
+        check("认不出不许落裁定",
+              not g45["music"] and not g45["transitions"] and not g45["sfx"], g45)
+        check("认不出回退规则（音乐不被删）",
+              "keep" not in (g45["music"].get(m0) or {}), g45)
+
+        # 分批口径：音乐独立成批（判据不同，混编会污染）；转场与音效同批
+        # （都是原文「有/没有」的二分类，同一张上下文表），省掉重复的固定开销。
+        _g1 = _split_cands({"music": [{"idx": 0, "start": 1, "end": 9, "role": "氛围",
+                                       "role_word": "", "genre": "氛围", "type": ""}],
+                            "transitions": [{"line": 5, "kind": "地点", "why": ""}],
+                            "sfx": [{"line": 7, "sounds": ["笑"]}]}, 6)
+        check("音乐单独一批", len(_g1) == 2 and _g1[0]["music"] and not _g1[0]["sfx"], _g1)
+        check("转场与音效同批", len(_g1[1]["transitions"]) == 1
+              and len(_g1[1]["sfx"]) == 1 and not _g1[1]["music"], _g1)
+        # 音乐批要带总数与区间，模型才知道整章还有多少段
+        check("音乐批带总数", _g1[0].get("_total") == 1, _g1[0])
 
         prob = build_prompt(ch, cands, ("黑暗", {}), [{"note": "删", "line": 1}])
         check("提示词含转场候选", "[T" in prob, "")
         check("提示词含音效候选", "[S" in prob, "")
+
+        # 同一章分多批时，本书基调/规则/示例只在**第一批**发一次（同章内不变）。
+        # 但判据本身（转场三条 + 留删口径）必须每批自带：后端不带对话历史
+        # （local_analyze.py:534-543），「判法与前面几批相同」对模型等于没给。
+        # P0-2 修正的就是这一点，所以这里断言的是「判据在、整块口味不在」。
+        _mk = {"music": [{"idx": k, "start": 100 + k, "end": 105 + k,
+                          "role": "氛围", "role_word": "", "genre": "氛围",
+                          "type": ""} for k in range(3)],
+               "transitions": [], "sfx": []}
+        _g = _split_cands(_mk, 2)
+        _p1 = build_prompt(ch, _g[0], ("黑暗", {}), [], mood="light")
+        _g[1]["_cont"] = True
+        _p2 = build_prompt(ch, _g[1], ("黑暗", {}), [], mood="light")
+        check("后续批去掉本书基调", "【本书基调】" not in _p2, _p2[:200])
+        check("后续批仍带判定口径", "【判定口径" in _p2, _p2[:200])
+        check("后续批仍带本章基调", "【本章基调】" in _p2, _p2[:200])
+        check("后续批保留候选", "[M1]" in _p2 or "[M2]" in _p2, _p2[:200])
+        check("后续批更短", len(_p2) < len(_p1) * 0.6, (len(_p2), len(_p1)))
+        # 转场/音效批（_cont）还要带上转场判据：那几条是「哪些不算转场」，
+        # 缺了小模型会把对白里的位移全盖章。
+        _gt = _split_cands({"music": [], "transitions": [{"line": 5, "kind": "地点", "why": ""}],
+                            "sfx": [{"line": 7, "sounds": ["笑"]}]}, 6)[0]
+        _gt["_cont"] = True
+        _pt = build_prompt(ch, _gt, ("黑暗", {}), [], mood="light")
+        check("后续批带转场判据", "【怎么判转场】" in _pt, _pt[:200])
+
+        # brief（本章第二遍=音乐）：本书基调/规则/示例/转场判据不再重发；
+        # 但【本章基调】必须留（Review Focus 4），【判定口径】也必须留——
+        # P0-2：第二遍是独立调用、没有对话历史，省掉口径就是让音乐判断
+        # 丢掉「情绪≠该删」那三条，删除率会从 17% 退回复盘前的高位。
+        mus = {"music": [{"idx": 0, "start": m0, "end": _e0, "role": "氛围",
+                          "role_word": "空灵", "genre": "空灵", "type": "环境音景"}],
+               "transitions": [], "sfx": []}
+        full = build_prompt(ch, mus, ("黑暗", {}), [], mood="light")
+        short = build_prompt(ch, mus, ("黑暗", {}), [], mood="light", brief=True)
+        check("brief 去掉本书基调", "【本书基调】" not in short, short[:300])
+        check("brief 去掉评审示例", "【评审取舍（示例）】" not in short, short[:300])
+        check("brief 仍带判定口径", "【判定口径" in short, short[:300])
+        check("brief 保留本章基调", "【本章基调】" in short, short[:300])
+        check("brief 保留候选点", "[M1]" in short, short[:300])
+        check("brief 明显更短", len(short) < len(full) * 0.75,
+              (len(short), len(full)))
+
+        # 骨架：传了 skeleton 时，候选段用「L行号 谁：『台词』/（叙述）」这一种紧凑格式，
+        # 不再出现 _frag 的整段原文——同一句话角色判定已经判过归属，配乐判断不该
+        # 再读一遍原文（用户 12-10「提高信息复用率」）。骨架必须保留音效线索：
+        # 原文里的声源词进 sounds 字段，否则音效判断会漏（Review Focus 3）。
+        skel = {m0: {"line": m0, "who": "德亚", "say": "“走吧。”",
+                     "act": "他皱眉，推开门。",
+                     "sounds": ["木门开合"]}}
+        sp = build_prompt(ch, cands, ("黑暗", {}), [{"note": "删", "line": 1}],
+                          skeleton=skel)
+        check("骨架格式出现", "德亚" in sp and "『" in sp, sp[-800:])
+        check("骨架段不重复原文", "他皱眉，推开门。" in sp, "")
+        check("骨架保留音效线索", "木门开合" in sp, "")
+        # 骨架必须比原文切片更短，否则「复用」变成「加料」，降量无从谈起。
+        # 用真实章节 + 真实骨架对比：同一批行，原文渲染 vs 骨架渲染，逐章累加。
+        try:
+            import book_skeleton as _BS
+            import role_assign as _RA
+
+            class _Dry:
+                def complete(self, a, b, grammar=None):
+                    return "{}"
+
+            _r = _RA.assign({"source": "selftest", "chapters": [ch]},
+                            backend=_Dry())
+            _all = set()
+            for _s in cands["sfx"]:
+                _all |= set(range(_s["line"] - CTX, _s["line"] + CTX + 1))
+            for _t in cands["transitions"]:
+                _all |= set(range(_t["line"] - CTX, _t["line"] + CTX + 1))
+            _lns = sorted(_all)
+            _sk = {x["line"]: x for x in _BS.for_chapter(
+                {"chapters": [ch]}, _r, ch.get("title"), events=events)}
+            _o = _frag(_text_at(ch), _lns)
+            _n = _skel_lines(_sk, _lns)
+            if _o and _n:
+                check("骨架省字（真实章节）", len(_n) <= len(_o),
+                      (len(_n), len(_o)))
+        except Exception as _e:
+            check("骨架省字（真实章节）", False, "异常：%s" % _e)
+
+        # P0-5：基调卡的实质内容进指纹——改了音乐政策/族表但名字没变，
+        # 旧裁定必须失效；只改备注这类不进口径的字段则不该造成无谓重判。
+        _tc1 = ("黑暗", {"music_policy": {"keep_per_chapter": [2, 3]},
+                         "families": {"恐惧": {"cue": "a"}}})
+        _tc2 = ("黑暗", {"music_policy": {"keep_per_chapter": [1, 6]},
+                         "families": {"恐惧": {"cue": "a"}}})
+        _tc3 = ("黑暗", {"music_policy": {"keep_per_chapter": [2, 3]},
+                         "families": {"恐惧": {"cue": "a"}},
+                         "note": "这条只给人看"})
+        f1 = fingerprint(ch, _tc1, [])
+        f2 = fingerprint(ch, _tc2, [])
+        check("改了音乐政策要重判", f1 != f2, (f1, f2))
+        check("只改备注不重判",
+              f1 == fingerprint(ch, _tc3, []), f1)
 
         # 护栏：9 段全判删时，必须按 60% 上限回填，且只回填具象段
         segs = [{"start": 100 + i * 10, "end": 100 + i * 10 + 5,
@@ -1302,18 +1671,18 @@ def _selftest(src=None):
               not echo["music"] and not echo["transitions"] and not echo["sfx"], echo)
         check("真实回答仍能解析",
               parse_reply("M1 留 氛围 空灵\nT1 是 地点\nS1 删", cands)
-              ["music"].get(161, {}).get("keep") is True, "")
+              ["music"].get(m0, {}).get("keep") is True, "")
 
         # ── 音乐停止点：只有段末压着转场时才问「停|续」 ──────────────────
-        c_tr = {"music": [{"start": 161, "end": 200, "role": "氛围",
+        c_tr = {"music": [{"start": m0, "end": _e0, "role": "氛围",
                            "role_word": "诡谲", "genre": "诡谲", "tr": True}],
                 "transitions": [], "sfx": []}
-        g1 = parse_reply("M1 留 停 氛围", c_tr)["music"].get(161) or {}
+        g1 = parse_reply("M1 留 停 氛围", c_tr)["music"].get(m0) or {}
         check("转场处答「停」被采纳", g1.get("stop") == "stop", g1)
-        g2 = parse_reply("M1 留 续 情绪", c_tr)["music"].get(161) or {}
+        g2 = parse_reply("M1 留 续 情绪", c_tr)["music"].get(m0) or {}
         check("答「续」不被当成作用域",
               g2.get("stop") == "keep" and g2.get("role") == "情绪", g2)
-        g3 = parse_reply("M1 留 氛围", c_tr)["music"].get(161) or {}
+        g3 = parse_reply("M1 留 氛围", c_tr)["music"].get(m0) or {}
         check("不答停续时 stop 为空", g3.get("stop") == "", g3)
         c_no = {"music": [dict(c_tr["music"][0], tr=False)],
                 "transitions": [], "sfx": []}
@@ -1745,6 +2114,7 @@ def judge_moods(pdir, pairs, tone, backend, log=None, force=False,
             + "次：<另一层并存的味，没有就不写这一行>\n")
         key, key2, conf = "", "", 0.0
         try:
+            meter.begin("章节基调")
             raw = backend.complete(_MOOD_SYS + ("/no_think\n" if no_think else ""),
                                    prompt)
             key, key2 = parse_moods(raw)
@@ -1818,6 +2188,7 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
     # 人工选段标注：对白 / OS / 演员录制。人工高于规则与模型推测，
     # 主配角的人声不出音效，龙套的可以出；OS 一律归演员。
     anns = VA.load(pdir)
+    _roles = {}
     try:
         _roles = json.load(io.open(os.path.join(pdir, "角色判定.json"), encoding="utf-8"))
         levels = VA.levels_from_result(_roles)
@@ -1899,6 +2270,24 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
             bg = [b for b in bgms if ch["line"] <= b["start"] <= ch["paragraphs"][-1]["line"]]
             inv, g = rule_state(ch, bg, pdir, gkey, carry_scene=_carry)
             sc, ev = inv["scenes"], inv["events"]
+            # 骨架：角色判定已经判过「这句谁说的」，配乐判断不该再读一遍原文。
+            # 用规则层的 events 填 sounds，保证音效判断的线索不丢（Review Focus 3）。
+            # 角色判定缺失（用户没跑过）时骨架为空串，build_prompt 自动回退原文。
+            ch_skel = {}
+            if _roles:
+                try:
+                    import book_skeleton as BS
+                    _tab = None
+                    try:
+                        import role_alias as _RA
+                        _tab = _RA.Table()
+                    except Exception:
+                        _tab = None
+                    rows = BS.for_chapter(data, _roles, ch.get("title"),
+                                          table=_tab, events=ev)
+                    ch_skel = {r["line"]: r for r in rows}
+                except Exception:
+                    ch_skel = {}
             # 人工标过「演员录制」的人声不再当音效：候选里撤掉，裁定里也写「删」，
             # 免得第二遍模型又把同一条判回「留」。同行别的物理音效不受影响。
             voice_drop = VA.drops(ch_anns, ev, levels)
@@ -1925,7 +2314,8 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 r1 = judge_chapter(pdir, ch, base, None, pt, backend, grade=gkey,
                                    use_cache=False, log=log, save=False,
                                    tag="转场+音效", rules=rules,
-                                   mood=moods.get(no, ""), voice=voice)
+                                   mood=moods.get(no, ""), voice=voice,
+                                   skeleton=ch_skel)
                 if r1.get("batches") and (r1.get("failed", 0) + r1.get("bad", 0)) == r1["batches"]:
                     # 第一遍一批都没判成：这一章不能算「已判」，否则上层报
                     # 「新判 N 章」而实际全是规则结果——云端 Key 错时就是这个症状。
@@ -1947,7 +2337,8 @@ def run_project(pdir, chapters=None, server="http://127.0.0.1:8080/v1",
                 r2 = judge_chapter(pdir, ch, c2, None, pt, backend, grade=gkey,
                                    use_cache=False, log=log, verdict_base=v1,
                                    tag="音乐", rules=rules,
-                                   mood=moods.get(no, ""), voice=voice_sig)
+                                   mood=moods.get(no, ""), voice=voice_sig,
+                                   skeleton=ch_skel, brief=True)
                 # 落盘用的必须是 voice_sig（指纹），不是 voice（提示词正文）。
                 # 12-03 实测：这里传了 voice，全书 255 章只有 1 章能在出稿时命中
                 # ——出稿侧（render_docx / cached_verdict）一律用 voice_ann.signature，
