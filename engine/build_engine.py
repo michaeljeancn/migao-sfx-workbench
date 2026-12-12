@@ -65,6 +65,9 @@ SCRIPTS = [
     "role_gender.py",
     "role_profile.py",
     "text_metrics.py",
+    "meter.py",             # 判断层/角色层顶层 import，缺它 judge.py 直接 ImportError
+    "book_skeleton.py",     # 配乐判断读骨架，缺它会静默回退原文切片
+    "metrics_report.py",    # 全书降量验收报告（纯标准库，无运行依赖）
     "client_sdk.py",
     "quota_config.py",
     "quota_client.py",
