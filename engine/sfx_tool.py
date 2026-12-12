@@ -1242,6 +1242,16 @@ def main():
         f.write(md)
     print(f"      已写出：{out}（{len(md)} 字符）")
     print("完成。")
+    # 本进程是 migao_engine.run_stage 起的子进程，meter 计数在父进程里看不见。
+    # 退出前交给父进程，否则全书报告永远缺「初步分析」这一列。
+    # 只写数字、只写临时目录，不写原文。
+    _mp_out = os.environ.get("MIGAO_METRICS_OUT") or ""
+    if _mp_out:
+        try:
+            import meter as _M
+            _M.dump(_mp_out)
+        except Exception as _e:
+            print("      指标交接失败（不影响出稿）：%s" % _e)
 
 
 if __name__ == "__main__":

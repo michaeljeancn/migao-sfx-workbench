@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 
 import sound_source
+import meter as _meter
 
 # ----------------------------------------------------------------------------
 # 窄标签词表（约束小模型输出，提升稳定性；与生产版一致）
@@ -449,8 +450,17 @@ class CtransformersBackend:
 
     def complete(self, system_text, user_text, grammar=None):
         prompt = f"{system_text}\n\n原文：\n{user_text}\n\nJSON："
-        return self.model(prompt, max_new_tokens=self.max_new_tokens,
-                          temperature=self.temperature, stop=["\n\n原文"])
+        _M_T0 = time.time()
+        try:
+            out = self.model(prompt, max_new_tokens=self.max_new_tokens,
+                             temperature=self.temperature, stop=["\n\n原文"])
+        except Exception:
+            _meter.record("", system_text, user_text, ok=False,
+                          secs=time.time() - _M_T0)
+            raise
+        _meter.record("", system_text, user_text, ok=True,
+                      secs=time.time() - _M_T0)
+        return out
 
 
 class MockBackend:
@@ -510,6 +520,17 @@ class LocalServerBackend:
             h["Authorization"] = "Bearer " + self.api_key
         return h
 
+    @staticmethod
+    def _note_usage(resp):
+        """把响应体里的 usage 记进 meter。没有 usage 就什么都不做。
+
+        只取两个整数，不碰任何正文：文稿不出本机这条底线在这里也成立。
+        三家供应商字段名一致（OpenAI 兼容），但给不给全看实现——
+        缺的那一项留 None，不拿估算补（补了反而对不上工作台）。
+        """
+        u = (resp or {}).get("usage") or {}
+        _meter.record_tokens(u.get("prompt_tokens"), u.get("completion_tokens"))
+
     def complete(self, system_text, user_text, grammar=None):
         payload = {
             "model": self.model,
@@ -535,6 +556,7 @@ class LocalServerBackend:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(self.url, data=data, headers=self._headers())
+        _M_T0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 resp = json.loads(r.read().decode("utf-8"))
@@ -546,6 +568,9 @@ class LocalServerBackend:
                 raise RuntimeError(
                     "模型只返回了思考内容、没有最终答案（reasoning_content）。"
                     "请在设置里换用非推理模型，或关掉接口的思考模式。")
+            _meter.record("", system_text, user_text, ok=True,
+                          secs=time.time() - _M_T0)
+            self._note_usage(resp)
             return content
         except urllib.error.HTTPError as ex:
             # 卡密模式的 Key 由服务端按卡下发；上游 401/403 先静默重取一次，
@@ -566,6 +591,7 @@ class LocalServerBackend:
                         msg = resp["choices"][0]["message"]
                         content = msg.get("content") or ""
                         if content:
+                            self._note_usage(resp)
                             return content
                     except Exception:
                         pass
@@ -577,12 +603,16 @@ class LocalServerBackend:
                 body = ex.read().decode("utf-8", "ignore")[:200]
             except Exception:
                 pass
+            _meter.record("", system_text, user_text, ok=False,
+                          secs=time.time() - _M_T0)
             raise RuntimeError(
                 "模型服务返回 HTTP %s：%s\n"
                 "请检查「设置」里的接口地址、模型名与 Key，或确认本地模型服务还在运行。"
                 % (ex.code, body or ex.reason)) from ex
         except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
             # 网络抖动类：重试两次，仍失败则报错——不做"静默返回空"。
+            _meter.record("", system_text, user_text, ok=False,
+                          secs=time.time() - _M_T0)
             last = ex
             for _ in range(2):
                 time.sleep(1)
@@ -960,6 +990,9 @@ def analyze_narrow(lines, backend, progress=None, exclusions=None, place_terms=N
     """
     tagged = rule_tag_all(lines, exclusions=exclusions, place_terms=place_terms)
     slices = make_slices_tagged(tagged, max_chars=1000)
+    # 后端的 complete 一律传 ""（不改调用方签名），阶段名靠这里钉。
+    # 不钉的话这一路全掉进「未标注」，报告里看不出钱花在哪条路上。
+    _meter.begin("初步分析")
     result = {}
     low_slices = []
     for idx, sl in enumerate(slices):
@@ -1073,3 +1106,105 @@ def _gbnf_grammar():
         'int32 ::= "-"? [0-9]+\n'
         'string ::= "\\"" [^"\\\\]* "\\""\n'
     )
+
+
+# ----------------------------------------------------------------------------
+# 自测（假 response，不联网、不花钱）
+# ----------------------------------------------------------------------------
+def selftest():
+    """收口点自测：两条**成功返回**路径都必须把 usage 记进 meter。
+
+    主路径与 401 换 Key 后的重连路径都要记——只记主路径的话，长跑里
+    换过 Key 的那些调用就对不上模型工作台（用户 12-10 的对账要求）。
+    """
+    import json as _j
+    import urllib.error as _e
+    import urllib.request as _u
+
+    import meter as _m
+
+    payload = {"choices": [{"message": {"content": '{"1":"甲"}'}}],
+               "usage": {"prompt_tokens": 1234, "completion_tokens": 56}}
+
+    class _Resp(object):
+        def __init__(self, obj):
+            self._b = _j.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+        def read(self):
+            return self._b
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(obj, raise_first=None):
+        calls = {"n": 0}
+
+        def _f(req, timeout=None):
+            calls["n"] += 1
+            if raise_first is not None and calls["n"] == 1:
+                raise raise_first
+            return _Resp(obj)
+
+        return _f
+
+    orig = _u.urlopen
+
+    # ① 主路径
+    _m.reset()
+    be = LocalServerBackend(base_url="http://127.0.0.1:8080/v1", model="t", timeout=5)
+    _u.urlopen = _fake_urlopen(payload)
+    try:
+        out = be.complete("系统", "用户")
+    finally:
+        _u.urlopen = orig
+    assert out == '{"1":"甲"}', out
+    snap = _m.snapshot()
+    assert snap["prompt_tokens"] == 1234, snap
+    assert snap["completion_tokens"] == 56, snap
+    assert snap["tokens_reported"] == 1, snap
+
+    # ② 401 换 Key 后重连成功，也必须记 usage
+    _m.reset()
+    import settings as _S
+    _S.refresh_card_key = lambda email=None: "新Key"
+    be2 = LocalServerBackend(base_url="http://127.0.0.1:8080/v1",
+                             model="t", timeout=5, api_key="旧Key")
+    _u.urlopen = _fake_urlopen(
+        payload, raise_first=_e.HTTPError("http://x", 401, "unauthorized", {}, None))
+    try:
+        out2 = be2.complete("系统", "用户")
+    finally:
+        _u.urlopen = orig
+        _S.refresh_card_key = lambda email=None: ""
+    assert out2 == '{"1":"甲"}', out2
+    snap = _m.snapshot()
+    assert snap["prompt_tokens"] == 1234, snap
+    assert snap["completion_tokens"] == 56, snap
+
+    # ③ 分析阶段必须自己标阶段名：后端 complete 传的是 ""，
+    # 不标就会全掉进「未标注」，报告里分不出是哪条路花的钱。
+    _m.reset()
+
+    class _Echo(object):
+        def complete(self, system_text, user_text, grammar=None):
+            _m.record("", system_text, user_text, ok=True)
+            return ""
+
+    _u.urlopen = _fake_urlopen(payload)
+    try:
+        # 命中率告警是故意的（假后端返回空），不该污染自测输出
+        import contextlib
+        import io as _io
+        with contextlib.redirect_stderr(_io.StringIO()):
+            analyze_narrow(["雷声滚滚，脚步急促。"], _Echo())
+    finally:
+        _u.urlopen = orig
+    assert set(_m.snapshot()["by_stage"]) == {"初步分析"}, _m.snapshot()
+    print("local_analyze selftest: 通过")
+
+
+if __name__ == "__main__":
+    selftest()

@@ -26,6 +26,7 @@
 import hashlib
 import io
 import json
+import meter
 import os
 import re
 import time
@@ -402,6 +403,7 @@ def mine_by_model(items, backend=None, log=None):
     if not backend or not items:
         return []
     try:
+        meter.begin("本书规则")
         raw = backend.complete("/no_think\n" + _SYS, build_prompt(items))
     except Exception as e:
         if log:

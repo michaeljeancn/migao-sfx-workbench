@@ -17,6 +17,7 @@
 """
 import io
 import json
+import meter
 import os
 import re
 
@@ -203,6 +204,7 @@ def judge(smap, backend, progress=None, batch=BATCH):
                                                 r["text"]) for r in smap[n])
             parts.append("【%s】\n%s" % (n, body))
         try:
+            meter.begin("角色小传")
             raw = backend.complete(_SYS, "角色与原文：\n\n" + "\n\n".join(parts)
                                    + "\n\n只输出 JSON 对象。")
         except Exception:

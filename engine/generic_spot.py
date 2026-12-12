@@ -15,6 +15,7 @@ src = "" 未判 / "model" 模型判的 / "user" 你改的（重判不覆盖人�
 """
 import io
 import json
+import meter
 import os
 import re
 
@@ -423,6 +424,7 @@ def judge(result, data, table, backend, progress=None):
             if backend is None:        # 没模型也把带专名的确定项填上，其余留人工
                 continue
             try:
+                meter.begin("场景发现")
                 raw = backend.complete(_SYS, build_prompt(rec, w, cands))
             except Exception:
                 failed += 1
