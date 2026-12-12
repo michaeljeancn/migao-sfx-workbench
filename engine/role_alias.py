@@ -194,6 +194,37 @@ _APPOS_STOP = set("""这样 那样 这么 那么 什么 怎么 如此 一样 这
 这时候 此时 现在 刚才 他的 她的 我们 你们 他们 大家 自己""".split())
 
 
+# 别名形态闸门：自动产出的别名必须「看起来像一个称呼」。
+# 「个买他命的人」是 apposition 贪婪匹配吞进来的残片，「就连寂静教会的教宗」
+# 把连词一起带进了称呼。用户手动指定的别名（src="user"）豁免——那是合法的
+# 合并操作，不是造名。
+_ALIAS_BAD_HEAD = ("就连", "而", "个", "这", "那", "他", "她", "它", "把",
+                   "被", "让", "给", "在", "从", "对", "向", "跟",
+                   "所", "能", "是", "有", "没", "不", "要", "会", "想", "说",
+                   "看", "听", "走", "来", "去", "也", "都", "很", "太", "一",
+                   "二", "三", "几", "某", "每", "各", "众")
+_ALIAS_BAD_TAIL = ("的人", "的", "们", "者", "时候", "地方", "东西")
+
+
+def alias_shape_ok(s, src="rule"):
+    """自动别名形态闸门。用户指定的一律放行。"""
+    if src == "user":
+        return True
+    t = (s or "").strip()
+    t = re.sub(r"[\s　]+", "", t)
+    if not (2 <= len(t) <= 12):
+        return False
+    for h in _ALIAS_BAD_HEAD:
+        if t.startswith(h):
+            return False
+    for w in _ALIAS_BAD_TAIL:
+        if t.endswith(w):
+            return False
+    if re.search(r"[，,。！？；：、\s“”‘’]", t):
+        return False
+    return True
+
+
 def apposition(text):
     """原文里的等同声明：[(旧称呼, 新称呼, 原句片段)]。
 
@@ -206,6 +237,8 @@ def apposition(text):
         if a in _APPOS_STOP or b in _APPOS_STOP or a == b:
             continue
         if len(a) < 2 or len(b) < 2:
+            continue
+        if not alias_shape_ok(a) or not alias_shape_ok(b):
             continue
         seg = (text or "")[max(0, m.start() - 12):m.end() + 12]
         out.append((a, b, seg))
@@ -1903,6 +1936,11 @@ def resolve(result, data, table=None, save=False, structural=True,
                 continue
             appos.setdefault(a, (b, title, seg))
     for a, (b, title, seg) in appos.items():
+        if not alias_shape_ok(a):
+            # apposition 已经过了一遍闸门，这里防的是别处把 appos 撑脏，
+            # 也留下计数：突然变多说明上游正则出了新形态，值得回头看。
+            stats["appos_rejected"] = stats.get("appos_rejected", 0) + 1
+            continue
         if table.bind(a, b, why="原文声明：%s" % re.sub(r"\s+", "", seg)[:26],
                       chapter=title, src="rule"):
             stats["appos"] = stats.get("appos", 0) + 1

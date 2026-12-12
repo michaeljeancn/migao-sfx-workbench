@@ -945,6 +945,21 @@ def run_identity_gates():
     check("无场景时落龙套标记", blk6[1].get("lobby") is True or
           blk6[1].get("pred") in ("", "未定"),
           (blk6[1].get("lobby"), blk6[1].get("pred")))
+
+    # 别名形态闸门：自动产出必须是「像一个称呼」，用户指定的放行。
+    import role_alias as RAL
+    check("残片别名被拒：个买他命的人", not RAL.alias_shape_ok("个买他命的人"),
+          RAL.alias_shape_ok("个买他命的人"))
+    check("连词前缀被拒：就连寂静教会的教宗",
+          not RAL.alias_shape_ok("就连寂静教会的教宗"))
+    check("连词前缀被拒：而寂静教会的教宗",
+          not RAL.alias_shape_ok("而寂静教会的教宗"))
+    check("过长别名被拒", not RAL.alias_shape_ok(" A" * 20))
+    check("正常别名放行：卡文迪许伯爵", RAL.alias_shape_ok("卡文迪许伯爵"))
+    check("用户指定豁免", RAL.alias_shape_ok("就连寂静教会的教宗", src="user"))
+    app = RAL.apposition("真正让德亚动杀心的，是那个买他命的人，也就是大王子。")
+    check("apposition 不再产出残片",
+          not any(a.endswith("的人") for a, _b, _s in app), app)
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
