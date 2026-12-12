@@ -1392,12 +1392,21 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
     顺序是「档位 → 台词多的在前」，与页面一致。台词数与出场章数从同一份判定
     结果统计，不另存——判定重跑之后这两个数才跟着变。
     """
-    rows, seen = {}, {}
+    rows, seen, guess = {}, {}, {}
     for title, ch in result["chapters"].items():
         for e in ch.get("cast") or []:
             nm = manual_canon((e or {}).get("name"), table)
-            if nm and nm not in seen:
+            if not nm:
+                continue
+            if nm not in seen:
                 seen[nm] = e
+            # 龙套声部的性别是哈希猜的：要带到角色表里，演员才知道该不该核。
+            # lines_n/guess_n 是每章各自的数量，全书同名要累加。
+            gg = guess.setdefault(nm, {"flag": False, "lines": 0, "guess": 0})
+            if e.get("gender_guess"):
+                gg["flag"] = True
+            gg["lines"] += int(e.get("lines_n") or 0)
+            gg["guess"] += int(e.get("guess_n") or 0)
         for b in ch["blocks"].values():
             who = manual_canon(owner_of(b), table)
             if not who:
@@ -1426,9 +1435,15 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
         ms = manual_sources(nm, table)
         als = list(alias.get(nm) or [])
         als.extend(ms)
+        gender = _meta(nm, genders, table) or _gender_of(e)
+        # 用户没手填、而性别是哈希猜的：把「猜了几句」写在性别列里。演员拿到
+        # 角色表就能看见该不该核；手填过的人不再标（用户已经拍板）。
+        gg = guess.get(nm) or {}
+        if gender and gg.get("flag") and not _meta(nm, genders, table):
+            gender += "（猜 %d/%d）" % (gg.get("guess") or 0, gg.get("lines") or 0)
         out.append({"name": nm,
                     "actor": _meta(nm, actors, table) or e.get("actor") or "",
-                    "gender": _meta(nm, genders, table) or _gender_of(e),
+                    "gender": gender,
                     "level": lv,
                     "desc": e.get("desc") or "",
                     "bio": _bio_text(_meta(nm, profiles, table)),
@@ -1448,7 +1463,9 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
 # 不给标记的话，配音会以为「1460 句」都是实锤；给个星号至少知道要留神。
 ROLE_HEADER = ["角色名", "声音演员", "性别", "角色小传", "台词数*", "出场章数",
                "首次出场", "最后出场", "别名"]
-ROLE_HEADER_NOTE = "* 含推断归属的句子（判定期未定、按上下文补的）"
+ROLE_HEADER_NOTE = ("* 含推断归属的句子（判定期未定、按上下文补的）；"
+                    "性别列写「（猜 N/M）」表示该声部 M 句台词里 N 句判不出性别、"
+                    "按稳定分桶填的，录音前请先核实")
 
 
 def write_role_xlsx(result, out_path, table=None, actors=None, colors=None,
@@ -1574,6 +1591,28 @@ def selftest():
                       "1", "1", "测试", "测试", "梅维斯"], got[1]
     # 小传缺失时留空，不拿 desc（判定时记的一句原文）顶替——两者不是一回事
     assert _bio_text(None) == "" and _bio_text({"age": "老年"}) == "老年"
+    # 龙套声部性别是猜的：角色表性别列带「猜 N/M」，同名跨章要累加；
+    # 用户手填过的（genders 里有）不再标，那是已经拍板的答案。
+    n4 = write_role_xlsx({"chapters": {"测试": {"cast": [
+        {"name": "龙套（男）", "gender": "男", "level": "龙套",
+         "gender_guess": True, "lines_n": 2, "guess_n": 1},
+        {"name": "龙套（女）", "gender": "女", "level": "龙套"}],
+        "blocks": {"1": {"pred": "龙套（男）"}, "2": {"pred": "龙套（女）"}}},
+        "第二章": {"cast": [
+            {"name": "龙套（男）", "gender": "男", "level": "龙套",
+             "lines_n": 3, "guess_n": 2}], "blocks": {}}}}, tb)
+    got2 = xlsx_out.read_sheet(tb)
+    # 表按档位/台词数排序，不能按行号断言，按角色名查。
+    by2 = {r[0]: r for r in got2[1:]}
+    assert by2["龙套（男）"][2] == "男（猜 3/5）", got2
+    assert by2["龙套（女）"][2] == "女", got2      # 没标猜的不加装饰
+    n5 = write_role_xlsx({"chapters": {"测试": {"cast": [
+        {"name": "龙套（男）", "gender": "男", "level": "龙套",
+         "gender_guess": True, "lines_n": 5, "guess_n": 3}],
+        "blocks": {"1": {"pred": "龙套（男）"}}}}},
+        tb, genders={"龙套（男）": "女"})
+    assert xlsx_out.read_sheet(tb)[1][2] == "女", "手填性别不该被「猜」污染"
+    assert n4 == 2 and n5 == 1, (n4, n5)
     with zipfile.ZipFile(tb) as z:
         st = z.read("xl/styles.xml").decode("utf-8")
         bg = color_map({"chapters": {"测试": {"cast": [], "blocks": {"1": {"pred": "梅薇丝"}}}}})["梅薇丝"][1]
