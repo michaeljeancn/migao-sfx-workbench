@@ -78,23 +78,36 @@ def save(pdir, data):
 
 
 def cast_index(result):
-    """{角色名: {level, gender, gender_guess}}，全书只取第一次出现的那条。
+    """{角色名: {level, gender, gender_guess, lines_n, guess_n}}，全书同名合并。
 
     gender_guess=True 表示这个声部的性别是哈希猜的、不是原文读出来的：
     龙套按性别批量挂演员时，猜错性别就要换人，演员表必须能先看见。
+
+    lines_n / guess_n 是这个声部的台词总数与其中「猜的」句数。gender_guess
+    是布尔聚合（桶里只要有一句猜的就真），横跨几十章的声部几乎全被标成猜，
+    只剩数量才能让演员判断该不该核（12-12 实测：大灾变 39 个声部 37 个标猜）。
     """
     out = {}
     for ch in ((result or {}).get("chapters") or {}).values():
         for e in ch.get("cast") or []:
             nm = (e.get("name") or "").strip()
-            if nm and nm not in out:
+            if not nm:
+                continue
+            if nm not in out:
                 out[nm] = {"level": e.get("level") or "",
                            "gender": e.get("gender") or "",
-                           "gender_guess": bool(e.get("gender_guess"))}
-            elif nm and e.get("gender_guess"):
+                           "gender_guess": bool(e.get("gender_guess")),
+                           "lines_n": 0,
+                           "guess_n": 0}
+            elif e.get("gender_guess"):
                 # 同名条目出现过多次：任一条是猜的就当真，不能因为先看到
                 # 一条「读出来的」就把这个声部当成确定性别。
                 out[nm]["gender_guess"] = True
+            # 这两项是每章各自的数量，全书同名合并要**求和**：取最大值的话，
+            # 一个横跨 50 章的声部只会记住最多的那一章（12-12 实测大灾变 39 个
+            # 声部汇总出 63 块，而按块统计是 2992 个龙套块）。
+            out[nm]["lines_n"] += int(e.get("lines_n") or 0)
+            out[nm]["guess_n"] += int(e.get("guess_n") or 0)
     return out
 
 
@@ -215,6 +228,17 @@ def selftest():
     gi2 = cast_index({"chapters": {
         "第一章": {"cast": [{"name": "德亚", "gender": "男", "level": "主角"}]}}})
     assert gi2["德亚"]["gender_guess"] is False, gi2
+    # 数量也要透传：布尔标猜不够用，演员要看见「几句里几句是猜的」。
+    # 同名跨章要累加——取最大值会把横跨几十章的声部缩成单章数量。
+    gi3 = cast_index({"chapters": {
+        "第一章": {"cast": [{"name": "龙套（男）", "gender": "男", "level": "龙套",
+                             "lines_n": 2, "guess_n": 1}]},
+        "第二章": {"cast": [{"name": "龙套（男）", "gender": "男", "level": "龙套",
+                             "gender_guess": True, "lines_n": 3,
+                             "guess_n": 2}]}}})
+    assert gi3["龙套（男）"]["lines_n"] == 5, gi3
+    assert gi3["龙套（男）"]["guess_n"] == 3, gi3
+    assert gi3["龙套（男）"]["gender_guess"] is True, gi3
     print("actor_cast selftest: 通过")
 
 
