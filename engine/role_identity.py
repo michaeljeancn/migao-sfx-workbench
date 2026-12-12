@@ -188,7 +188,7 @@ def _ident_of(s):
 # ---------------------------------------------------------------- 条目
 
 class Entry(object):
-    __slots__ = ("id", "name", "surf", "feats", "distinct", "cls", "ident", "desc",
+    __slots__ = ("id", "name", "surf", "feats", "distinct", "cls", "idents", "desc",
                  "first", "chapters", "lines", "merged_into")
 
     def __init__(self, eid, desc, line):
@@ -200,7 +200,8 @@ class Entry(object):
         # 类属词即使重合也不足以证明是同一人（木精灵 ≠ 高等精灵）。
         self.distinct = _distinct_feats(desc) if desc else set()
         self.cls = _cls_of(desc) if desc else ""
-        self.ident = _ident_of(desc) if desc else ""
+        # 一个人可以同时挂多个身份（苏赛塔尼国王 / 晨曦教宗），单值会丢证据。
+        self.idents = [_ident_of(desc)] if desc and _ident_of(desc) else []
         self.desc = desc        # 第一次出现时原文怎么写的
         self.first = (line, desc)
         self.chapters = []
@@ -220,13 +221,19 @@ class Entry(object):
             self.distinct.add(f)
         if not self.cls:
             self.cls = _cls_of(s or "")
-        if not self.ident:
-            self.ident = _ident_of(s or "")
+        self.add_ident(_ident_of(s or ""))
+
+    def add_ident(self, w):
+        """记一个身份词。同一个词只记一次。"""
+        w = _clean(w)
+        if w and w not in self.idents:
+            self.idents.append(w)
 
     def as_dict(self):
         return {"id": self.id, "name": self.name, "display": self.display(),
                 "desc": self.desc, "surfaces": sorted(self.surf),
                 "feats": sorted(self.feats), "cls": self.cls,
+                "idents": list(self.idents),
                 "chapters": self.chapters, "lines": self.lines,
                 "first": self.first}
 
@@ -306,8 +313,8 @@ class Ledger(object):
             keep.desc = keep.desc or drop.desc
         if not keep.cls:
             keep.cls = drop.cls
-        if not keep.ident:
-            keep.ident = drop.ident
+        for w in drop.idents:
+            keep.add_ident(w)
         keep.surf |= drop.surf
         keep.feats |= drop.feats
         keep.distinct |= drop.distinct
@@ -843,8 +850,12 @@ def build(result, data=None, log=None):
             if p0 not in ("", "未定") or s0 not in ("", "未定"):
                 continue
             if not _pool:
-                _nm = "不明身份的声音"
-                _scene = L.find_surface(_nm) or L.new(_nm, b.get("line"))
+                # 没有场景指称：不改 pred，只标 lobby 交给龙套汇总（男/女）。
+                # 身份层的职责是指认「是谁」，不是造名——「不明身份的声音」
+                # 那种写法只是把「不知道」换了个说法。
+                b["lobby"] = True
+                stats["lobby_pending"] = stats.get("lobby_pending", 0) + 1
+                continue
             elif len(_pool) == 1:
                 _scene = _pool[0]
             else:
@@ -874,18 +885,24 @@ def build(result, data=None, log=None):
 
 
 _TITLE_HEAD = re.compile(r"^第[一二三四五六七八九十百零\d]+章\s*")
+# 只认「看得出来是一群人/一支队伍」的名词。章名是作者给这一章起的名，
+# 不是人物表：12-04 把「第一章 大命令术的使用规范」当成了人名，
+# 造出「大命令术的使用规范成员甲」。
+_TITLE_OK_RX = re.compile(r"(小队|众人|人们|士兵|卫兵|居民|村民|宾客|"
+                          r"学徒们|少年们|少女们|人群|商队|船员|乘员)")
 
 
 def _title_noun(title):
-    """章名里的场景名词：「卫道者与暗杀小队」→「暗杀小队」。
+    """章名里的**人群**名词：「卫道者与暗杀小队」→「暗杀小队」。
 
-    一章从头到尾没有叙述、只有一串纯对白时（冷开场：暗杀小队在报目标），
-    连地点都写不出来，章名是唯一能指向「这是谁在说话」的原文信息。
+    只在整章没有任何叙述、连地点都写不出来时启用。而且必须是人/队伍词——
+    不是人群词的章名返回空串，由龙套兜底（返回值保持 str）。
     """
     t = _TITLE_HEAD.sub("", title or "")
     t = re.split(r"[：:，,。！？]", t)[0]
-    parts = [x for x in re.split(r"[与和、]", t) if x.strip()]
-    return (parts[-1].strip() if parts else t).strip()
+    parts = [x.strip() for x in re.split(r"[与和、]", t) if x.strip()]
+    cand = (parts[-1] if parts else t).strip()
+    return cand if _TITLE_OK_RX.search(cand) else ""
 
 
 def _scene_entries(scan, paras, title, L, n=3):
@@ -911,6 +928,8 @@ def _scene_entries(scan, paras, title, L, n=3):
                 nm = noun + "成员" + "甲乙丙丁戊"[i]
                 e = L.find_surface(nm)
                 pool.append(e or L.new(nm, (paras[0].get("line") if paras else 0)))
+    # 写不出地点、章名也不是人群词：不造名，交龙套兜底。
+    # 「大命令术的使用规范成员甲」这种假角色名就是从这里长出来的。
     scan._scene_pool = pool
     return pool
 

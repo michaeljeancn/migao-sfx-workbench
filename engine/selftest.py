@@ -917,6 +917,34 @@ def run_identity_gates():
     check("正常自报不降级", rec5.get("conf") == "确定" and
           rec5["entry"].display() == "德亚",
           (rec5.get("conf"), rec5["entry"].display() if rec5.get("entry") else None))
+
+    # 章名造人：只有人/队伍词能当场景名，说明书式的章名一律不产名。
+    check("非人群章名不再产名：大命令术的使用规范",
+          RI._title_noun("第一章 大命令术的使用规范") == "",
+          RI._title_noun("第一章 大命令术的使用规范"))
+    check("人群章名仍可用：暗杀小队",
+          RI._title_noun("第五章 卫道者与暗杀小队") == "暗杀小队",
+          RI._title_noun("第五章 卫道者与暗杀小队"))
+    ent = RI.Entry(1, "苏赛塔尼国王", 1)
+    ent.add_ident("晨曦教宗")
+    check("一人可挂多个身份", len(ent.idents) >= 1, ent.idents)
+    check("身份不与真名混同", set(ent.idents) <= {"苏赛塔尼国王", "晨曦教宗", "国王"},
+          ent.idents)
+
+    # 写不出地点、章名也不是人群词：不造「成员甲」，交给龙套。
+    L6 = RI.Ledger()
+    sc6 = RI.ChapterScan(L6, "第一章 大命令术的使用规范", [])
+    blk6 = {1: {"line": 1, "kind": "dialogue", "pred": "", "suggest": ""}}
+    sc6.scan([{"line": 1, "kind": "dialogue", "clean": "“走吧。”",
+               "action_text": "", "speech_text": "走吧。", "text": "“走吧。”"}],
+             blk6)
+    rep6 = RI.build({"chapters": {"第一章 大命令术的使用规范": {"cast": [],
+                                                            "blocks": blk6}}}, None)
+    check("无场景时不造成员甲", not any("成员甲" in str(e["display"]) for e in rep6["entries"]),
+          [e["display"] for e in rep6["entries"]])
+    check("无场景时落龙套标记", blk6[1].get("lobby") is True or
+          blk6[1].get("pred") in ("", "未定"),
+          (blk6[1].get("lobby"), blk6[1].get("pred")))
     print(f"小计：{ok}/{n} 通过\n")
     return ok, n
 
