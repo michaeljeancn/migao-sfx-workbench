@@ -330,7 +330,10 @@ def _split_label(head):
     return who, actor, gender, is_os, end
 
 
-_LABEL_RE = re.compile(r"【[^【】]{1,40}】")
+# 句中前缀用整段扫描，和段首那个 _LABEL_RE 不是一回事。**不能同名**：
+# 同名会把这个名额被覆盖掉，parse_label() 拿到的正则没有捕获组，
+# m.group(1) 直接抛 IndexError，scan_genders() 一进就炸（v0.9.7 起潜伏）。
+_LABEL_INLINE_RE = re.compile(r"【[^【】]{1,40}】")
 
 
 def _label_reps(text, actors, genders):
@@ -341,7 +344,7 @@ def _label_reps(text, actors, genders):
     「画本有演员、音效稿没有」。这里按整段找，位置由调用方落回 run。
     """
     reps = []
-    for m in _LABEL_RE.finditer(text):
+    for m in _LABEL_INLINE_RE.finditer(text):
         got = _split_label(m.group(0))
         if not got:
             continue
