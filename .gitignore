@@ -49,3 +49,6 @@ shell/.zig-cache/
 
 # 发布密钥/卡密（本机填写，不入库；模板见 engine/builtin_card.example.py）
 engine/builtin_card.py
+
+# 验证/探针脚本：写死了本机书稿绝对路径与书名，属个人数据，不入库
+QA/

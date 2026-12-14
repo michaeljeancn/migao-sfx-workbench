@@ -1208,7 +1208,7 @@ MIDPANES = """  </div>
     <textarea id="rolePasteText" rows="5" placeholder="角色名,演员&#10;林晚,张三&#10;陈默,李四"></textarea>
     <div class="role-paste-bar">
       <button class="btn btn-outline" id="rolePasteGo">导入这两列</button>
-      <span class="ct-hint">龙套可以整批写「龙套（男）,李四」</span>
+      <span class="ct-hint">龙套可以整批写「龙套（男）,李四」或「龙套,群杂」</span>
     </div>
   </details>
   <div class="role-msg" id="roleMsg"></div>
@@ -1230,7 +1230,7 @@ MIDPANES = """  </div>
   </div>
 </section>
 <section id="pane-castline" class="pane">
-  <div class="pane-head" id="castLineHead">样章对白检查：看一段来回对白，确认每一句是谁说的。行末的角色框点开就是整张角色表，没有的名字直接打；龙套选「龙套（男）/（女）」，纯音效选「音效」。</div>
+  <div class="pane-head" id="castLineHead">样章对白检查：看一段来回对白，确认每一句是谁说的。行末的角色框点开就是整张角色表，没有的名字直接打；龙套选「龙套（男）/（女）/龙套」，纯音效选「音效」。</div>
   <div class="cast-stats" id="castStats"></div>
   <div class="cast-tools">
     <label>章节 <select id="castChapter"></select></label>
@@ -2735,8 +2735,9 @@ JS = """
       if((!title||a.chapter===title)&&a.role&&names.indexOf(a.role)<0)names.push(a.role);
     });
     (ALIAS.new_roles||[]).forEach(function(n){if(n&&names.indexOf(n)<0)names.push(n);});
-    // 预置选项：龙套按男女分（可出音效），音效表示没有说话人。
-    var fixed=['龙套（男）','龙套（女）','音效'];
+    // 预置选项：判得出性别的龙套分男女桶；判不出的用不带性别的「龙套」，
+    // 由用户在这里决定；音效表示没有说话人。
+    var fixed=['龙套（男）','龙套（女）','龙套','音效'];
     fixed.forEach(function(n){if(names.indexOf(n)<0)names.unshift(n);});
     dl.innerHTML=names.map(function(n){return '<option value="'+esc(n)+'"></option>';}).join('');
   }
@@ -2773,7 +2774,7 @@ JS = """
     // 顺序就是建议顺序：模型给的那个 → 三档特殊项 → 本章角色 → 全书角色
     var head=[];
     if(sug)head.push(sug);
-    ['龙套（男）','龙套（女）','音效'].forEach(function(n){if(head.indexOf(n)<0)head.push(n);});
+    ['龙套（男）','龙套（女）','龙套','音效'].forEach(function(n){if(head.indexOf(n)<0)head.push(n);});
     var all=head.concat(castNamePool().filter(function(n){return head.indexOf(n)<0;}));
     if(q)all=all.filter(function(n){return n.indexOf(q)>=0;});
     var pop=document.createElement('div');
@@ -2822,7 +2823,7 @@ JS = """
     var ann=castAnnForLine(ln);
     if(ann){var i=CASTANN.annotations.indexOf(ann);if(i>=0)CASTANN.annotations.splice(i,1);}
   }
-  function isLongRole(role){return /^龙套（[男女]）\\d*$/.test(role);}
+  function isLongRole(role){return /^龙套(?:（[男女]）)?\\d*$/.test(role);}
   function syncLineRole(ln,role){
     if(role==='音效'||!isLongRole(role)){dropLineAnn(ln);return;}
     var title=(document.getElementById('castChapter')||{}).value||'';
@@ -2986,7 +2987,7 @@ JS = """
     if(!n)return '';
     if(/^龙套[（(]?\\s*男/.test(n))return '@龙套男';
     if(/^龙套[（(]?\\s*女/.test(n))return '@龙套女';
-    if(/^(龙套|群杂|群演|群众)$/.test(n))return '@龙套';
+    if(/^(龙套|群杂|群演|群众)\\d*$/.test(n))return '@龙套';
     var idx=actorRoles();
     if(idx[n])return n;
     var flat=n.replace(/[\\s·・]/g,'');
@@ -4043,7 +4044,7 @@ JS = """
     var head=document.getElementById('castLineHead');
     if(head)head.textContent=(s.discovered
       ? '样章对白检查：角色是从正文里发现的候选，可能漏人或认错——每一句都看一遍，行末的角色框里选或手输新名字；'
-        + '龙套选「龙套（男）/（女）」，纯音效选「音效」（这行就不算人说话了），改完点保存。'
+        + '龙套选「龙套（男）/（女）/龙套」（判不出性别的用不带括号的「龙套」），纯音效选「音效」（这行就不算人说话了），改完点保存。'
       : '样章对白检查：规则确定的已自动写好，剩下的看一段来回对白就知道谁在说，不对的直接改；'
         + '每行角色都能就地改，龙套与纯音效也有对应选项。');
     var box=document.getElementById('castStats');
@@ -6626,8 +6627,12 @@ JS = """
   function renderManual(){
     var box=document.getElementById('manualBox');if(!box)return;
     box.innerHTML=''
+      +'<h3>〇、这个软件是干什么的</h3>'
+      +'<div class="step">你把一本小说（txt / word 文件）交给它，它帮你算出<b>每一句对白是谁说的</b>，'
+      +'再把结果写成一份给配音员用的「画本」：每句话前面标着说话人和性别，同一角色全书同一个颜色。'
+      +'顺带标出哪里该加音乐、哪里该加音效。<br>'
+      +'它<b>不改你的原稿</b>——原文件只读，所有成品另存一份，放在原稿旁边。</div>'
       +'<h3>一、工作流程</h3><div id="flowSteps"></div>'
-      +'<div class="step" style="margin-top:10px">左侧六个工作区就是顺序：'
       +'<b>1 项目文件</b> → <b>2 风格基调</b> → <b>3 角色确认</b> → <b>4 样章对白检查</b> → '
       +'<b>5 样章音效检查</b> → <b>生成成品</b>（右上角或页面底部的「确认修改完毕」）。'
       +'每一页底部都有「保存，下一步」，改到哪都能就地保存，不用滚回页面顶上找按钮。</div>'
@@ -6665,8 +6670,12 @@ JS = """
       +'<div class="step">左侧「样章对白检查」按章列出对白，一段来回对白放在一起看：'
       +'行末的角色框点开就是整张角色表，模型给的建议排在最上面，没有的名字直接打。<br>'
       +'每一条对白行只需选<b>角色</b>：真实角色名（可手输新名字）走演员录制；'
-      +'<b>龙套（男）/（女）</b>表示龙套人声、可出音效；<b>音效</b>表示这句没有说话人，直接删掉这行的角色标注。'
+      +'<b>龙套（男）/（女）</b>表示龙套人声、可出音效；<b>龙套</b>表示判不出性别、需要你定的龙套（在演员表里定）；<b>音效</b>表示这句没有说话人，直接删掉这行的角色标注。'
       +'主配角的笑、哭、叫喊归声音演员。<br>'
+      +'<b>「龙套1」「龙套2」是不分性别的群众声部</b>：软件没能从原文读出这群人的性别，'
+      +'就按同一场里出现的先后编成 1、2、3，交给你在演员表里定——不同场次不会重名，'
+      +'同一场里前面出现过的龙套后面不会再换号。<br>'
+      +'<b>判得出性别的仍写成「龙套（男）」「龙套（女）」</b>，可以直接按性别批量挂一个演员。<br>'
       +'一句话里只标某几个字（如一声笑）时，<b>双击那一句</b>，想标半句就先拖选那几个字再双击。<br>'
       +'<b>角色和对白都是全书判的</b>：建工程后就在后台跑，判完这里列出的就是全书角色，不用你再点一次；'
       +'判完才有完整画本（<书名>_画本.docx）与角色表（<书名>_角色表.xlsx），都放在源稿同级，原稿只读不改。'
@@ -6674,12 +6683,28 @@ JS = """
       +'<h3>五·四、样章音效检查（音效与音乐）</h3>'
       +'<div class="step">左侧「样章音效检查」逐行给出音效与音乐建议，改完点底部「确认修改完毕」，软件按你的处置重算全书；'
       +'全书成品（<书名>_画本_音效标注.docx）也在源稿同级。</div>'
-      +'<h3>六、遇到问题 / 错误反馈</h3>'
-      +'<div class="step">软件出错、白屏、点了没反应，就点下面的按钮把现场发给我：'
+      +'<h3>六、遇到问题怎么办</h3>'
+      +'<div class="step">'
+      +'<b>① 先试最简单的两步</b>：关掉软件重开一次；还不行就点右上角齿轮（或按 Ctrl+,）看看 Key 填了没有。<br>'
+      +'<b>② 页面白屏 / 点了没反应 / 弹出看不懂的错误</b>：点下面的「报告问题」按钮，软件会自动把出错信息、版本号、系统环境打包发给我：'
       +'<button class="btn btn-outline" id="manualFeedback" style="margin-left:6px">报告问题</button>'
-      +'<div style="margin-top:8px">会自动带上出错信息、版本号和系统环境，<b>不会带书名、正文和文件路径</b>。'
-      +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。发出去之前你可以先看一眼、改一改。</div></div>'
-      +'<h3>七、设置：优先用云端大模型（本地 4B 准确率会下降）</h3>'
+      +'也可以按 <b>F2</b>，或走菜单「帮助 → 报告问题…」。'
+      +'发出去之前你可以先看一眼。<b>报告里不会带书名、正文和文件路径</b>。<br>'
+      +'<b>③ 判得不对</b>（例如角色张冠李戴）：这不是故障，直接在「角色确认」页改；'
+      +'改完点保存，下次重判会保留你的修改。<br>'
+      +'<b>④ 想要某个称呼判得更准</b>：不用等我发新版——词表在软件的 <code>engine/role_terms.json</code> 里，'
+      +'把认不出的称呼按格式加进对应数组，重启软件就生效。'
+      +'</div>'
+      +'<h3>七、日常维护（基本不用管）</h3>'
+      +'<div class="step">'
+      +'<b>换书</b>：文件 → 新建项目…，选新原稿，旧项目不会丢，可以从「最近打开」回去。<br>'
+      +'<b>同一个书章拆成几个文件</b>：文件 → 打开新文件，把其余几份加进同一个项目。<br>'
+      +'<b>重判全书</b>：角色确认页里点重判；你手改过的行不会被覆盖。<br>'
+      +'<b>数据存在哪</b>：项目文件夹（跟着书走，整个文件夹拷走就带走全部进度）；'
+      +'设置与 Key 在 <code>%APPDATA%\\米糕声音坊\\文稿工作台\\设置.json</code>（不跟书走）。<br>'
+      +'<b>备份</b>：把项目文件夹整个复制一份就是备份；原稿文件本身永不改动。'
+      +'</div>'
+      +'<h3>八、设置：优先用云端大模型（本地 4B 准确率会下降）</h3>'
       +'<div class="step">推荐先填 <b>API Key</b> 用云端大模型：它能读上下文，角色、对白、音效判得更准。'
       +'只有你明确不想用大模型时，才在设置里选「只用本地 4B」——准确率会下降。点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」。'
       +'第一次启动会弹窗问你选哪种；以后点右上角<b>齿轮</b>、按 <b>Ctrl+,</b>，或走菜单「编辑 → 设置…」随时改。'
