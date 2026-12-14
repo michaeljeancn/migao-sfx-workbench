@@ -778,6 +778,31 @@ def resolve_tone(pdir):
     return "auto", "项目里没有基调卡：按通用映射出稿（可在「风格基调编辑」里选一次）"
 
 
+def _book_genre_class(pdir):
+    """这本书的大风格（GENRE_CLASSES 的 key），读项目里的基调卡。
+
+    只给场景默认性别判作用域用（女浴室在军旅书里也成立、舰桥在古装书里
+    不成立）。卡里 genre_class 合法就直接用；没有卡就按 category 映射；
+    都没有返回空串——调用方只启用不挑风格的场景组，不瞎套。
+    """
+    try:
+        import tone_schema as TS
+        card = read_json(os.path.join(pdir, "基调卡.json"))
+        if isinstance(card, dict):
+            gc = card.get("genre_class") or ""
+            if gc in TS.GENRE_CLASSES:
+                return gc
+            cat = card.get("category")
+            if isinstance(cat, list):
+                cat = cat[0] if cat else ""
+            gc = TS.class_of(cat or "")
+            if gc:
+                return gc
+    except Exception:
+        pass
+    return ""
+
+
 def tone_match_guard(card_path, src_path):
     """书名不一定出现在文件名里（《XX！.txt》），match 命中不了就等于没套基调。
 
@@ -2097,7 +2122,8 @@ def step_cast(ctx, st):
         result = RA.assign(data, server=server, backend=backend, chapters=scope,
                            progress=progress,
                            alias_path=os.path.join(pdir, "角色别名.json"),
-                           roster_path=pdir)
+                           roster_path=pdir,
+                           genre_class=_book_genre_class(pdir))
         _st = result.get("stats") or {}
         # 云端整步失败（不是个别批）：只要本机有 4B，就改用 4B 再跑一遍，
         # 而不是把角色预选直接退回规则（用户 12-01 定）。个别批失败不动，
@@ -2113,7 +2139,8 @@ def step_cast(ctx, st):
                     result = RA.assign(data, server=lep, backend=_lb, chapters=scope,
                                        progress=progress,
                                        alias_path=os.path.join(pdir, "角色别名.json"),
-                                       roster_path=pdir)
+                                       roster_path=pdir,
+                                       genre_class=_book_genre_class(pdir))
                     _st = result.get("stats") or {}
                     cast_mode = "local"
                 except Exception as _e2:

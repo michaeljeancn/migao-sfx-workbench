@@ -96,7 +96,9 @@ def _queries(n):
     # 「银龙套个近乎」这种词。宁可没样本，也不要给用户看错的原文。
     if m and m.group(1) and m.group(1) != "龙套":
         q.append(m.group(1))
-    if n in ("龙套", "音效") or re.fullmatch(r"龙套[（(](?:男|女)[）)]\d*", n):
+    # 「龙套1」「龙套（男）2」都是群众声部占位：「龙套1」拿去正文里搜只会撞上
+    # 「戴龙套」这类无关字串，宁可没样本。
+    if n in ("龙套", "音效") or re.fullmatch(r"龙套(?:[（(](?:男|女)[）)])?\d*", n):
         return []
     return q
 

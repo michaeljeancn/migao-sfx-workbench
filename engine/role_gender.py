@@ -969,6 +969,8 @@ def selftest():
     assert name_rule("众女巫") == "女" and name_rule("神父") == "男"
     assert name_rule("龙套（男）") == "男" and name_rule("黑袍人") == ""
     assert name_rule("龙套（女）2") == "女" and name_rule("龙套（男）3") == "男"
+    # 不带性别的「龙套N」必须留空：它正是「性别待用户决定」的那一档。
+    assert name_rule("龙套") == "" and name_rule("龙套4") == ""
     d = tempfile.mkdtemp()
     n, g = apply(d, {"玛雅": "女", "雷恩": "男"}, {"玛雅": "第1行"})
     assert n == 2 and g == {"玛雅": "女", "雷恩": "男"}, (n, g)

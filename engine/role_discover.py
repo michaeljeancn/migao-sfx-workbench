@@ -669,6 +669,59 @@ def levels_for(ranked, chapters_total):
     return out
 
 
+_NORATIO_FB = {"min_occ": 5, "ratio": 0.5, "tail": ("的", "地", "着", "了", "过"),
+               "punct": ("，", "。", "！", "？", "；", "、", "”", "："),
+               "prefix": ("随着", "通过", "对于", "按照", "因为", "为了", "除了",
+                          "作为", "正在", "还在", "继续", "发出"),
+               "name_bad": ("：", ":", "，", ",", "。", "；", ";", "、", "（", "）"),
+               "peer_exempt": True}
+
+
+def nonname_reason(name, blob):
+    """这个名字是不是「状语/名词短语/标点碎片」而非人名。返回原因，否则空串。
+
+    三条结构判据（参数在 role_terms.json 的 nonname 段，认不出的词加数据）：
+      R1 全书出现 >= min_occ 次，且 >= ratio 的比例后面紧跟虚词/标点——状语
+         （「紧紧靠着墙角」「怔怔的看了」）与名词短语（「写着 police 的制服」）
+         的形态都长这样；真人名后面跟的是动词或叙述（「德亚」82% 跟汉字）。
+      R2 以介词/连词/持续动词开头（「随着苟霍黑色的身影」「通过耳麦」）。
+      R3 名字本身含标点（「身体素质综合评价：c」这类面板行，被 ROLE_RE 误当
+         角色前缀切出来的）。
+    「专名+封号」豁免：状语不可能以爵位/职务结尾，那是结构证据。
+    实测零误杀（12-14）：侵蚀 5 个、大灾变 11 个被剔的名字真值台词全为 0；
+    真值台词 >= 5 的候选（亚伯/雷克斯/大魔女/高等精灵）一个不碰。
+    """
+    n = str(name or "")
+    if not n:
+        return "空"
+    try:
+        import role_terms as RT
+        nn = RT.nonname()
+    except Exception:
+        nn = _NORATIO_FB
+    if nn.get("peer_exempt", True) and _has_peer(n):
+        return ""
+    if any(c in n for c in nn["name_bad"]):
+        return "名字含标点"
+    if n.startswith(tuple(nn["prefix"])):
+        return "介词/连词/持续动词开头"
+    occ = blob.count(n)
+    if occ < int(nn["min_occ"]):
+        return ""
+    tail = tuple(nn["tail"])
+    punct = tuple(nn["punct"])
+    bad = 0
+    start = blob.find(n)
+    while start >= 0:
+        nxt = blob[start + len(n):start + len(n) + 1]
+        if not nxt or nxt in tail or nxt in punct:
+            bad += 1
+        start = blob.find(n, start + 1)
+    if bad / float(occ) >= float(nn["ratio"]):
+        return "状语形态 %d/%d" % (bad, occ)
+    return ""
+
+
 def _select_names(speak, clean, colon, blob, min_speak):
     """筛出「像人」的候选，按说话次数排序。返回 [(名字, 说话次数)]，未截断。
 
@@ -716,6 +769,11 @@ def _select_names(speak, clean, colon, blob, min_speak):
         # 遇到状语前置写得多的作者（侵蚀游戏：主角苟霍 0.083，状语「立刻」0.047）
         # 就完全没区分度，反而把全书 496 句台词的主角整条筛掉。
         if total < 4:
+            continue
+        # 12-14 新增：非人名结构判据（状语/名词短语/面板碎片）。放在足迹比之前，
+        # 是因为「紧紧」「怔怔」这类状语的出现次数足够多、比值也够高，足迹比拦
+        # 不住它们（它们真在叙述里反复出现，只是每次都在状语位置）。
+        if nonname_reason(n, blob):
             continue
         # 说得少的人不查足迹比：样本太少，比值没有意义，靠「抽干净过一次」+
         # 叙述里出现过就行（泰丽莎这类全书只 2 处干净引导语）。这类里的状语
@@ -1158,6 +1216,38 @@ def selftest():
                                           min_speak=2)}
     assert "帕林子爵" in nm_peer, nm_peer
     assert "大公爵" not in nm_peer, nm_peer
+
+    # ⑭ 非人名结构判据（12-14）：状语/名词短语/面板碎片不进名册。
+    #    判据只看形态，不认识任何一本书——「紧紧靠着墙角」「怔怔的看着」
+    #    这类状语全书出现很多次、足迹也比很高，原来的足迹比拦不住。
+    assert nonname_reason("怔怔", "怔怔的看着他。怔怔的站在原地。怔怔了一会儿。"
+                                  "怔怔的望向远处。怔怔的收回目光。"), "状语漏进来"
+    assert nonname_reason("紧紧", "紧紧的握住枪。紧紧的盯着他。紧紧的把住门。"
+                                  "紧紧抱住他。紧紧咬着牙。"), "状语漏进来"
+    assert nonname_reason("通过耳麦", "通过耳麦低声说道") == "介词/连词/持续动词开头"
+    assert nonname_reason("身体素质综合评价：c", "") == "名字含标点"
+    # 真人名：后面跟的是动词/叙述，不是虚词；短语率不到阈值
+    assert not nonname_reason("德亚", "德亚推开门。德亚说道：“走。”德亚站在廊下。"
+                                        "德亚把书合上。德亚看了他一眼。"), "真名被误杀"
+    # 「专名+封号」豁免：状语不可能以爵位结尾，这是结构证据
+    assert not nonname_reason("帕林子爵", "帕林子爵的。帕林子爵的。帕林子爵的。"
+                                            "帕林子爵的。帕林子爵的。"), "封号被误杀"
+    adv4 = [
+        {"line": 1, "clean": "　　紧紧靠着墙角，他低声说道：“别过来。”"},
+        {"line": 2, "clean": "　　紧紧地攥着刀柄，他喘了口气。"},
+        {"line": 3, "clean": "　　紧紧地盯着那个人，他又后退了一步。"},
+        {"line": 4, "clean": "　　赵坤说道：“别动。”"},
+        {"line": 5, "clean": "　　赵坤紧紧咬着牙，一言不发。"},
+        {"line": 6, "clean": "　　赵坤紧紧抱住孩子，转身就走。"},
+        {"line": 7, "clean": "　　赵坤把门关上，靠在墙边。"},
+        {"line": 8, "clean": "　　赵坤站起来，拍了拍身上的土。"},
+        {"line": 9, "clean": "　　赵坤回过头，看了他一眼。"},
+        {"line": 10, "clean": "　　赵坤坐下，把枪放在膝头。"},
+    ] * 3
+    nm4 = [e["name"] for e in discover({"chapters": [{"paragraphs": adv4}]},
+                                      min_speak=2)]
+    assert "紧紧" not in nm4, nm4
+    assert "赵坤" in nm4, nm4
 
     cat = discover({"chapters": [{"paragraphs": paras * 4, "title": "a"}]}, min_speak=2)
     names = [e["name"] for e in cat]

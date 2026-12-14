@@ -65,8 +65,29 @@ import role_rules
 #     性别未知的稳定随机分桶，不再在角色表里生成几百个章节龙套。
 # 24：① 交替推断只认引导语，不扫台词正文；② 终补不跨场景、不接远距离说话人；
 #     ③ 收口保留临时名里的序号（龙套（女）2 不再并成 龙套（女））。
+# 25：① 第四级加「场景默认性别」（role_scene.json），只补原文完全没提的档；
+#     ② 龙套收口时，cast 里已有条目的桶也补写 lines_n / guess_n / gender_guess
+#        （此前一丢，演员录制清单就是空的）；③ 称呼词表迁到 role_terms.json。
 #     旧缓存不自动作废：`load` 不再按版本号拒读，是否重判由用户在页面决定。
-VERSION = "24"
+# 26：匿名头衔落龙套时补性别（12-13）——「记者/警察/学生」这类词面不带性别的
+#     头衔，改走 _lobby_gender 同一套四级漏斗（引导语→本段→邻段→场景先验）；
+#     此前只有「词面性别」一条来源，判不出就哈希随机，侵蚀游戏 6 个匿名头衔块
+#     全被随机成「女」而真值全男。来源记 `bare:<漏斗档>`，仍可见「为什么」。
+# 27：群众台词不落实名（12-14，MIGAO_CROWD_SPLIT=1，默认关）——规则层
+#     「本章唯一角色」兜底、待定指称与兜底补位的「接续/后接」在群众口吻的块上
+#     弃权，落龙套。词表在 role_terms.json 的 crowd_evidence，不含裸「们」。
+# 28：① 断性别泄漏（12-14）——`_narr_txt` 优先读上游切好的 `action_text`，
+#     不再拿 `clean` 按引号正则剥台词；未闭合引号会让整段台词原样留下，
+#     大灾变 79 个龙套块的性别就是这么被台词正文（女神/女士/父亲）定出来的，
+#     泄漏派 59.5% 对、全判男 84.8%，净亏 20 块。② 龙套按**场景内次序**编号：
+#     判得出性别的仍是「龙套（男/女）N」，判不出性的不再哈希随机分男女，
+#     落「龙套N」（数字 = 同场第几人，跨场合并），由用户在演员表里决定。
+#     实测声部数：侵蚀 37→21、大灾变 41→38、超忆 31→31，没有膨胀。
+#     ③ 漏斗加「自称」档（role_terms.self_fem/self_male）：台词正文里「老夫」
+#     「本小姐」是唯一能拿台词判的档（指向说话人自己，不可能指别人）；
+#     实测大灾变改对 2 块、改错 0（84.59→84.67%）。
+#     旧缓存必须重判（收口名形状与性别来源都变了）。
+VERSION = "28"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -258,6 +279,18 @@ GROUP_CORE = set("""
 教会人员 圣骑士 狗头人 兽人 黑龙 高等精灵 木精灵 骑士 守卫 卫兵 学生 弟子
 仆人 侍从 市民 村民 观众 宾客 商人 工人 船员 手下 部下
 """.split())
+
+
+def _group_core_words():
+    """群体声部词表：role_terms.json 优先，读不到用上面的内置常量。"""
+    try:
+        import role_terms as RT
+        g = RT.group_core()
+        if g:
+            return g
+    except Exception:
+        pass
+    return GROUP_CORE
 # 复数旁证：只看本段与前后一段。窗口取宽（含台词）比只取叙述多赚 9 处，
 # 因为「我们」「你们」本身就是在说一群人。
 _PLURAL_EVID = re.compile(r"们|众|齐声|异口同声|纷纷|交头接耳|议论")
@@ -520,6 +553,19 @@ def _pn_role_gender(text):
     return ""
 
 
+def _terms_hints():
+    """性别提示词表：role_terms.json 优先，读不到回退下面的内置常量。
+
+    用户 12-13：认不出的称呼直接加数据（都市/古风/军事/末世都补过了），
+    不再需要为新增一个「男配」跑一次改码打包。
+    """
+    try:
+        import role_terms as RT
+        return RT.gender_hints()
+    except Exception:
+        return _PN_FEM_HINT, _PN_MALE_HINT, _PN_MASK
+
+
 _PN_FEM_HINT = ("她", "女性", "女子", "少女", "姑娘", "女人", "妇人", "魔女",
                 "女巫", "侍女", "小姐", "夫人", "女士")
 _PN_MALE_HINT = ("他", "男性", "男子", "少年", "男人", "汉子", "老者", "先生",
@@ -533,13 +579,22 @@ _PN_MASK = ("他妈的", "他娘的", "其他", "他人", "他们", "她们", "�
             "他处", "他乡", "他日", "他年", "他物")
 
 
+# 同段出现 ≥2 个人名时，「他/她」归属不明，只剩强称谓可用。这两张表是
+# 12-12 实测留下的一批，独立于主词表：主表可以随便加新称呼，强称谓不能
+# 跟着膨胀，否则「女郎/女孩」这类在双人场景里也会被当成确定线索。
+_PN_STRONG_FEM = ("女性", "少女", "姑娘", "女人", "妇人", "女巫", "侍女",
+                  "夫人", "女士")
+_PN_STRONG_MALE = ("男性", "少年", "男人", "汉子", "老者", "先生", "骑士",
+                   "修士")
+
+
 def _pn_masked(s):
     """把「他/她」的非人称用法挖掉，只留真正指人的代词。
 
     不删除而是替换成顿号：替换成长度不同的字符串会改变位置，这里只做
     「有没有」判断，所以换成等长的占位符最安全。
     """
-    for w in _PN_MASK:
+    for w in _terms_hints()[2]:
         if w in s:
             s = s.replace(w, "　" * len(w))
     return s
@@ -552,25 +607,76 @@ _QUOTE_RX = re.compile(r"“[^”]*”|\"[^\"]*\"|「[^」]*」")
 
 
 def _narr_txt(p):
-    """段落里的叙述部分：台词引号换成句号，只留旁白/动作。"""
+    """段落里的叙述部分，只留旁白/动作。
+
+    12-14 实测：上游解析已经给每个段切出 `action_text`（只含引号外的叙述），
+    这里却拿 `clean` 再按引号正则替换。遇到没闭合的引号（跨段对白、章节
+    中途断开的引号），正则整段不匹配，台词正文就原样留了下来——大灾变
+    79 个龙套块的性别完全由台词里的「女神/女士/父亲」定出，真值男 67 女 12，
+    泄漏派 59.5% 对，全判男 84.8%，净亏 20 块。所以：有 `action_text` 就用它
+    （空串也照用，那是「这行只有台词」），没有（单测构造的段落）才回退正则。
+    """
     q = p or {}
+    act = q.get("action_text")
+    if isinstance(act, str):
+        return act
     s = q.get("clean") or q.get("text") or ""
     s = _QUOTE_RX.sub("。", s)
     return s
 
 
-def _lobby_gender(paras, ix, lead, names=None):
-    """龙套性别的四级漏斗，从强到弱，前一档成立就不再往下问。
+def _self_gender(paras, ix):
+    """台词正文里的**自称**：唯一能拿台词判说话人性别的证据。
 
+    用户 12-14：对白里的「先生/小姐」是呼语，指向听话人，不能判说话人；
+    但「老夫」「本小姐」「妾身」是说话人指自己，指向唯一。所以在漏斗之前
+    单独查这一档——台词正文里出现且只出现一种性别的自称，就是硬证据。
+    两种自称都有（男女对骂里抄到别人的自称）→ 不判，落下一档。
+    """
+    if ix is None:
+        return ""
+    seq = paras or []
+    if not (0 <= ix < len(seq)):
+        return ""
+    p = seq[ix] or {}
+    s = str(p.get("speech_text") or "")
+    if not s:
+        # 单测构造的段落没有 speech_text：有引号就取引号里的内容，否则整段。
+        t = str(p.get("clean") or p.get("text") or "")
+        q = re.findall(r"“[^”]*”|\"[^\"]*\"|「[^」]*」", t)
+        s = " ".join(q) if q else t
+    if not s:
+        return ""
+    try:
+        import role_terms as RT
+        fem, male = RT.self_terms()
+    except Exception:
+        return ""
+    f = any(w in s for w in fem)
+    m = any(w in s for w in male)
+    if f == m:
+        return ""
+    return "女" if f else "男"
+
+
+def _lobby_gender(paras, ix, lead, names=None, genre_class=""):
+    """龙套性别的漏斗，从强到弱，前一档成立就不再往下问。
+
+    ⓪ 台词里的自称（「老夫」「本小姐」）——唯一能拿台词判的档，12-14 新增；
     ① 引导语性别词（「她低声说」「少女道」）——说话人就在这句里，最可信；
     ② 本段叙述（去掉台词后的旁白）——同一段里的动作/称呼；
     ③ 相邻两段叙述——同一场景内紧邻的旁白，仍算「这人这时的描写」。
        两边都有线索时必须一致；互相矛盾就落到第④级，不挑一边猜。
-    ④ 都没有 → 返回空，交给稳定哈希分桶，并标 is_random 让人知道是猜的。
+    ④ 场景先验（role_scene.json）——只补「原文完全没提」的档；
+    ⑤ 都没有 → 返回空，收口时落「龙套N」（不带性别，12-14 起不再哈希猜男女），
+       并标 is_random 让人知道这些块的性别待用户定。
 
     第②③级只看叙述、不看台词内容：台词里「她走了」说的是别人，
     拿它判说话人性别正是旧版 70% 准确率的来源。
     """
+    g = _self_gender(paras, ix)
+    if g:
+        return g, "self_say"
     g = _gender_hint(lead, names)
     if g:
         return g, "lead"
@@ -607,13 +713,47 @@ def _lobby_gender(paras, ix, lead, names=None):
                 j += step
         if side.get("next_narr") and side.get("prev_narr"):
             if side["next_narr"] != side["prev_narr"]:
-                return "", "none"      # 两边各说一个性别 → 不猜
+                # 两边各说一个性别 → 不猜；但性别隔离场所（女浴室/舰桥）
+                # 这类场景规则本身足够硬，允许它定夺。
+                g, _ = _scene_gender(paras, ix, genre_class, contested=True)
+                return (g, "scene") if g else ("", "none")
             return side["next_narr"], "both_narr"
         if side.get("next_narr"):
             return side["next_narr"], "next_narr"
         if side.get("prev_narr"):
             return side["prev_narr"], "prev_narr"
+    # ⑤ 场景先验（role_scene.json）：以上四级都没有线索时才用。
+    #    用户 12-13 口径：女浴室里龙套连说十句也不该随机换性别；战场上出现
+    #    女性声音原文一定会提一句。所以这一档只在「原文完全没提」时生效。
+    g, _ = _scene_gender(paras, ix, genre_class)
+    if g:
+        return g, "scene"
     return "", "none"
+
+
+def _scene_gender(paras, ix, genre_class="", contested=False):
+    """场景默认性别。返回 (性别, 组名)；判不出给 ("", "")。
+
+    只读场景词，不读台词内容——和四级漏斗同一口径：台词里说「她」是别人。
+    """
+    try:
+        import role_terms as RT
+    except Exception:
+        return "", ""
+    if not paras or ix is None:
+        return "", ""
+    blob = RT.scene_window_blob(paras, ix)
+    name, ent = RT.scene_hit(blob, genre_class)
+    if not ent:
+        return "", ""
+    mode = ent.get("mode") or "none"
+    if mode != "strong" and contested:
+        # 两侧叙述各指一个性别时，只有性别隔离类场景能定夺；其余保持不猜。
+        return "", ""
+    g = ent.get("gender") or ""
+    if g not in ("男", "女"):
+        return "", ""
+    return g, name
 
 
 def _gender_hint(text, names=None):
@@ -624,17 +764,18 @@ def _gender_hint(text, names=None):
     （「魏东拍拍他的后背。他跟于和搭档多年」里的「他」是魏东还是于和说不清），
     这一级宁可放弃，改由下一级或随机兜底，不拿不确定的代词定性别。
     """
+    _FE, _MA, _ = _terms_hints()
     s = _pn_masked(str(text or ""))
-    f = any(w in s for w in _PN_FEM_HINT)
-    m = any(w in s for w in _PN_MALE_HINT)
+    f = any(w in s for w in _FE)
+    m = any(w in s for w in _MA)
     if names and (f or m):
         others = [n for n in names if len(n) >= 2 and n in s]
         if len(others) >= 2:
             # 至少两个人名同段：代词归属不明，只有强称谓（少女/老者）还能用。
-            f = any(w in s for w in ("女性", "少女", "姑娘", "女人", "妇人",
-                                     "女巫", "侍女", "夫人", "女士"))
-            m = any(w in s for w in ("男性", "少年", "男人", "汉子", "老者",
-                                     "先生", "骑士", "修士"))
+            # 强称谓单独成表：不能拿「含女/男字」去筛，「少年」「老者」
+            # 「骑士」都不含「男」字，筛一遍会把男性线索整片挖掉。
+            f = any(w in s for w in _PN_STRONG_FEM)
+            m = any(w in s for w in _PN_STRONG_MALE)
     return "女" if (f and not m) else ("男" if (m and not f) else "")
 
 
@@ -658,15 +799,21 @@ def _fallback_name(chapter_no, text, used=None, gender=None):
 # 最终收口：章节龙套只是判定过程的临时名，交付时应并成少量群众声部。
 # 名字形如「第106章龙套」「第210章龙套4」「第23章龙套（女）2」。
 _LOBBY_RX = re.compile(r"^第\d+章龙套(?:（([男女])）)?(\d*)$")
-# 收口后的固定名：「龙套（男）」「龙套（女）2」。
-_LOBBY_FINAL_RX = re.compile(r"^龙套（([男女])）\d*$")
+# 收口后的固定名：「龙套（男）」「龙套（女）2」；判不出性别的按场景次序
+# 编号「龙套1」「龙套2」（12-14 用户口径：没有性别就不分男女，由用户决定）。
+_LOBBY_FINAL_RX = re.compile(r"^龙套(?:（([男女])）)?\d*$")
 
 
-def _lobby_bucket(name, gender="", ordinal=1):
-    """章节龙套 → 龙套（男/女）[序号]；完全没性别时用稳定哈希随机分桶。
+def _lobby_bucket(name, gender="", ordinal=None):
+    """章节龙套 → 「龙套（男/女）N」或「龙套N」。
 
-    序号跟着临时名走（`第23章龙套（女）2` → `龙套（女）2`）：收口后仍能
-    分辨同章同性别里的第几个人，配音可以分别派演员，不会全并成一个声部。
+    12-14 用户口径：判得出性别的仍分男女桶；**判不出性别的不再哈希随机分男女**，
+    也不留空，改写成不带性别的「龙套1、龙套2…」，由用户在演员表里决定。
+    随机分桶那版的问题是它凭空给了一个性别：侵蚀 6 个匿名头衔块全被判成「女」，
+    真值全男——猜错的性别比留白更误导演员。
+
+    ordinal 由 _collapse_lobby 按**场景内出现次序**算好传进来；不传才退回临时名
+    自带的序号（`第23章龙套（女）2` → 2），单测与旧缓存走这条。
     """
     s = str(name or "").strip()
     m = _LOBBY_RX.match(s)
@@ -674,21 +821,81 @@ def _lobby_bucket(name, gender="", ordinal=1):
         return ""
     g = m.group(1) or str(gender or "").strip()
     if g not in ("男", "女"):
-        # 同一名字每次重跑落同一桶，避免用户每次看到的演员分组来回变。
-        h = int(hashlib.sha1(s.encode("utf-8")).hexdigest()[:8], 16)
-        g = "男" if (h & 1) else "女"
-    n = m.group(2)
-    n = int(n) if n else int(ordinal or 1)
-    return "龙套（%s）%s" % (g, "" if n <= 1 else str(n))
+        g = ""
+    if ordinal is None:
+        n = m.group(2)
+        n = int(n) if n else 1
+    else:
+        n = int(ordinal or 1)
+    if n < 1:
+        n = 1
+    if g:
+        return "龙套（%s）%s" % (g, "" if n <= 1 else str(n))
+    return "龙套%s" % ("" if n <= 1 else str(n))
 
 
-def _collapse_lobby(result, stats):
+def _scene_ordinals(paras, blocks):
+    """按**场景内出现次序**给龙套临时名编序号：{临时名: 序号}。
+
+    用户 12-14：不同场景里的龙套不是同一批人——场景一换，前面的龙套就
+    不会再出现，所以序号从 1 重新数，演员只需要派「龙套1、龙套2」，
+    不用惦记是第几场出现的，名字里也不带场景前缀。
+    同一场里同性别（或同「未定」族）的不同临时名按首次出现排 1、2、3；
+    同一临时名出现在多场时取第一次的序号（跨场合并成一个声部，正是要的）。
+    落不进任何场景的块单独计一族，按章内次序编号，避免被并进某个场的 1 号。
+    拿不到段落（单测/旧数据）时返回空表，调用方退回临时名自带的序号。
+    """
+    out = {}
+    if not paras or not blocks:
+        return out
+    spans = []
+    try:
+        import scene_map as SM
+        scenes, _ = SM.detect(paras)
+        spans = [(int(s.get("start") or 0), int(s.get("end") or 0))
+                 for s in (scenes or ())]
+    except Exception:
+        spans = []
+
+    def scene_key(ln):
+        for k, (lo, hi) in enumerate(spans):
+            if lo <= ln <= hi:
+                return k
+        return -1
+
+    def lineno(b):
+        try:
+            return int((b or {}).get("line") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    cnt = {}
+    for b in sorted(list(blocks.values()), key=lineno):
+        ln = lineno(b)
+        sk = scene_key(ln)
+        for f in ("pred", "suggest"):
+            nm = str((b or {}).get(f) or "").strip()
+            m = _LOBBY_RX.match(nm)
+            if not m:
+                continue
+            g = m.group(1) or ""
+            fam = (sk, g)
+            if (fam, nm) in cnt:
+                continue
+            cnt[fam] = cnt.get(fam, 0) + 1
+            if nm not in out:
+                out[nm] = cnt[fam]
+    return out
+
+
+def _collapse_lobby(result, stats, paras_map=None):
     """把各章的「第N章龙套…」并成少量固定群众声部。
 
     用户 12-07：最终整合时不再区分几百个章节龙套，否则龙套（男/女）这个
-    通用声部就没有意义。确定性别的按原性别入桶；完全没线索的稳定随机入桶。
-    同一章里同性别有多个不同临时名时，编成「龙套（女）」「龙套（女）2」…
-    方便分别派演员；跨章复用同一组编号，不按章扩散。
+    通用声部就没有意义。12-14 改为**按场景内次序**编号：判得出性别的仍是
+    「龙套（男/女）N」，判不出性别的不再哈希随机分男女，落「龙套N」由用户
+    决定（随机给的性别猜错了，比留白更误导演员）。序号跨场同名合并，
+    跨章也合并，演员只按「龙套1、龙套2」派一次。
     """
     total = 0
     # assign() 传进来的是 {章标题: 章}；测试与其他辅助函数常传 {"chapters": {...}}，
@@ -696,16 +903,17 @@ def _collapse_lobby(result, stats):
     book = result
     if isinstance(result, dict) and isinstance(result.get("chapters"), dict):
         book = result.get("chapters")
-    for ch in (book or {}).values():
+    for title, ch in (book or {}).items():
         cast = list(ch.get("cast") or [])
         blocks = ch.get("blocks") or {}
         base_of, groups = {}, {}
+        ord_of = _scene_ordinals((paras_map or {}).get(title) or [], blocks)
 
         def add_name(name, gender=""):
             key = str(name or "")
             if not key or key in base_of:
                 return
-            base = _lobby_bucket(key, gender)
+            base = _lobby_bucket(key, gender, ordinal=ord_of.get(key))
             if not base:
                 return
             base_of[key] = base
@@ -718,6 +926,20 @@ def _collapse_lobby(result, stats):
         for b in blocks.values():
             for k in ("pred", "suggest"):
                 add_name(b.get(k))
+            # 匿名头衔落下来的行（_demote_bare_titles 标的 lobby）：原词不是
+            # 「第N章龙套」的形状，得先给它一个能进桶的临时名，才能归进群众声部。
+            lb = b.get("lobby")
+            if isinstance(lb, dict) and lb.get("from"):
+                g = str(lb.get("gender") or "")
+                name = lb.get("name")
+                if not name:
+                    # 形状必须能被 _lobby_bucket 认出来（「第N章龙套（男）」），
+                    # 自己另起一个名字会落不进桶，最后整条被丢掉。
+                    # 章号 0 是为了免撞其他章的临时名；这类块没有按场编号，
+                    # 同性别并进同一个桶（匿名头衔本来就是「一群人」）。
+                    name = _fallback_name(0, "", None, gender=g)
+                    lb["name"] = name
+                add_name(name, g)
         if not groups:
             continue
         # 序号跟着临时名走，不再按名字顺序重编：`第23章龙套（女）2` 收口后
@@ -737,8 +959,8 @@ def _collapse_lobby(result, stats):
             if blk:
                 slot["lines"] += 1
                 if blk.get("is_random"):
-                    # 这个声部里有对白块的性别是哈希猜的：演员表要能看见，
-                    # 免得录到一半才发现不是自己的性别。
+                    # 这个声部里有对白块的性别判不出来（12-14 起不再哈希猜，
+                    # 直接落「龙套N」由用户定）：演员表要能看见这批是待定的。
                     #
                     # 还记**数量**：一个声部横跨几十章，桶里只要有一句是猜的，
                     # 整桶就被标成「猜的」。实测大灾变 255 章：39 个声部里 37 个
@@ -757,6 +979,17 @@ def _collapse_lobby(result, stats):
             # 台词算两遍（实测大灾变 63 块被记成 63 次 note，实际台词远少于此）。
             # 所以一个块只 note 一次，但要尽量带上块自己的 is_random。
             done = None
+            # 匿名头衔落下来的行：它的 pred 还是原来的「神父」，先换成临时名，
+            # 再按桶写回。性别已确定就记 scene/lead 之类来源，没线索才标随机。
+            lb = b.get("lobby")
+            if isinstance(lb, dict) and lb.get("name"):
+                b["gender_src"] = lb.get("gender_src") or "bare"
+                if not lb.get("gender"):
+                    b["is_random"] = True
+                b["lobby"] = dict(lb, done=True)
+                for k in ("pred", "suggest"):
+                    if str(b.get(k) or "") == str(lb.get("from") or ""):
+                        b[k] = lb["name"]
             for k in ("pred", "suggest"):
                 final = mapping.get(str(b.get(k) or ""))
                 if final:
@@ -790,22 +1023,38 @@ def _collapse_lobby(result, stats):
             fm = _LOBBY_FINAL_RX.match(str(nm or ""))
             if fm:
                 e = dict(e)
-                e["gender"] = fm.group(1)
+                # 「龙套N」没有性别位：保留原值，不能拿 None 把用户填的性别冲掉。
+                e["gender"] = fm.group(1) or (e.get("gender") or "")
                 e["level"] = "龙套"
                 e["is_extra"] = True
             new_cast.append(e)
             have.add(nm)
         for bucket in sorted(use):
-            if bucket in have:
-                continue
             slot = use[bucket]
             fm = _LOBBY_FINAL_RX.match(bucket)
+            if bucket in have:
+                # 这个桶在 cast 里已经有条目了（常见于 _final_fill 先一步把
+                # 龙套名塞进 cast）：不能直接跳过，否则 lines_n / guess_n /
+                # gender_guess 三样一个都写不进去，演员录制清单会只剩表头。
+                # 条目本身不重建，只补统计与层级字段。
+                for e in new_cast:
+                    if e.get("name") != bucket:
+                        continue
+                    e["gender"] = fm.group(1) or (e.get("gender") or "")
+                    e["level"] = "龙套"
+                    e["is_extra"] = True
+                    if slot.get("guess_lines"):
+                        e["gender_guess"] = True
+                    e["lines_n"] = slot.get("lines") or 0
+                    e["guess_n"] = slot.get("guess_lines") or 0
+                    break
+                continue
             ent = {"name": bucket, "cv": slot.get("cv") or "",
-                   "gender": fm.group(1) if fm else "",
-                   "desc": slot.get("desc") or "群众龙套（按性别归组）",
+                   "gender": (fm.group(1) or "") if fm else "",
+                   "desc": slot.get("desc") or "群众龙套（按场景次序编号）",
                    "lines": "", "level": "龙套", "is_extra": True}
             if slot.get("guess_lines"):
-                # 性别来自稳定哈希，不是原文读出来的。标出来让演员先核。
+                # 这一桶里有一部分块的性别没读出来（gender 为空）：标出来让演员先核。
                 ent["gender_guess"] = True
             # 让演员看得见「这个声部里几句是猜的、一共几句」——
             # gender_guess 是布尔聚合，255 章下来几乎每桶都有猜的，只看它
@@ -835,6 +1084,132 @@ def _scene_break(paras, lo, hi, names, who):
             if n and n != who and n in t:
                 return True
     return False
+
+
+_CROWD_PARTS = None
+
+
+def _crowd_parts():
+    """严判据词表：(未具名主体, 说话动词, 死亡反证)。role_terms.json 优先。"""
+    global _CROWD_PARTS
+    if _CROWD_PARTS is None:
+        try:
+            import role_terms as RT
+            subj, verb, dead = RT.crowd_parts()
+        except Exception:
+            subj = ("一人", "两人", "三人", "数人", "数个", "一队人", "一群",
+                    "几个", "其中一人", "有人", "对方", "人群", "众人")
+            verb = ("说道", "问道", "答道", "喊道", "叫道", "应道", "吼道",
+                    "说", "问", "喊", "叫", "吼", "应", "答", "传来", "话语")
+            dead = ("生前", "临死", "遗言", "咽气", "断气", "最后一条信息")
+        _CROWD_PARTS = (tuple(subj or ()), tuple(verb or ()), tuple(dead or ()))
+    return _CROWD_PARTS
+
+
+def _next_body(paras, i, count=2):
+    """对白后第 1..count 个正文段（跳过 blank 空行）。"""
+    out = []
+    for j in range(i + 1, len(paras or ())):
+        q = paras[j] or {}
+        if not (q.get("clean") or q.get("text") or "").strip():
+            continue
+        out.append(q)
+        if len(out) >= count:
+            break
+    return out
+
+
+_ANAPH_HEAD = ("说着", "说完", "接着", "随即", "然后", "便", "跟着", "于是")
+
+
+def _crowd_tail_unnamed(paras, i, names, count=2, who=None):
+    """S1：本句没有明确归属，紧跟的叙述点明了一拨「没名字的人」在说。
+
+    条件（全部满足）：引导语为空；后第一段是叙述且含未具名主体+说话动词；
+    不含本章任何角色名、也不含**正在继承的那个说话人**（出现名字=归属明确，
+    不能动）；不以「说着/说完/便」这类承前省略开头；后第二段不是对白
+    （否则那段叙述可能是下一句的铺垫）。
+    12-14 修：`who` 必须一起查——本章名册经常是空的（发现层没给 cast），
+    只看名册时「两人不再说话」会被当成一群人，把魏东的台词改判成龙套。
+    """
+    if _lead_text(paras[i] if i < len(paras) else {}).strip():
+        return False
+    subj, verb, _dead = _crowd_parts()
+    nb = _next_body(paras, i, count)
+    if not nb or nb[0].get("kind") not in _NARRATION_KINDS:
+        return False
+    t = txt(nb[0])
+    if not (any(w in t for w in subj) and any(w in t for w in verb)):
+        return False
+    # 必须是**归属句式**，而且不能是否定式——只出现「说」字不算证据。
+    if _CROWD_NEG_RX.search(t) or not _CROWD_ATTR_RX.search(t):
+        return False
+    if who and who in t:
+        return False
+    if any(n and n in t for n in (names or ())):
+        return False
+    if t.startswith(_ANAPH_HEAD):
+        return False
+    if len(nb) > 1 and nb[1].get("kind") == "dialogue":
+        return False
+    return True
+
+
+# 「…都/纷纷/齐声…道：」：主谓一致且以说话动词收尾。中间不许夹逗号，
+# 否则就是「…众人目光都望来，他又是道：」这种旁衬（说话人明确是「他」）。
+_CROWD_LEAD_RX = re.compile(r"(都|纷纷|齐声|一起)[^，。；]{0,10}"
+                            r"(道|说|喊|叫|应|答|吼)：?$")
+
+# 真正的**归属句式**：「应了句」「说道：」「传来…话语」。12-14 实测：
+# 只要「说」字出现就当真会误伤——「两人不再说话」「和他这么说话的人」
+# 都是在描述、不是在归属（大灾变 3914、超忆神探 4313/4559 就是这么错的）。
+_CROWD_ATTR_RX = re.compile(
+    r"(道|说|问|喊|叫|吼|应|答)(了句|着|道|道：|：|:)"
+    r"|传来[^。；]{0,24}(话语|声音|信息|消息)"
+    r"|(都|纷纷|齐声|一起)[^，。；]{0,8}(应|答|道|说|喊)")
+# 否定式不是归属：「两人不再说话」「没人应声」。
+_CROWD_NEG_RX = re.compile(r"(不|没|未|无人|没人)[^，。；]{0,4}(说|出声|开口|应|答|吭声)")
+
+
+def _crowd_lead_plural(paras, i, names):
+    """S2：本句引导语自己写着「一拨人」在说（「各分队队长都立刻…应道：」）。"""
+    p = paras[i] if i < len(paras) else {}
+    lead = _lead_text(p).strip()
+    if not lead or len(lead) > 80:
+        return False
+    if not _CROWD_LEAD_RX.search(lead):
+        return False
+    subj, _verb, _dead = _crowd_parts()
+    if not any(w in lead for w in subj):
+        return False
+    return not any(n and n in lead for n in (names or ()))
+
+
+def _crowd_dead_tail(paras, i, count=2):
+    """S3：紧跟的叙述说这句是「生前/遗言」传来的——说话人已经不是活人。"""
+    if _lead_text(paras[i] if i < len(paras) else {}).strip():
+        return False
+    _subj, _verb, dead = _crowd_parts()
+    for q in _next_body(paras, i, count):
+        t = txt(q)
+        if any(w in t for w in dead):
+            return True
+    return False
+
+
+def _crowd_line(paras, i, names=None, who=None):
+    """这一句是不是「一拨没名字的人在说」。
+
+    只读引号之外的归属文字与紧跟的叙述——台词正文里「我们/你们/大家」是在
+    跟一群人说话，不是一群人在说，读进去会大面积误伤（12-14 实测：宽词表
+    版本在超忆神探误伤 80 块实名，改成下面三条严判据后三本书都是零误伤）。
+    `who` 是本来要继承的说话人：叙述里出现他就说明归属明确，不能改判。
+    """
+    if not paras or not (0 <= i < len(paras)):
+        return False
+    return (_crowd_tail_unnamed(paras, i, names, who=who)
+            or _crowd_lead_plural(paras, i, names)
+            or _crowd_dead_tail(paras, i))
 
 
 def _lead_text(p):
@@ -1332,7 +1707,8 @@ def _adj_narr_name(paras, ix, names):
     return None, None
 
 
-def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
+def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None,
+                  genre_class=""):
     """兜底：对白不能留空；只有连续对白才继承相邻说话人。
 
     用户口径（12-04、12-07）：连续对白沿用上一/下一说话人；中间出现其他角色、
@@ -1415,10 +1791,22 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
         # 当前句的引导语如果只有「魔女」「卫兵」这类泛称，不能把上一句的
         # 柯尔卡迪接过来——那正是身份词清理前最容易造出的误判。
         identity_here = has_identity(i)
+        # 12-14 新增（MIGAO_CROWD_SPLIT=1，默认关）：群众台词不接实名。
+        # 原来只看距离与场景切换，不看「这句是不是一群人在说」——侵蚀游戏里
+        # 苟霍说完一句群众的喊话，后面 17 块群众台词被「接续」一路并进主角。
+        ix0 = para_at(i)
+        _cw_on = (os.environ.get("MIGAO_CROWD_SPLIT") == "1"
+                  and ix0 is not None)
+        # 群众闸门要带上「本来要继承的是谁」：紧跟的叙述里出现他，就说明归属
+        # 明确，不能改判（本章名册常常是空的，只看名册拦不住）。
+        p_crowd = _cw_on and bool(p) and _crowd_line(paras, ix0, names, p)
+        q_crowd = _cw_on and bool(q) and _crowd_line(paras, ix0, names, q)
         # 距离上限：隔了好几句对白的说话人已经不是「同一段来回」，不能硬接。
-        prev_ok = (bool(p) and k - prev_at[k] <= NEAR_FILL and not identity_here
+        prev_ok = (bool(p) and not p_crowd and k - prev_at[k] <= NEAR_FILL
+                   and not identity_here
                    and not _scene_break(paras, line_of(p_at), line_of(i), names, p))
-        next_ok = (bool(q) and nxt_at[k] - k <= NEAR_FILL and not identity_here
+        next_ok = (bool(q) and not q_crowd and nxt_at[k] - k <= NEAR_FILL
+                   and not identity_here
                    and not _scene_break(paras, line_of(i), line_of(q_at), names, q))
         if prev_ok:
             who, how = p, "接续"
@@ -1441,7 +1829,8 @@ def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None):
                 # 四级漏斗判性别（引导语 → 本段叙述 → 相邻叙述 → 随机兜底）。
                 # 只在「引导语+同段+邻段叙述」都无线索时才落随机，并打上
                 # is_random 让页面和演员表能看出这条是猜的，不是读出来的。
-                g, gsrc = _lobby_gender(paras, ix, attr_text(i), names)
+                g, gsrc = _lobby_gender(paras, ix, attr_text(i), names,
+                                        genre_class)
                 who = _fallback_name(chapter_no, attr_text(i), used, gender=g)
                 used.add(who)
                 how = "龙套"
@@ -1608,9 +1997,119 @@ def relevel(result, chapters_total=None):
     return levels
 
 
+_TITLE_FEM = ("修女", "女仆", "侍女", "宫女", "嬷嬷", "尼姑", "道姑", "圣女",
+              "公主", "女王", "女巫", "魔女", "大魔女", "夫人", "小姐",
+              "寡妇", "丫鬟", "丫头", "接生婆", "奶妈", "婆婆", "女兵",
+              "女警", "护士", "女生", "学姐", "班花", "女记者", "女记者",
+              "女医生", "女老板", "花魁", "妓女", "舞女", "歌女", "女帝")
+_TITLE_MALE = ("神父", "牧师", "主教", "大主教", "教皇", "教宗", "祭司",
+               "大祭司", "修士", "道士", "和尚", "方丈", "道长", "骑士",
+               "圣骑士", "男仆", "男兵", "男警", "小伙子", "少年", "大爷",
+               "老汉", "大叔", "先生", "国王", "皇帝", "王子", "公子",
+               "少爷", "太监", "车夫", "船夫", "铁匠", "屠夫", "店小二")
+
+
+def _title_gender(word):
+    """身份词词面自带的性别。判不出给空串（不猜）。"""
+    w = str(word or "")
+    if not w:
+        return ""
+    if w in _TITLE_FEM:
+        return "女"
+    if w in _TITLE_MALE:
+        return "男"
+    return ""
+
+
+def _demote_bare_titles(result, stats=None, paras_map=None, genre_class=""):
+    """纯身份词当角色名 → 三条判据不齐就落龙套。
+
+    用户 12-13 原话：「专指 + 对白>5句 + 出场>1章，缺一即龙套」。三条都是
+    **可数的**，所以这一层不需要模型、也不需要猜：
+      · 专指：该词在本书的台词只归到它自己（不与其他具体人名混用）；
+      · 对白 >5 句；
+      · 出场 >1 章。
+    掉下来的行不改 pred 的具体文本，而是标一个 `lobby` 让 _collapse_lobby
+    按性别归桶——保住「这一句确实有人说话」，同时不再冒充一个角色。
+
+    只处理**纯身份词**：名字里带具体人名成分（「管家凯尔特」）的不在此列，
+    那是原文给的称呼，任务书里说的「身份词+人名连写」由 role_rules 处理。
+
+    性别（12-13 修）：先看词面（神父/修女），词面不带性别的（记者/警察/学生）
+    再走 _lobby_gender 同一套四级漏斗 + 场景先验——这些块的上下文往往写着
+    「警察…回答道」「学生…嘀咕道」，原实现直接给空串，收口时哈希随机分桶，
+    实测侵蚀游戏 6 个匿名头衔块全被随机判成「女」，真值全男。
+    """
+    ident = _ident_words()
+    lines, chs, gens = {}, {}, {}
+    for title, ch in (result or {}).items():
+        for b in (ch.get("blocks") or {}).values():
+            w = str(b.get("pred") or "").strip()
+            if not w or w == UNK or w == "系统" or w.startswith("众"):
+                continue
+            if w not in ident:
+                continue
+            lines[w] = lines.get(w, 0) + 1
+            chs.setdefault(w, set()).add(title)
+            if b.get("gender_src"):
+                gens.setdefault(w, str(b.get("gender_src")))
+    demoted = 0
+    paras_map = paras_map or {}
+    for w in list(lines):
+        if lines[w] > 5 and len(chs.get(w, ())) > 1:
+            continue                     # 三条齐了：身份本身就是这本书的固定角色
+        for title, ch in (result or {}).items():
+            chp = paras_map.get(title) or []
+            ix_of = {}
+            for i, p in enumerate(chp):
+                ix_of.setdefault(p.get("line"), i)
+            cast = [e for e in (ch.get("cast") or [])
+                    if str((e or {}).get("name") or "") != w]
+            if len(cast) != len(ch.get("cast") or []):
+                ch["cast"] = cast
+            for b in (ch.get("blocks") or {}).values():
+                for k in ("pred", "suggest"):
+                    if str(b.get(k) or "") == w:
+                        # 记原名与性别线索，收口时按性别入桶。
+                        # 来源一律记成 bare 系列：这批块的出身是「匿名头衔」，
+                        # 不能拿漏斗的 none 覆盖掉，否则演员表分不清「这个词
+                        # 本身定的」和「上下文读的」。
+                        gs = "bare"
+                        # 性别先看词面（神父/修女/女仆 本身就写着性别）；
+                        # 词面不带性别的（记者/警察/学生）走 _lobby_gender
+                        # 同一套四级漏斗，上下文写着「警察…回答道」就能定下来。
+                        g = _title_gender(w) or ""
+                        if not g and chp:
+                            ix = ix_of.get(b.get("line"))
+                            if ix is not None:
+                                g, gsrc = _lobby_gender(
+                                    chp, ix, _lead_text(chp[ix]), None,
+                                    genre_class)
+                                if g and gsrc != "none":
+                                    gs = "bare:" + gsrc
+                        if not g:
+                            g = _gender_hint(w) or ""
+                        b["lobby"] = {"from": w, "gender_src": gs,
+                                      "gender": g}
+                        if k == "pred":
+                            demoted += 1
+    if stats is not None and demoted:
+        stats["bare_demoted"] = stats.get("bare_demoted", 0) + demoted
+    return demoted
+
+
 def _ident_words():
-    """身份/种族/职务词闭集：这些是**类名**，不是某一个人的名字。"""
+    """身份/种族/职务词闭集：这些是**类名**，不是某一个人的名字。
+
+    词表已固化到 role_terms.json（用户 12-13：认不出的称呼加数据，不改代码）；
+    读不到才回退 role_rules._IDENT 这批内置常量。
+    """
     out = set()
+    try:
+        import role_terms as RT
+        out |= set(RT.identity() or ())
+    except Exception:
+        pass
     try:
         out |= set(getattr(role_rules, "_IDENT", ()) or ())
     except Exception:
@@ -1691,7 +2190,7 @@ def _ident_speaker(p, unique_map):
 
 
 def assign(data, server=None, chapters=None, progress=None, alias_path=None,
-           backend=None, roster_path=None):
+           backend=None, roster_path=None, genre_class=""):
     """data = parse_script_docx.load_script() 的结果。
 
     返回 {version, source, chapters: {标题: {cast, blocks, turns}}, stats}。
@@ -1701,6 +2200,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     由它带 Authorization 与模型名；不给就按 server 直连（离线实验用）。
     roster_path 是项目目录：给了且后端是云端时，让模型整体判断一次名册
     （谁是真角色），只改 cast，不动本函数产出的 blocks 判定。
+    genre_class 是这本书的大风格（tone_schema.GENRE_CLASSES 的 key），只用于
+    场景默认性别的作用域判定；不给就只启用不挑风格的场景组。
     """
     chs = data["chapters"]
     # 只判样章时，章号仍按全书算：第 23 章的龙套标识不能写成「第1章」。
@@ -1826,6 +2327,14 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 stats["onomat"] = stats.get("onomat", 0) + 1
                 continue
             pred, why = role_rules.decide(p, i, paras, names)
+            # 12-14 新增（MIGAO_CROWD_SPLIT=1，默认关）：规则层最后那条兜底
+            # 「本章唯一角色」会把群众喊话回填给主角——本章名册只有一个实名时，
+            # 任何判不出的台词都会落到他头上（侵蚀游戏 297/307 就是这种块）。
+            # 群众台词弃权，交给下游 _fill_unowned（那里同样过了闸门）落龙套。
+            if (pred and why == "本章唯一角色"
+                    and os.environ.get("MIGAO_CROWD_SPLIT") == "1"
+                    and _crowd_line(paras, i, names, pred)):
+                pred, why = None, "群众台词"
             if pred in generic:
                 pred, why = None, "泛称不判"
             # 身份词不能占 pred（用户 12-02：同时有人名和身份时优先人名）。
@@ -1836,7 +2345,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             # 会被归一成「众士兵」——那是一群人齐声说话的真实声音实体，不是拿
             # 类名顶替某个人。加了「…道：」的明确归属就不算群体。
             if pred in ident_drop:
-                as_group = (pred in GROUP_CORE and _plural_near(paras, i)
+                as_group = (pred in _group_core_words() and _plural_near(paras, i)
                             and not _attributed_here(txt(p)))
                 if not as_group:
                     pred, why = None, "身份词待定"
@@ -2078,7 +2587,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 continue          # 本段写明是谁在说（「黑龙狞笑道：」）→ 不是齐声
             for k in ("pred", "suggest"):
                 v = b[k]
-                if v in GROUP_CORE:
+                if v in _group_core_words():
                     b[k] = "众" + v
                     stats["group"] = stats.get("group", 0) + 1
                     if k == "pred":
@@ -2110,6 +2619,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 continue
             if b["pred"] != UNK or b["suggest"] != UNK:
                 continue
+            # 群众台词不落实名：MIGAO_CROWD_SPLIT 打开时这路也要跳过，否则
+            # 「群众喊话」先被赐一个特征名，兜底闸门再准也拦不住。待定名只来自
+            # 「外貌/场景」叙述，所以这里不传 who——没有可继承的说话人。
+            if (os.environ.get("MIGAO_CROWD_SPLIT") == "1"
+                    and _crowd_line(paras, i, names)):
+                continue
             nm = pending_name(paras, i)
             if not nm:
                 continue
@@ -2140,7 +2655,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         # 一句对白都不能留「未定」——漏掉的话配音整句不念（12-04）。
         _fill_unowned(paras, blocks, stats,
                       set(generic or ()) | set(ident_drop or ()),
-                      chapter_no=ch_no, names=names)
+                      chapter_no=ch_no, names=names,
+                      genre_class=genre_class)
 
         # 统计口径：只把「需要说话人的对白块」算进分母，系统面板/空段不算。
         talk = filled = 0
@@ -2287,9 +2803,14 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         except Exception as e:
             stats["roster_fail"] = 1
             stats["roster_error"] = str(e)[:200]
+    # 匿名头衔三条判据（用户 12-13 重申）：纯身份词当角色名，必须同时满足
+    # 「专指（全书只指一个人）+ 对白 >5 句 + 出场 >1 章」，缺一即落龙套。
+    # 必须在收口之前跑：落成龙套的行要走集体分桶，不能各章散着。
+    _demote_bare_titles(result, stats, paras_map, genre_class)
+
     # 最终收口：章节龙套只是判定过程的临时名，交付时并成两个群众声部。
     # 放在名册复核之后，避免复核层再从 cast 里看到几百个临时角色。
-    _collapse_lobby(result, stats)
+    _collapse_lobby(result, stats, paras_map)
 
     # 身份台账（role_identity）：阶段一只读产出报告，不改 pred。
     # 阶段二（MIGAO_IDENTITY_APPLY=1）才启用写回；12-04 直接写回改错 1693 行，
@@ -2766,6 +3287,74 @@ def selftest():
     _fill_unowned(ps, blocks, st, set(), chapter_no=5, names=["德亚"])
     assert blocks[2]["pred"] == "德亚" and blocks[2]["source"] == "接续", blocks[2]
 
+    # ㉕ 群众台词不接实名（12-14，MIGAO_CROWD_SPLIT，默认关）
+    # 开关关着：与今天完全一致，群众喊话照样接上一说话人。
+    ps = [_pn("“走吧。”", action=""), _pn("“救命啊！”", action="")]
+    for n, p in enumerate(ps, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+              2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps, blocks, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks[2]["pred"] == "德亚" and blocks[2]["source"] == "接续", blocks[2]
+    # 开关打开：尾随叙述「c，j，t 三人……应了句」→ 不接德亚，落龙套。
+    _cw_bak = os.environ.get("MIGAO_CROWD_SPLIT")
+    os.environ["MIGAO_CROWD_SPLIT"] = "1"
+    # 开关打开但没有任何群众证据 → 仍然接续（零误伤护栏）
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+              2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps, blocks, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks[2]["pred"] == "德亚" and blocks[2]["source"] == "接续", blocks[2]
+    # 尾随叙述点明一拨没名字的人在说 → 不接德亚，落龙套
+    ps = [_pn("“走吧。”", action=""),
+          _pn("“明白！”", action=""),
+          _pn("砖房里的 c，j，t 三人顿时都立刻应了句。", kind="narration"),
+          _pn("他们端起枪冲了出去。", kind="narration")]
+    for n, p in enumerate(ps, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+              2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps, blocks, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks[2]["source"] == "龙套", blocks[2]
+    assert blocks[2]["pred"].startswith("第5章龙套"), blocks[2]
+    # 同样的叙述里出现本章角色名 → 归属明确，不能动（零误伤护栏）
+    ps3 = [_pn("“走吧。”", action=""),
+           _pn("“明白！”", action=""),
+           _pn("德亚和另外两人一齐应了句。", kind="narration")]
+    for n, p in enumerate(ps3, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+              2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps3, blocks, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks[2]["source"] == "接续", blocks[2]
+    # 台词正文里的「我们/大家」不算一群人齐声：只读引号之外的归属文字。
+    ps2 = [_pn("“走吧。”", action=""),
+           _pn("“我们被诅咒了！大家快跑！”", action="")]
+    for n, p in enumerate(ps2, 1):
+        p["line"] = n
+    blocks2 = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+               2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps2, blocks2, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks2[2]["source"] == "接续", blocks2[2]
+    # 引导语自己写着一拨人在说（「各分队队长都立刻…应道：」）→ 弃权
+    ps4 = [_pn("“走吧。”", action=""),
+           _pn("“明白！”", action="各分队队长都立刻回声应道：")]
+    for n, p in enumerate(ps4, 1):
+        p["line"] = n
+    blocks = {1: {"line": 1, "kind": "dialogue", "pred": "德亚", "suggest": UNK},
+              2: {"line": 2, "kind": "dialogue", "pred": UNK, "suggest": UNK}}
+    st = {}
+    _fill_unowned(ps4, blocks, st, set(), chapter_no=5, names=["德亚"])
+    assert blocks[2]["source"] == "龙套", blocks[2]
+    if _cw_bak is None:
+        del os.environ["MIGAO_CROWD_SPLIT"]
+    else:
+        os.environ["MIGAO_CROWD_SPLIT"] = _cw_bak
+
     # 24 交替推断只认引导语：台词里被称呼的人不能补成第二说话人
     # 24 交替推断只认引导语：台词里被称呼的人不能补成第二说话人
     # 回合里的下标就是段落下标（0 起），与 assign 里 blocks 的键一致。
@@ -2822,6 +3411,21 @@ def selftest():
     psn = [{"kind": "narration", "clean": "那名少女回过头。", "text": "那名少女回过头。"},
            {"kind": "mixed", "clean": "“谁？”", "text": "“谁？”"}]
     assert _lobby_gender(psn, 1, "")[0] == "女", _lobby_gender(psn, 1, "")
+    # ⓪ 自称档：台词里说话人指自己（「老夫」「本小姐」）→ 唯一能拿台词判的档。
+    #    必须是**自称**；同样两个词出现在别人嘴里（呼语）不算。
+    pss = [_pn("“老夫行走江湖四十年，从没怕过谁。”", action=""),
+           _pn("“本小姐可懒得理你。”", action=""),
+           _pn("“老人家，请留步。”", action="")]
+    for n, p in enumerate(pss, 1):
+        p["line"] = n
+        # 没有 speech_text 的段落：_self_gender 回退到引号内的整句
+        p["speech_text"] = re.findall(r"“[^”]*”", p["clean"])[0]
+    assert _lobby_gender(pss, 0, "") == ("男", "self_say"), _lobby_gender(pss, 0, "")
+    assert _lobby_gender(pss, 1, "") == ("女", "self_say"), _lobby_gender(pss, 1, "")
+    assert _lobby_gender(pss, 2, "")[0] == "", _lobby_gender(pss, 2, "")
+    # 男女自称同时出现（吵架抄到别人嘴里）→ 不判，落下一档
+    pss2 = [_pn("“老夫本小姐都不怕！”", action="")]
+    assert _lobby_gender(pss2, 0, "")[0] == "", _lobby_gender(pss2, 0, "")
     # ③ 相邻叙述：本段无可判，下一段旁白有线索
     psn2 = [{"kind": "dialogue", "clean": "“站住。”", "text": "“站住。”"},
             {"kind": "narration", "clean": "那位老者拄杖走来。", "text": "那位老者拄杖走来。"}]
@@ -2860,6 +3464,55 @@ def selftest():
             {"kind": "narration", "clean": "那少女转身。", "text": "那少女转身。"}]
     assert _lobby_gender(psn6, 1, "") == ("女", "both_narr"), _lobby_gender(psn6, 1, "")
 
+    # ⑤ 场景先验：原文完全没提性别时，性别隔离场所给方向。
+    def _sc(blob):
+        return [{"kind": "narration", "clean": blob, "text": blob, "line": 1}]
+    g, src = _lobby_gender(_sc("女浴室的门被推开，蒸汽涌了出来"), 0, "", ["甲", "乙"])
+    assert (g, src) == ("女", "scene"), (g, src)
+    # 风格作用域：古装书里「舰桥」不生效
+    assert _lobby_gender(_sc("军舰的舰桥"), 0, "", ["甲"], genre_class="cn_classic") \
+        == ("", "none")
+    assert _lobby_gender(_sc("军舰的舰桥"), 0, "", ["甲"], genre_class="modern")[0] == "男"
+    # 普通场景（战场）只在不矛盾档补位；两侧叙述打架时不猜
+    assert _lobby_gender(_sc("战场的硝烟还没散"), 0, "", ["甲"])[0] == "男"
+
+    # 匿名头衔三条判据：不足 5 句 / 不足 2 章的纯身份词落龙套，够格的保留。
+    res2 = {}
+    for title, nm, cnt in (("一", "神父", 3), ("二", "国王", 3),
+                           ("三", "国王", 3), ("四", "国王", 3)):
+        blk = {}
+        for i in range(cnt):
+            blk[str(i)] = {"line": i, "kind": "dialogue",
+                           "pred": nm, "suggest": nm}
+        res2[title] = {"cast": [{"name": nm, "level": "配角"}], "blocks": blk}
+    # 匿名头衔的性别补位（VERSION 26）：词面不带性别的「警察」，上下文写着
+    # 「警察…回答道」就要读出来，不能只靠词面判不出就哈希随机。
+    psn7 = [{"kind": "mixed", "line": 1,
+             "clean": "那名警察有些惶恐，汗水顺着他的脸颊落下，回答道：“我们也不清楚。”"},
+            {"kind": "blank", "line": 2, "clean": ""}]
+    bare7 = {"c1": {"cast": [{"name": "警察"}],
+                    "blocks": {"1": {"line": 1, "kind": "mixed", "pred": "警察",
+                                     "suggest": "警察"}}}}
+    assert _demote_bare_titles(bare7, None, {"c1": psn7}) == 1
+    assert bare7["c1"]["blocks"]["1"]["lobby"]["gender"] == "男", \
+        bare7["c1"]["blocks"]["1"]["lobby"]
+    assert bare7["c1"]["blocks"]["1"]["lobby"]["gender_src"] == "bare:lead", \
+        bare7["c1"]["blocks"]["1"]["lobby"]
+    bare8 = {"c1": {"cast": [{"name": "记者"}],
+                    "blocks": {"1": {"line": 1, "kind": "dialogue", "pred": "记者",
+                                     "suggest": "记者"}}}}
+    assert _demote_bare_titles(bare8, None, {}) == 1
+    assert bare8["c1"]["blocks"]["1"]["lobby"]["gender"] == ""   # 没线索不硬猜
+    assert bare8["c1"]["blocks"]["1"]["lobby"]["gender_src"] == "bare"
+    n = _demote_bare_titles(res2)
+    assert n == 3, n                          # 神父 3 句 1 章 → 全落
+    assert all(e["name"] != "神父" for e in res2["一"]["cast"]), res2["一"]["cast"]
+    assert any(e["name"] == "国王" for e in res2["二"]["cast"])   # 9 句 3 章 → 保留
+    _collapse_lobby(res2, {})
+    assert res2["一"]["cast"] and res2["一"]["cast"][0]["name"].startswith("龙套"), \
+        res2["一"]["cast"]
+    assert res2["一"]["cast"][0].get("lines_n") == 3, res2["一"]["cast"][0]
+
     # 22 待定名必须先于补位：上一句是德亚，花园里的人不能变成德亚
     d8 = {"source": "selftest", "chapters": [
         {"title": "待定顺序", "line": 1, "cast": [{"name": "德亚"}, {"name": "费奇"}],
@@ -2880,17 +3533,33 @@ def selftest():
     b8 = r8["chapters"]["待定顺序"]["blocks"]["3"]
     assert b8["pred"] == "花园监视者" and b8["source"] == "待定", b8
 
-    # 23 章节龙套最终收口：确定的按男女桶，不确定的稳定随机；
-    # 不再把「第106章龙套」「第210章龙套4」留成几百个角色。
-    assert _lobby_bucket("第106章龙套") in ("龙套（男）", "龙套（女）")
-    assert _lobby_bucket("第210章龙套4") in ("龙套（男）4", "龙套（女）4")
-    # 24：序号跟着临时名走，不再按名字排序重编。
+    # 27：判不出性别的不再哈希随机分男女，落不带性别的「龙套N」等用户定。
+    assert _lobby_bucket("第106章龙套") == "龙套"
+    assert _lobby_bucket("第210章龙套4") == "龙套4"
+    assert _lobby_bucket("第106章龙套", gender="女") == "龙套（女）"
+    # 序号跟着临时名走，不再按名字排序重编。
     assert _lobby_bucket("第23章龙套（女）2") == "龙套（女）2"
-    assert _lobby_bucket("第23章龙套（女）2", ordinal=3) == "龙套（女）2"
+    assert _lobby_bucket("第23章龙套（女）2", ordinal=3) == "龙套（女）3"
     assert _lobby_bucket("第23章龙套（男）") == "龙套（男）"
     assert _lobby_bucket("龙套（女）", ordinal=2) == ""
     assert _lobby_bucket("花园监视者") == ""
     assert _lobby_bucket("第106章龙套") == _lobby_bucket("第106章龙套")
+    # 28 场景内次序：同一场里按性别族分别从 1 数，不同场各数各的。
+    ps_o = [{"line": 1, "kind": "narration", "clean": "他站着。",
+             "action_text": "他站着。"},
+            {"line": 2, "kind": "narration", "clean": "她坐着。",
+             "action_text": "她坐着。"},
+            {"line": 3, "kind": "narration", "clean": "他又站着。",
+             "action_text": "他又站着。"}]
+    bo = {"1": {"line": 1, "pred": "第5章龙套（男）"},
+          "2": {"line": 2, "pred": "第5章龙套（女）"},
+          "3": {"line": 3, "pred": "第5章龙套（男）2"}}
+    oo = _scene_ordinals(ps_o, bo)
+    assert oo["第5章龙套（男）"] == 1 and oo["第5章龙套（女）"] == 1, oo
+    assert oo["第5章龙套（男）2"] == 2 and oo["第5章龙套（女）"] == 1, oo
+    assert _lobby_bucket("第5章龙套（男）2", ordinal=oo["第5章龙套（男）2"]) \
+        == "龙套（男）2"
+    assert oo["第5章龙套（女）"] == 1
     lobby = {"chapters": {
         "一": {
             "cast": [{"name": "德亚", "level": "主角"},
@@ -2912,11 +3581,14 @@ def selftest():
     for ch in lobby["chapters"].values():
         names = [e["name"] for e in ch["cast"]]
         assert not any(n.startswith("第") and "章龙套" in n for n in names), names
-        assert "龙套（女）" in names, names
+    # 判得出性别的仍分男女桶；判不出的落「龙套/龙套N」，不再被哈希塞进男女。
+    assert "龙套（女）" in [e["name"] for e in lobby["chapters"]["二"]["cast"]]
+    assert "龙套" in [e["name"] for e in lobby["chapters"]["一"]["cast"]]
+    assert "龙套（男）" not in [e["name"] for e in lobby["chapters"]["一"]["cast"]]
     assert lobby["chapters"]["一"]["blocks"]["2"]["pred"] == "龙套（女）2"
-    assert lobby["chapters"]["一"]["blocks"]["1"]["pred"] in ("龙套（男）", "龙套（女）")
-    assert lobby["chapters"]["一"]["blocks"]["1"]["cand"][0] in (
-        "龙套（男）4", "龙套（女）4")
+    # 没给 paras 时退回临时名自带的序号：无性别位 → 不带性别的「龙套4」。
+    assert lobby["chapters"]["一"]["blocks"]["1"]["pred"] == "龙套"
+    assert lobby["chapters"]["一"]["blocks"]["1"]["cand"][0] == "龙套4"
     assert all("章龙套" not in p for p in lobby["chapters"]["一"]["turns"][0]["people"])
     assert "龙套（女）2" in lobby["chapters"]["一"]["turns"][0]["people"]
     assert st.get("lobby_merged", 0) >= 4, st

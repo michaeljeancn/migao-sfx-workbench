@@ -64,6 +64,7 @@ SCRIPTS = [
     "role_ledger.py",
     "role_gender.py",
     "role_profile.py",
+    "role_terms.py",        # 词表/场景先验加载（role_assign 延迟 import）
     "text_metrics.py",
     "meter.py",             # 判断层/角色层顶层 import，缺它 judge.py 直接 ImportError
     "book_skeleton.py",     # 配乐判断读骨架，缺它会静默回退原文切片
@@ -87,6 +88,8 @@ DATA = [
     "custom_sites.json",
     "ch1_reference_profile.json",
     "exclusion_terms.json",
+    "role_terms.json",      # 身份/群体/性别提示词表（通用版，按书增补走 .local.json）
+    "role_scene.json",      # 场景默认性别（只补「原文没提」的档）
     "assets.json",          # 模型两源地址+sha256；唯一真源在 tools/assets.json，随包复制进 app/
 ]
 

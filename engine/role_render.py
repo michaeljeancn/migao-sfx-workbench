@@ -1400,7 +1400,8 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
                 continue
             if nm not in seen:
                 seen[nm] = e
-            # 龙套声部的性别是哈希猜的：要带到角色表里，演员才知道该不该核。
+            # 龙套声部里有性别待定的块（12-14 起落「龙套N」）：要带到角色表里，
+            # 演员才知道该不该核。
             # lines_n/guess_n 是每章各自的数量，全书同名要累加。
             gg = guess.setdefault(nm, {"flag": False, "lines": 0, "guess": 0})
             if e.get("gender_guess"):
@@ -1436,8 +1437,8 @@ def role_rows(result, table=None, actors=None, colors=None, genders=None,
         als = list(alias.get(nm) or [])
         als.extend(ms)
         gender = _meta(nm, genders, table) or _gender_of(e)
-        # 用户没手填、而性别是哈希猜的：把「猜了几句」写在性别列里。演员拿到
-        # 角色表就能看见该不该核；手填过的人不再标（用户已经拍板）。
+        # 用户没手填、而这一桶里有性别待定的块：把「待定几句/共几句」写在性别列里。
+        # 演员拿到角色表就能看见该不该核；手填过的人不再标（用户已经拍板）。
         gg = guess.get(nm) or {}
         if gender and gg.get("flag") and not _meta(nm, genders, table):
             gender += "（猜 %d/%d）" % (gg.get("guess") or 0, gg.get("lines") or 0)
