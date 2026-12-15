@@ -72,7 +72,16 @@ def is_object(text, pos):
 
 
 def is_possessive(text, pos, name):
-    """「X 的…」「X 那…」→ 修饰语，不是主语（允许中间夹 1–2 字：调侃的话语）。"""
+    """「X 的…」「X 那…」→ 修饰语，不是主语（允许中间夹 1–2 字：调侃的话语）。
+
+    但名字在**子句最前面**（pos == 0）时不可能是定语——汉语定语必须在中心语
+    之前，句首位置只能是主语或呼语。原实现只看后 3 字里有没有「的」，于是
+    「拉弥娅紧紧的抿着唇」「卡文迪许伯爵惊奇的看着…」里的副词「紧紧的」
+    「惊奇的」把句首主语误判成定语，规则层整句弃权，对白被回合推断抢走
+    （12-15 实测情形1 的 173 块错大半出于此）。
+    """
+    if pos <= 0:
+        return False
     tail = text[pos + len(name):pos + len(name) + 3]
     return "的" in tail[:3] or tail[:1] in ("那", "这")
 
@@ -349,21 +358,28 @@ def subject_strict(clause, names):
     # 说话的是主句那个人。从这种分句里认名字必错，直接弃权。
     if any(head.startswith(x) for x in CLAUSE_OBJ_HEAD):
         return None
-    for pos, nm in names_in(clause, names):
+    # 位置一律按 strip 后的 head 计算，不能用 clause。
+    # 正文段落带两个全角缩进「　　」，names_in 给出的 pos 因此是 2 而不是 0：
+    #   「　　德亚这才点了点头」→ tail = text[4:7] = "这才点"，首字「这」把
+    #   is_possessive 的指示词分支点亮，句首主语被当成定语丢掉；
+    #   「　　拉弥娅紧紧的抿着唇」同理。反过来「　　在屋里的德亚」又因为多了
+    #   两个空格，ADV_HEAD 的「在」匹配不上，地点状语会被当成主语。
+    # 12-15 加的 pos <= 0 保护之所以没生效，就是因为拿到了带空格的 pos。
+    for pos, nm in names_in(head, names):
         if pos > 4:
             continue
-        if is_object2(clause, pos):
+        if is_object2(head, pos):
             continue
-        if is_possessive(clause, pos, nm):
+        if is_possessive(head, pos, nm):
             continue
-        if clause[pos + len(nm):pos + len(nm) + 3].startswith(OBJ_AFTER):
+        if head[pos + len(nm):pos + len(nm) + 3].startswith(OBJ_AFTER):
             continue
         # 「半精灵卡米尔」「管家凯尔特」：身份词与真名连写，定语在前、名字在后。
         # 三个条件缺一不可：① 前者是身份/种族/职务词（否则「德亚闻言」会取成
         # 「闻言」——闻言是德亚的动作，不是他的名字）② 后者紧挨着 ③ 后者在名册里。
         # 单独出现的「管家道：…」不走这条，仍旧返回它自己。
         if nm in _IDENT:
-            tail = clause[pos + len(nm):]
+            tail = head[pos + len(nm):]
             for p2, n2 in names_in(tail, names):
                 if p2 == 0:
                     return n2
@@ -436,6 +452,20 @@ def same_clause_v7(before, names):
         return None
     idx = last_verb_clause(cls)
     if idx is None:
+        # 引导语里**没有**「…道：」这类归属子句时（「德亚这才点了点头：」
+        # 「德亚愕然，他立刻怒了：」「卡文迪许伯爵惊奇的看着自己的二儿子，」），
+        # 说话人仍然是引导语的主语——整句只有一个带名字主语就是它。
+        # 原实现直接 return None，等于把「X 做了个动作，然后说话」这种最常见的
+        # 汉语叙述整句弃权，交给回合推断去猜（12-15 实测：情形1 的 173 块
+        # 错里绝大多数是这种）。规则层宁可不判也不能乱判：出现两个人名、
+        # 有宾语从句、或有人名当宾语时，仍旧弃权。
+        cand = []
+        for c0 in cls:
+            nm0 = subject_strict(c0, names)
+            if nm0 and nm0 not in cand:
+                cand.append(nm0)
+        if len(cand) == 1 and len(names_in("，".join(cls), names)) == 1:
+            return cand[0]
         return None
     cl = cls[idx]
 
@@ -443,8 +473,28 @@ def same_clause_v7(before, names):
     turn = next((t for t in TURN if cl.startswith(t)), None)
     body = cl[len(turn):] if turn else cl
 
-    # G1：代词主语直接弃权（她说道 ≠ 上一句的他）
+    # G1：代词主语的子句本身不报名字，但**同一引导语内**的代词指代是确定
+    # 的——「卡米尔回过神来，他回道：」「伊尔文…点了下头，他对着德亚道：」
+    # 里的「他」只能指前一小句的主语。原实现一律 return None，等于把这些
+    # 最常见的汉语叙述句式整句弃权，名字明明就在同一句里（12-15 实测：
+    # 情形1 的 173 块错里绝大多数是这种）。只在**紧邻前一小句有唯一主语**
+    # 时继承；跨句、前句有歧义、或前句本身起于代词，一律仍弃权。
     if any(body.startswith(p) for p in PRON):
+        # 往前找同一引导语内的第一个「带名字主语」子句；中途遇到宾语从句、
+        # 或另一个也起于代词的子句就停（那说明视角换过人，不再确定）。
+        # 「派翠西娅看到德亚的疑惑，她更急了，手舞足蹈的道：」要能跨过
+        # 「她更急了」找到派翠西娅。
+        for k in range(idx - 1, -1, -1):
+            c0 = cls[k]
+            if any(c0.startswith(x) for x in CLAUSE_OBJ_HEAD):
+                return None
+            if any(c0.startswith(p) for p in PRON):
+                continue
+            s0 = subject_strict(c0, names)
+            if s0:
+                return s0
+            if names_in(c0, names):
+                return None          # 前句名字不是主语（宾语/呼语），别猜
         return None
     # G2：指代词 — 指不出来就弃权
     if any(a in body for a in ANAPHOR):
@@ -471,8 +521,14 @@ def same_clause_v7(before, names):
         # 也不能越过它继续往前找，因为视角已经切到被别人观察的那件事上了。
         if any(c.startswith(x) for x in CLAUSE_OBJ_HEAD):
             return None
-        # G4：中间出现代词/指代词 → 指代已换人
-        if any(c.startswith(p) or ("，" + p) in c for p in PRON):
+        # G4：中间出现**独立的**代词主语 → 指代已换人。
+        # 但子句内部嵌着代词（「他对着德亚道」）或子句本身只是省略主语的
+        # 动作（「手舞足蹈的道」）不算换人：同一引导语内「A…，她…，…道：」
+        # 里的「她」仍指 A。原实现只要子句里出现「，他」就弃权，把
+        # 「派翠西娅看到德亚的疑惑，她更急了，手舞足蹈的道：」判成无主。
+        if any(c.startswith(p) for p in PRON):
+            continue
+        if any(("," + p) in c for p in PRON):
             return None
         if any(a in c for a in ("有人", "某人", "对方", "众人", "一道声音")):
             return None

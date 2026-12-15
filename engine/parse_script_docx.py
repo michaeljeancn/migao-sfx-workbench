@@ -73,11 +73,16 @@ def _infer_level(name):
     return "次要配角"
 
 
-def _scan_speech(s, inside=False):
+def _scan_speech(s, inside=False, cont_lead=True):
     """按中文双引号逐字符切分「叙述 / 对白」，支持跨行延续。
 
     inside 为上一行结束时是否仍在对白中；返回 (叙述, 对白, 结束时是否仍在对白中)。
     叙述片段用于事件检测，对白片段一律不参与（用户判据：对白是角色说的话，不是做的动作）。
+
+    cont_lead（12-15 口径）：跨段对白的中间段、行首出现开引号时，它是**排版补的
+    起始引号**，不开启新的说话槽。标准写法是「每段头补一个左引号、只在最后一段
+    段末补右引号」；只看左引号个数会数出多个对白，把一个人的话当成两个人。
+    本书的写法更省（中间段干脆不放左引号），那条路径不经过这里，行为不变。
     """
     narr, speech = [], []
     buf_n, buf_s = [], []
@@ -93,6 +98,10 @@ def _scan_speech(s, inside=False):
             speech.append("".join(buf_s))
             buf_s = []
             inside = False
+        elif cont_lead and inside and ch == "“" and not "".join(buf_s).strip():
+            # 同一对引号跨段时，第二段起的那个左引号是排版补的，不算新的开口。
+            # 仅限**段首**：句中嵌套的引号（「他说，“走吧。”」）照旧保留。
+            continue
         else:
             (buf_s if inside else buf_n).append(ch)
     if buf_n:
@@ -763,6 +772,21 @@ def selftest():
     # ④ 开关：第一人称小说整本关闭该规则
     assert os_rule_enabled(["我走进房间，看着窗外的雨。"] * 300) is False
     assert os_rule_enabled(["　　他推门进来，看了一眼。"] * 300) is True
+    # ⑥ 跨段对白的标准写法（用户 12-15）：每段头补左引号、只在最后一段段末
+    #    补右引号。同一对引号跨三段，不能把后两段当成新的开口；只保留文字，
+    #    不保留那个排版补的左引号。
+    k, a, s, i1 = C("“第一段话，")
+    assert k == "dialogue" and i1 is True, (k, a, s, i1)
+    k, a, s, i2 = C("“第二段接着说，", in_speech=i1)
+    assert k == "speech_cont" and s and "“" not in s, (k, a, s, i2)
+    k, a, s, i3 = C("“第三段收尾。”", in_speech=i2)
+    assert k == "speech_cont" and i3 is False, (k, a, s, i3)
+    # 反例：句中嵌套的引号不是排版补的，必须原样保留
+    k, a, s, _ = C("“他说，“走吧。””")
+    assert s.count("“") == 2 and "走吧" in s, (k, s)
+    # 反例：本书的写法（中间段没有左引号）结果不变
+    k, a, s, _ = C("第二段接着说，", in_speech=True)
+    assert k == "speech_cont" and s == "第二段接着说，", (k, s)
     # ⑤ 引号里是不是「人在说话」（用户 12-02 口径）：拟声词不算对白，
     #    但笑声、惊叫、沉默仍是角色发声，两者只差一个字，必须分开钉住。
     assert classify_speech("轰————") == "onomat"

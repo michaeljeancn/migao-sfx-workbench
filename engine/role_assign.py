@@ -87,7 +87,18 @@ import role_rules
 #     「本小姐」是唯一能拿台词判的档（指向说话人自己，不可能指别人）；
 #     实测大灾变改对 2 块、改错 0（84.59→84.67%）。
 #     旧缓存必须重判（收口名形状与性别来源都变了）。
-VERSION = "28"
+# 29：① 场景优先（12-15/16）——新增 scene_assign / scene_roster 两模块，参与者表
+#     改由「场景边界 + 六条来源、只进不退」建立，不再从已判结果反推（旧表 331 个
+#     双人场景只有 224 个凑够两人，真值开口人覆盖 52.9%；新表 315 个 / 95.2%，
+#     覆盖 69.3%，平均候选 2.2 → 4.2）。
+#     ② `_candidates` 按场景收窄候选池，但**空场景表不收窄**：空表等于「这场一个
+#     人都没判出来」，照它收窄会把候选池清空，模型拿到空选项只能弃权或瞎猜。
+#     ③ `is_possessive` 在 pos==0 时直接返回 False——句首名字不可能是定语，旧逻辑
+#     被「紧紧的/惊奇的」这类副词里的「的」误判成定语，整句弃权后被回合推断抢走。
+#     ④ 发现层剥叠字状语（`_ADV_AA`）：「德亚轻轻的拍了拍」不再只剥到「德亚轻轻」。
+#     ⑤ 本书专属词表（role_book_terms）作为名册补充来源。
+#     旧缓存必须重判（候选池构成变了）。
+VERSION = "29"
 CACHE_NAME = "角色判定.json"
 
 WINDOW = 20          # 候选锚点窗口（块）
@@ -197,15 +208,39 @@ def _mute_names(paras, names):
     return out
 
 
-def _candidates(paras, names, lab, grp, freq, mute=None):
-    """候选：规则锚点 + 窗口内叙述提及 + 本章高频 top3 + 本章无名在场者。
+def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None):
+    """候选池：**本场景参与者**（用户口径：对白按场景判断，不按章）。
 
-    最后那一条是 12-04 补的：原文常连续用代称写同一个人（「银发少女」「司祭
-    少年」），真名整章不出现。这类人不在 cast 里，候选里也就没有，模型只能
-    从错的人里挑最像的——第 19 章把高等精灵的话判给了拉弥娅，而原文明写
-    拉弥娅「不发一言」。候选缺人时模型不会留空，它会自信地选错。
+    旧实现把「窗口内叙述提到的所有在册名」「本章高频 top3」「本章抽取的
+    外貌指称」全塞进候选，等于让模型在几十个人里挑——候选越多错得越自信。
+    章29 实测：亚伯.杜瓦尔在 2417 出场（下一个场景），却因为「同在本章」
+    进了精灵对话的候选池。
+
+    现在只给三类：
+      ① 场景内已判定的说话人（lab）；
+      ② 场景内引导语里带说话动词的在册名；
+      ③ 场景内**没有真名、只有特征指称**的人（「银发小男孩」），这类必须
+         留着，否则「叙述常以身份指人」的台词模型完全没有可选项。
     """
+    ban = mute or ()
     out = []
+    # 空场景表等于「这个场景一个人都没判出来」——此时按它收窄会把候选池清空，
+    # 模型拿到空选项就只能瞎猜或全部弃权（12-16 实测：同一个批次，空表时候选池
+    # 只剩 1 个，None 时有 5 个）。场景表**只在真有内容时**才用来收窄。
+    if scene_people:
+        for n in scene_people:
+            if n and n not in out and n != "系统" and n not in ban:
+                out.append(n)
+        # 场景内只写了特征、没写真名的人：补进候选（模型才能照抄叙述里的称呼）。
+        for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
+            if j in lab:
+                continue
+            t = txt(paras[j])
+            for nm in (_pn_hair(t), _pn_ident(t)):
+                if nm and nm not in out and _plausible_name(nm) and nm not in ban:
+                    out.append(nm)
+        return out
+    # 没有场景信息时（单测/旧数据）退回旧口径。
     for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
         if j in lab and lab[j][0] not in (UNK, "系统") and lab[j][0] not in out:
             out.append(lab[j][0])
@@ -217,15 +252,13 @@ def _candidates(paras, names, lab, grp, freq, mute=None):
     for nm in sorted(names, key=lambda n: (-freq.get(n, 0), n))[:3]:
         if nm not in out:
             out.append(nm)
-    # 本章原文在写、却没有真名的人：把他们的称呼放进候选，模型才有得选。
     for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
         if j in lab:
             continue
         t = txt(paras[j])
         for nm in (_pn_hair(t), _pn_ident(t)):
-            if nm and nm not in out and _plausible_name(nm):
+            if nm and nm not in out and _plausible_name(nm) and nm not in ban:
                 out.append(nm)
-    ban = mute or ()
     return [n for n in out if n != "系统" and n not in ban]
 
 
@@ -1084,6 +1117,7 @@ def _scene_break(paras, lo, hi, names, who):
             if n and n != who and n in t:
                 return True
     return False
+    return False
 
 
 _CROWD_PARTS = None
@@ -1477,8 +1511,9 @@ def _near_names(paras, grp, roster_names, back=6, fwd=6):
 
 
 def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
-           mute=None):
-    cand = _candidates(paras, names, lab, grp, freq, mute=mute)
+           mute=None, scene_people=None):
+    cand = _candidates(paras, names, lab, grp, freq, mute=mute,
+                       scene_people=scene_people)
     ctx, no2line, no = [], {}, 0
     for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
         q = paras[j]
@@ -1498,62 +1533,10 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
     L = ["== 待判断的对白块 ==", "【在场角色】（优先从这里选）"]
     for n in cand:
         L.append("  %s%s" % (n, "（" + info.get(n, "") + "）" if info.get(n) else ""))
-    if roster:
-        # 全书名册：模型看不到全书，但「这本书有哪些人」可以带进来。
-        # 作用有二：① 叙述里的代称（黑袍人/独眼老者）能对上名册里那个人；
-        # ② 防止把同一个人当成两个人（简称、称号、全名各算一个）。
-        #
-        # 但整份塞进每一批太贵：实测 49 条 759 字，占单批 24%（用户 12-10）。
-        # 模型真正用得上的是两类：**本批在场**（★，必须带章数与层级）和
-        # **本段窗口提到的人**（可能被代称指到）。其余给一份紧凑的名字清单，
-        # 只用来「别把同一个人当两个人」，不需要章数与层级。
-        L.append("【全书名册】（这本书里说过话的人，按台词数排序；★=本批在场）")
-        near = _near_names(paras, grp, [r.get("name") for r in roster if r.get("name")])
-        keep, rest = [], []
-        for r in roster:
-            nm = r.get("name")
-            if not nm:
-                continue
-            if nm == "系统":
-                L.append("  系统（系统面板的台词，由配音念，不是音效）")
-                continue
-            # 只给章数与层级，不给句数：发现层的 lines 是「引导语命中次数」，
-            # 不是最终归属后的台词数（德亚 270 vs 实际约 1981），写出来会误导
-            # 模型判断谁在主导这段对话。章数与层级是可靠的。
-            if nm in names or nm in near:
-                keep.append("  %s%s %d章 %s" % (
-                    "★" if nm in names else " ", nm,
-                    r.get("chapters") or 0, r.get("level") or ""))
-            else:
-                rest.append(nm)
-        L += keep
-        if rest:
-            # 【其余】只用来「别把同一个人当两个人」，不需要全书都列。
-            # 原按「个数」截到 12：两本书实测被截掉的名字占 61%–71%，
-            # 甘省下的字只有 1.6%–4.4%（12→32 的档位对比），代价远大于收益。
-            # 改按「字符预算」截：短名书能多列几个，长名书自动少列几个，
-            # 不用为每本书拍一个常数。REST_MIN 保证再密的书也留够对照量。
-            # 预算是软的：成对关系优先，宁可超一点，也不拆散一个人。
-            picked, used = [], 0
-            for nm in rest:
-                need = (len(nm) + 1) if picked else len(nm)
-                if len(picked) >= REST_MIN and used + need > REST_CHARS:
-                    break
-                picked.append(nm)
-                used += need
-            # 截断不能把「全名/简称」拆散：若窗口外还留着与已列名字近形的，
-            # 一并拉进来。实测大灾变 155 批的「教宗 / 晨曦教宗」正是这种成对，
-            # 只剩一个时模型反而更容易判成两个人。
-            grew = True
-            while grew:
-                grew = False
-                for nm in rest:
-                    if nm in picked:
-                        continue
-                    if any(_is_near_name(nm, p) for p in picked):
-                        picked.append(nm)
-                        grew = True
-            L.append("  【其余】" + "、".join(picked))
+    # 全书名册已废（12-15，用户口径）。原实现把 41 个名字挤成【其余】一长串
+    # 塞进每一批，理由是「防规则出错、给模型备选」。实际后果正好相反：模型
+    # 面对「对方道：」时从 41 个人里挑最像的一个，挑到德亚——候选越多，错得
+    # 越自信（章29 实测）。候选池现在只由【本场景参与者】给出。
     if desc_hint:
         # 本段窗口内真出现过的代称才提，免得把全书几十个代称都塞进来。
         # 这是「辅助记录」的核心：模型不必自己推「黑衣人是谁」，表里已有答案。
@@ -1582,8 +1565,9 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
           "2. 对话交替，上一句是 A 就换人；",
           "3. 台词里被称呼的人（「X，你…」）不是说话人；",
           "4. 叙述常以身份/特征指人（如「精灵少年」），要对应到【在场角色】"
-          "或【全书名册】里的人名；对不上就照抄叙述里那个称呼，不要编造；",
-          "5. 名单外的人名，只有叙述里明确写着他在说话时才能写，且用原文的字；",
+          "里的人名；对不上就照抄叙述里那个称呼，不要编造；",
+          "5. 名单外的人名，只有叙述里明确写着他在说话时才能写，且用原文的字；"
+          "本章名册里的其他人也可以写，但必须原文确实出现；",
           "6. 一律写名字（如「张三」「李四」），不写身份称呼（魔女、国王、伯爵）"
           "——那是类名，一本书里常有几个人；确实没名字才用身份称呼；",
           "7. 引号里只是物体/自然的声音（轰、咔嚓、嗖、砰）写「音效」；"
@@ -1618,21 +1602,43 @@ def _turns(paras, blocks):
     return out
 
 
-def _alt(turn, blocks, names, prev=None, paras=None):
-    """交替推断：回合内恰好 2 人时，按对白来回把每一句都填上。
+def _alt(turn, blocks, names, prev=None, paras=None, scene_people=None):
+    """交替推断：**场景内**恰好 2 人时，按对白来回把每一句都填上。
 
     有锚点（规则/模型已定的说话人）就从锚点向两边推；没有锚点时用
     「上一回合最后说话人」反推第一句。推出来的只是建议，页面显示给用户改。
+
+    12-15 改（用户口径：对白按场景判断）：参与者表由调用方按**场景**给出
+    （`_scene_people`），不再拿本章名册或「附近叙述里提到的人」补足。
+    章29 实测：亚伯.杜瓦尔属于下一个场景，却因为「同在本章」被补进精灵
+    对话的候选，交替一错整段跟着错。场景里凑不满 2 人就不交替——3 人以上
+    本来就要靠引导语/代称判，强行交替只会把第三个人的台词并给前两位。
     """
+    # 参与者以**本回合**为准：交替描述的是这一段来回，不是整场所有说过话的人。
+    # 12-15 实测修正：先前把 scene_people 全部塞进来，一个场景里有三四段对话、
+    # 三四个说话人时 len(people) != 2 立刻成立，`_alt` 整段放弃，190 块因此掉成
+    # 龙套（A/B：83.69% → 82.85%）。场景只用来**排除**场景外的人，不负责凑人数。
+    scene_set = None
+    if scene_people is not None:
+        scene_set = set(n for n in scene_people if n and n != UNK)
     people = []
     for i in turn:
         who = blocks[i]["pred"]
         if who == UNK:                       # 规则没判的用模型建议扩出「这一回合有谁」
             who = blocks[i]["suggest"]
-        if who and who != UNK and who not in people:
-            people.append(who)
+        if not who or who == UNK or who in people:
+            continue
+        if scene_set is not None and who not in scene_set:
+            continue                         # 不在这个场景的人，不参与本回合交替
+        people.append(who)
     if len(people) < 2:
-        # 没有模型建议时，用「回合内引导语里出现过的角色名」补足第二个人。
+        # 凑不满两人时，用引导语里出现过的角色补足（不是只有「没有场景信息」才补）。
+        # 12-16 修：场景表**只做排除，不负责凑人数**。原写法 `and scene_people is
+        # None` 让「传了场景表」等于「禁掉兜底」，而场景表是从已判定的 pred 里
+        # 收人的——此刻大量 pred 还是 UNK，表往往只有 0~1 人（实测 1051 次调用
+        # 里空表 150 次、单人 223 次）。结果交替推断从「多数能推」变成「一律放弃」，
+        # 前 50 章净丢 35 块（54.86% → 50.95%）。用户 12-16 口径：场景表只用于
+        # 需要区分同一个身份词指不同人的场合，不能反过来影响其他规则。
         # 只看引导语/动作，不扫台词正文：台词里被称呼的人（「X，你…」）不是说话人。
         if paras:
             text = " ".join(_lead_text(paras[i]) if 0 <= i < len(paras) else ""
@@ -1705,6 +1711,188 @@ def _adj_narr_name(paras, ix, names):
         # 误杀 53 条正确的（「苟霍看着连汐的背影」里连汐是宾语，说话人仍是苟霍）。
         return role_rules.unique_narr_wide("", t, names), p.get("line")
     return None, None
+
+
+# ---------------------------------------------------------------------------
+# 场景层（12-15，用户口径：「对白也是按照场景来判断」）
+#
+# 场景是第一层单位，章只是「场景+章节」双边界里的兜底边界：一个场景可以
+# 跨章延续，但它一定是同一个场景。对白分配**先在场景内做**，场景里判不出
+# 才回落龙套，绝不拿「本章名册」或「附近提到过的人」当候选池
+# （章29 实测：亚伯.杜瓦尔在 2417 出场，属于下一个场景，却因为「在本章里」
+# 被塞进精灵对话的候选池，模型只能从错的人里挑）。
+# ---------------------------------------------------------------------------
+
+_SPEECH_KINDS = ("dialogue", "mixed", "speech_cont", "inner")
+
+# 代称：**指向**（场景内另一个人），不是弃权信号。原文用这些词写说话人时，
+# 说话人一定是场景里那个「不是被称呼的人」的另一个；只有一个候选就判给他。
+_ADDR_OTHER = ("对方", "这个家伙", "那家伙", "这家伙", "此人", "那人", "这个人",
+               "那个人", "另一位", "彼方")
+# 带名字的呼语前缀（「老东西你知道吗」这类不算，必须后面跟逗号/感叹）
+_VOC_PUNCT = "，,！!：:"
+
+
+def _scene_spans(paras):  # noqa: C901
+    """本章的场景切分：[(起始行, 结束行, 序号)]，按行号升序。
+
+    scene_map 已经把「往神殿的最高层走去」「数年」这类转变识别好了，
+    但此前只用于给龙套编序号，对白分配完全没用它。这里把它接到判定层。
+
+    **只认地点/时间边界，不认情绪边界**（12-15 实测修正）：
+    scene_map 的转场有三类（place/time/mood），那是为**声景与配乐**做的判据——
+    情绪一变就该换背景音乐。但情绪不是「人换了地方」：第 1 章 L100「犯人升起了
+    希望」、L110「德亚泛起恐惧」都落在同一段伊尔文与德亚的对话中间。拿它当
+    归属边界，一段连续对话就被劈成两截，每截里 `_scene_people` 都凑不满两个人，
+    `_alt` 只能放弃 → 190 块掉成龙套（A/B 实测：合格 83.69% → 82.85%）。
+    所以凡 kind == "mood" 的边界一律并进前一段。
+
+    拿不到场景（模块缺失/单测旧数据）时返回空表，调用方退回原口径。
+    """
+    if not paras:
+        return []
+    try:
+        import scene_map as SM
+        scenes, _ = SM.detect(paras)
+    except Exception:
+        return []
+    # 用户 12-15 再纠正（关键）：不能只看单句的「走/走去/离开」——
+    # 「走了、走去，不代表他们还在路上；而是**下一句话的开头**，是否已经到了。
+    #  如果是转身离开，下一句话是两个人边走边说，这就是在路上，场景还在延续；
+    #  下一句话是两人到了目的地，那就是场景转换。
+    #  所以只用走了、离开了等等来做单一判断不正确」。
+    # 判据改为：**看边界后的第一句有没有到达证据**。
+    plaus = _arrival_hint(paras)
+    spans = []
+    for s in scenes or ():
+        try:
+            lo, hi = int(s.get("start") or 0), int(s.get("end") or 0)
+        except (TypeError, ValueError):
+            continue
+        if hi <= 0:
+            continue
+        merge = False
+        if spans:
+            if str(s.get("tkind") or "") == "mood":
+                merge = True        # 情绪起伏不是换场（见上）
+            elif not plaus.get(lo, False):
+                merge = True        # 边界后没有「到了」的证据：还在路上，延续
+        if merge:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], hi), spans[-1][2])
+            continue
+        spans.append((lo, hi, len(spans)))
+    return spans
+
+
+# 到达证据：下一句/紧邻句写明「已经到了」才算真的换场。
+# 反面证据（还在路上）：边走边说、途中、路上、前往…的途中。
+_ARRIVE_RX = re.compile(
+    r"(?:来到|抵达|到达|进了|走进|走入|踏入|步入|跨入|闯入|跑进|冲进|潜入|"
+    r"回到了|返回了|站在|坐落在|出现在|映入眼帘|眼前是|面前是|推开了?"
+    r"[^，。；！？]{0,6}(?:门|入口|大门|房门))")
+_ONROAD_RX = re.compile(
+    r"(?:边走边|一边走|一路上|路上|途中|沿途|沿路|走来|走着|赶路|在去的路上|"
+    r"(?:走|行|赶)了?[^，。；！？]{0,8}(?:分钟|刻钟|小时|天|日)|"
+    r"穿过|经过|路过|绕过|前往)")
+_ARRIVE_PRONOUN = re.compile(r"(?:他们|两人|几人|众人|一行人|我们|你|他|她)\s*(?:才|终于|已经)?到")
+
+
+def _arrival_hint(paras):
+    """每个场景起点行 → 该处是否**有到达证据**（True=真的换场了）。
+
+    刻意只看边界行与它后面紧邻的 2 段：到达是局部的叙述事实，跨太远就变成
+    「后来他们到了」的追述，不再是这一处的换场。
+    """
+    out = {}
+    if not paras:
+        return out
+    by_ln = {}
+    for p in paras:
+        by_ln[p.get("line")] = (p.get("clean") or p.get("text") or "")
+    lines = sorted(by_ln)
+    order = {ln: k for k, ln in enumerate(lines)}
+    for ln in lines:
+        t = by_ln.get(ln, "")
+        # 本句：既有到达又有路上叙述时，以「路上」为准（边走边说仍是延续）
+        if _ARRIVE_RX.search(t) and not _ONROAD_RX.search(t):
+            out[ln] = True
+            continue
+        # 本句没写到达就看紧接的下一段：作者常先写「动身」再写「到了」
+        k = order.get(ln)
+        nxt = by_ln.get(lines[k + 1], "") if k is not None and k + 1 < len(lines) else ""
+        out[ln] = bool(_ARRIVE_RX.search(nxt) and not _ONROAD_RX.search(nxt)) or \
+            bool(_ARRIVE_PRONOUN.search(nxt))
+    return out
+
+
+def _scene_of(spans, line):
+    """行号 → 场景序号；落不进任何场景返回 -1（跨场景的块单独算一族）。"""
+    try:
+        ln = int(line or 0)
+    except (TypeError, ValueError):
+        return -1
+    for lo, hi, k in spans:
+        if lo <= ln <= hi:
+            return k
+    return -1
+
+
+def _scene_people(paras, blocks, spans, sk, names):
+    """场景参与者表：这个场景里**真的在说话**的人。
+
+    判定只认三条：
+      ① 场景内已经判定的说话人（规则/模型给了名字的块）；
+      ② 场景内引导语里出现过、且之后紧跟着说话动词的在册名；
+      ③ 场景内「自称」过的名字（「我是亚伯.杜瓦尔」）。
+    刻意**不**收「本章名册」「附近叙述里提到的人」——那正是亚伯混进来的路。
+    """
+    if sk < 0:
+        return []
+    lo, hi = spans[sk][0], spans[sk][1]
+    people = []
+    for i, p in enumerate(paras or []):
+        ln = p.get("line")
+        try:
+            ln = int(ln or 0)
+        except (TypeError, ValueError):
+            continue
+        if not (lo <= ln <= hi):
+            continue
+        b = (blocks or {}).get(i) or {}
+        who = str(b.get("pred") or "").strip()
+        if who and who != UNK and not _LOBBY_RX.match(who) and who not in people:
+            people.append(who)
+        if p.get("kind") not in _SPEECH_KINDS:
+            continue
+        lead = _lead_text(p) or ""
+        for pos, nm in role_rules.names_in(lead, names):
+            if nm and nm not in people and role_rules.has_attr(lead[pos:]):
+                people.append(nm)
+    for i, p in enumerate(paras or []):
+        ln = p.get("line")
+        try:
+            ln = int(ln or 0)
+        except (TypeError, ValueError):
+            continue
+        if lo <= ln <= hi and p.get("kind") in _SPEECH_KINDS:
+            nm = role_rules.self_intro(p.get("speech_text") or "")
+            if nm and nm not in people:
+                people.append(nm)
+    return people
+
+
+def _addr_target(paras, i, sk, spans, people, self_name=""):
+    """「对方」「这家伙」这类代称 → 场景里另一个人。
+
+    只在场景内**恰好两人**、且能确定不是谁时才返回；三人以上「对方」有歧义，
+    宁可返回空让上层落龙套，也不猜。
+    """
+    p = (paras or [{}])[i] if 0 <= i < len(paras or []) else {}
+    lead = _lead_text(p) or ""
+    if not any(a in lead for a in _ADDR_OTHER):
+        return ""
+    cand = [n for n in (people or []) if n and n != self_name]
+    return cand[0] if len(cand) == 1 else ""
 
 
 def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None,
@@ -1859,6 +2047,10 @@ def _final_fill(result, stats, paras_map=None):
     间距；没给就只按相邻句补。
     """
     DLG = ("dialogue", "mixed", "inner", "speech_cont")
+    # 只有省略号/标点的对白块：不发声，判给谁都不影响配音（用户 12-15）。
+    # 真值里这 84 块有 37 块标成德亚、其余多是「众XX」，没有可判依据；
+    # 一律按「系统」沉底，既不留空也不占用角色台词数。
+    DOTS_ONLY = re.compile(r"^[\s　…．.。！？!?~～—－\-、，,：:；;]+$")
     paras_map = paras_map or {}
     promoted = filled = 0
     for title, ch in (result or {}).items():
@@ -1898,6 +2090,17 @@ def _final_fill(result, stats, paras_map=None):
         for k in dlg:
             b = blocks[k]
             if str(b.get("pred") or "").strip() not in ("", UNK):
+                continue
+            # 只有省略号：先沉到「系统」，不必费劲猜它属于谁（用户 12-15：
+            # 不发声，判给谁都不影响演员；视作无效对白）。
+            body = re.sub(r"[“”「」\"]|[\s　]",
+                          "", str(b.get("text") or ""))
+            if body and DOTS_ONLY.match(body):
+                b["pred"] = "系统"
+                b["source"] = "省略号"
+                b["auto"] = True
+                b["why"] = "只有省略号/标点，视作无效对白"
+                promoted += 0
                 continue
             sg = str(b.get("suggest") or "").strip()
             if sg and sg != UNK:
@@ -1955,6 +2158,31 @@ def _final_fill(result, stats, paras_map=None):
                  "desc": "判定补位（原为身份词或待定）", "level": "龙套",
                  "is_extra": True})
             have.add(w)
+        # 跨段对白的收口（12-15 用户点名）：一对双引号括住的长对白被排版成
+        # 多个段落时，后段是 speech_cont（无引号、无引导语），它**必然**与这一对
+        # 引号的根段是同一个人。原来只在「紧邻上一块」上做这一步继承，而那个
+        # 时刻上一块往往还是「未定」，继承落空之后每行各自兜底成了不同龙套——
+        # 实测第 3 章卡米尔的一整段话被拆成「龙套4/龙套（男）/龙套（女）2」三
+        # 个人；全书 2208 行延续里有 1044 行与根段分了不同的人。
+        # 这里在补位之后按段落链统一：根段是谁，整段就是谁。
+        root_w = None
+        for k in dlg:
+            kind = (blocks[k] or {}).get("kind")
+            if kind in ("dialogue", "mixed", "inner"):
+                root_w = str((blocks[k] or {}).get("pred") or "").strip() or None
+            elif kind == "speech_cont":
+                if not root_w:
+                    continue
+                w = str((blocks[k] or {}).get("pred") or "").strip()
+                if w == root_w:
+                    continue
+                # 只改「根段已确定、本行不是根段那个人」的情况；根段本身是
+                # 龙套时也照抄——至少保证同一段话是同一个人（不再拆成几个人）。
+                blocks[k]["pred"] = root_w
+                if str(blocks[k].get("source") or "") in ("", UNK):
+                    blocks[k]["source"] = "延续"
+                blocks[k]["why"] = ((blocks[k].get("why") or "") + "·同段").strip("·")
+                stats["cont_root"] = stats.get("cont_root", 0) + 1
     stats["final_promote"] = stats.get("final_promote", 0) + promoted
     stats["final_fill"] = stats.get("final_fill", 0) + filled
     return promoted + filled
@@ -2021,7 +2249,8 @@ def _title_gender(word):
     return ""
 
 
-def _demote_bare_titles(result, stats=None, paras_map=None, genre_class=""):
+def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
+                        data=None):
     """纯身份词当角色名 → 三条判据不齐就落龙套。
 
     用户 12-13 原话：「专指 + 对白>5句 + 出场>1章，缺一即龙套」。三条都是
@@ -2055,9 +2284,47 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class=""):
                 gens.setdefault(w, str(b.get("gender_src")))
     demoted = 0
     paras_map = paras_map or {}
+    # 专指性判据（12-15 修，用户亲自指出的 bug）：
+    # 原实现拿「>5 句 + >1 章」当「专指」，而「银龙」35 句 / 39 章恰好两项都
+    # 满足，于是被当成「这本书的固定角色」放过了——可它明明指两个人
+    # （亚摩斯 第145-146章 / 伊格妮丝 第150章起）。用户原话：「这本书里"银龙"
+    # 应该不止一个吧？并非专指」。
+    #
+    # 正确判据来自台账：role_identity 的 titled_claims 已经能从原文「头衔+人名」
+    # 连写里认出谁是谁（实测：银龙→亚摩斯/伊格妮丝、魔女→梅薇丝/拉弥娅、
+    # 教宗→柯尔卡迪二世/格莉丝塔芙）。一个词在台账里指向 >=2 个人 → 它就是
+    # 类名，必须降级；只指一个人（半精灵→卡米尔、木精灵→阿普顿）→ 保留。
+    # 台账拿不到（新项目/无 data）时退回原来的三条判据，行为不变。
+    amb, uniq_t = set(), set()
+    try:
+        import role_identity as _RI
+        if data is not None:
+            known = set()
+            for ch in (result or {}).values():
+                for e in ch.get("cast") or []:
+                    n = str((e or {}).get("name") or "")
+                    if n and not _RI._bare_ident(n):
+                        known.add(n)
+            bare_words = sorted(w for w in lines if w in _RI.BARE_TITLES)
+            claims = []
+            for ch in data.get("chapters") or []:
+                claims.extend(_RI.titled_claims(ch.get("paragraphs") or [],
+                                                known, bare_words, min_hits=1))
+            for c in _RI.ambiguous_titled(claims):
+                amb.add(c.get("bare") or "")
+            for c in _RI.unique_titled(claims):
+                b, _n = _RI._pair_of(c)
+                uniq_t.add(b)
+    except Exception:
+        amb, uniq_t = set(), set()
+
     for w in list(lines):
-        if lines[w] > 5 and len(chs.get(w, ())) > 1:
-            continue                     # 三条齐了：身份本身就是这本书的固定角色
+        if w in amb:
+            pass                         # 台账证明指多人：落龙套，不 continue
+        elif w in uniq_t:
+            continue                     # 台账证明只指一个人：身份本身是固定角色
+        elif lines[w] > 5 and len(chs.get(w, ())) > 1:
+            continue                     # 台账没判过：退回原三条判据
         for title, ch in (result or {}).items():
             chp = paras_map.get(title) or []
             ix_of = {}
@@ -2098,11 +2365,18 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class=""):
     return demoted
 
 
+# 本书词表里的类名（「亡灵法师/戒灵骑士/愿望魔女」这类只在这本书里成立的称呼）。
+# 由 assign() 在开头按项目目录扫一次填进来；单测/无项目目录时保持空集，
+# _ident_words() 的行为与引入本书词表之前完全一致。
+_BOOK_IDENT = set()
+
+
 def _ident_words():
     """身份/种族/职务词闭集：这些是**类名**，不是某一个人的名字。
 
     词表已固化到 role_terms.json（用户 12-13：认不出的称呼加数据，不改代码）；
-    读不到才回退 role_rules._IDENT 这批内置常量。
+    读不到才回退 role_rules._IDENT 这批内置常量。本书词表（role_book_terms）
+    是第三层：只在这本书里成立的类名，由扫描自动发现，人工可改。
     """
     out = set()
     try:
@@ -2119,6 +2393,7 @@ def _ident_words():
         out |= set(getattr(RD, "_GENERIC_TITLE", ()) or ())
     except Exception:
         pass
+    out |= _BOOK_IDENT
     return out
 
 
@@ -2162,6 +2437,655 @@ def _ident_plan(alias_path):
         if len(items or {}) >= RAL.IDENT_UNIQUE_MIN:
             drop.add(w)
     return drop, uniq
+
+
+# ── 裸身份词 → 带归属的实体名（用户 12-15 亲自定的规则）─────────────
+# 用户原话：「必须在出现这种通用身份的时候，先给场景或者归属，结合这个词造出
+# 合适的身份；下次再碰上单独的身份，就结合场景/归属，判断是不是同一个角色」。
+# 举例：「最开始出现的国王，就是苏赛塔尼国王」——归属地始终在苏赛塔尼王国境内，
+# 这个国王就一直是同一个；「经过一段时间以后主角成了国王」——场景大变化，
+# 归属变了就立新实体，不会和旧的那个冲突。
+#
+# 为什么必须这么做：真值把身份词本身当角色名用了 506 块
+# （国王 122 / 教宗 88 / 大祭司 58 / 大魔女 34 / 副官 22…），而我方 pred 里
+# 这些裸词是 **0 个**——全被 _demote_bare_titles 扫进龙套。凡原文写了
+# 「头衔+真名」的块我基本都对（教宗 73/88、副官 21/22），凡只有裸头衔的全散。
+# 所以缺的不是判断力，是「给这个裸词建一个可追踪的实体」这一步。
+_AFFIL_SUFFIX = ("王国", "帝国", "教会", "教团", "教廷", "帝国", "家族", "一族",
+                 "王庭", "皇族", "庭", "领")
+# 归属词前面不能是这些：它们不是地名/机构，是量词、副词、代词、动词短语。
+# 「些巨龙全部」「请大家」「绝大部」这些是实跑出来的噪声，必须挡掉。
+_AFFIL_BAD = ("这个", "那个", "一个", "这位", "那位", "两位", "的", "了", "着",
+              "是", "和", "与", "或", "在", "到", "向", "对", "把", "将", "被",
+              "些", "请", "绝大", "全部", "大部", "各位", "所有", "每个")
+_AFFIL_BAD_CH = ("都", "请", "让", "使", "给", "又", "也", "还", "才", "就",
+                 "却", "便", "已", "曾", "要", "想", "应", "该", "率", "带",
+                 "领", "让", "算", "作", "为", "是", "有", "从", "在", "到",
+                 "向", "对", "把", "将", "被", "自", "若", "此", "那", "这",
+                 "每", "两", "个", "位", "们", "之", "地", "得", "况", "愤",
+                 "怒", "于", "与", "和", "或", "而", "则", "经")
+# 向左取最长串时遇到这些就断开：虚词、代词、助动词、标点、空白。
+# 这就是「只记前缀不考虑后缀」的反向处理——前缀不能无限粘。
+_AFFIL_CUT = tuple("的了着和与或是在到向对把将被这那都请让使给又也还才就"
+                   "却便已曾要想应该率带领算作为有从自若此每个位们之地得于"
+                   "而则经不无未非最更很太极几两一些所其该")
+_AFFIL_CUT += tuple("，。；！？、\n\r：“”‘’《》【】（）()…·—－- \t")
+
+
+def _affil_before(t, pos, word, back=12):
+    """身份词前面紧邻的**机构/国族**归属（`<词>` 带后缀），没有返回空串。
+
+    只在**同一个小句**里往回看，遇标点就停：「晨曦教会的教宗」→ 晨曦教会；
+    「他来到王宫，见到了国王」→ 空（隔逗号）。这是硬约束，不许跨小句。
+
+    归属必须是「专有指称 + 后缀」的结构，且专名部分不能是副词/量词/动词
+    （「些巨龙全部」「请大家」这类是实跑出来的误抽）。宁可漏，不许错：
+    归属一旦抽错，整章所有裸身份词都会被绑到错的实体上，比不判更糟。
+    """
+    head = t[max(0, pos - back):pos]
+    cut = max(head.rfind(c) for c in "，。；！？、\n：:“”‘’")
+    head = head[cut + 1:]
+    for suf in _AFFIL_SUFFIX:
+        i = head.rfind(suf)
+        if i < 0:
+            continue
+        j = i
+        while (j > 0 and (i - j) < 6 and head[j - 1].isalpha()
+               and head[j - 1] not in "的了着和与或是在到向对把将被这那"):
+            j -= 1
+        core = head[j:i + len(suf)]
+        core = core.replace("的", "")
+        # 归属词本体的首字必须是专名用字（虚词/量词/副词/助动词开头的不是地名）
+        if len(core) < len(suf) + 2 or core in _AFFIL_BAD:
+            continue
+        if core[0] in _AFFIL_BAD_CH:
+            continue
+        if word in core:
+            continue
+        return core
+    return ""
+
+
+def _affil_lexicon(data):
+    """全书实体词表：地名/机构/家族/王庭——**只从「实体+身份词」的连写里取**。
+
+    用户 12-15：归属分「环境、场景、时间线」三层，这里抽的是**环境**。
+    上一版按后缀枚举 + 词频，结果 414 条里大半是「但是帝国」「他看向帝国」
+    这种介词/副词碎片。根因是：只看「后接后缀」是纯字符匹配，不问这个片段
+    在这句话里是不是一个**可以指人的东西**。
+
+    改法（结构约束，不是词频约束）：候选必须出现在
+    `实体 + 的? + 身份词` 这种连写里——「苏赛塔尼国王」「晨曦教会的教宗」
+    「卡文迪许家的领」「精灵王庭的大祭司」。这种结构天然只收得出真正
+    会被身份词指代的环境名；「但是帝国」「他看向帝国」后面跟的不是身份词，
+    在结构上就不成立，一条都进不来。
+
+    返回 {实体名}。纯数据，不依赖任何具体书。
+    """
+    if not data:
+        return set()
+    ident = _ident_words()
+    if not ident:
+        return set()
+    blob = []
+    for ch in data.get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            t = (p.get("action_text") or "") + (p.get("speech_text") or "")
+            if t:
+                blob.append(t)
+    text = "\n".join(blob)
+    texts = blob        # 逐段列表：「同段共现」要按段数数，不能按整本书串
+
+    # 身份词按长度降序，长的优先匹配（「大祭司」先于「祭司」）
+    iw = sorted(ident, key=len, reverse=True)
+    # 结构：后缀词尾 → 可选的「的」→ 身份词；实体名 = 后缀前 2~4 字
+    pat = "(%s)(的)?(?P<id>%s)" % (
+        "|".join(re.escape(s) for s in _AFFIL_SUFFIX),
+        "|".join(re.escape(w) for w in iw))
+    seen = set()
+    for m in re.finditer(pat, text):
+        suf = m.group(1)
+        s = m.start(1)
+        # 从后缀位置**向左取最长汉字串**，遇虚词/标点就断——不是左截 2~8 字
+        # 枚举。左截会造出「塔尼教会」（塔尼∩苏赛塔尼教会里，但它自己出现
+        # 15 次 > 苏赛塔尼教会 13 次，反而杀不掉）；向左取最长串天然得到
+        # 「苏赛塔尼教会」，不会有半截词。
+        j = s
+        while j > 0 and s - j < 9 and text[j - 1] not in _AFFIL_CUT:
+            j -= 1
+        core = text[j:s] + suf
+        core = core.replace("的", "").strip()
+        if len(core) < len(suf) + 2:
+            continue
+        if not all("一" <= ch_ <= "龥" for ch_ in core):
+            continue
+        if core in _AFFIL_BAD:
+            continue
+        if any(w in core for w in ident):
+            continue
+        seen.add(core)
+
+    # 唯一判据：**按原文真实频率**（米糕哥 12-15 亲口指出的判法）。
+    # 真名以完整形态独立出现的次数一定压过它套在任何短句里的次数——
+    # 「晨曦教会」259 次 vs「了晨曦教会」17 次，一遍就死。
+    cnt = {c: text.count(c) for c in seen}
+    lex = {c for c, n in cnt.items() if n >= 3}
+    out = set()
+    for a in lex:
+        if not _affil_keep(a, lex, cnt):
+            continue
+        out.add(a)
+
+    # 第二遍（米糕哥 12-16）：「国家名不包括国家制度」。上面只收「后缀+身份词
+    # **紧挨**」的结构，于是「英格鲁王国」（全书 71 次）一条都进不来——原文
+    # 从没写过「英格鲁王国国王」，只写「英格鲁王国」。架空文里「华夏」「东洋」
+    # 就是国名本身，不要求它后面跟身份词。
+    #
+    # 闸门不是词频而是**同段与身份词共现的段数**：真名 5~84 段，动词碎片
+    # （支持帝国 3、贪污王国 2、知道帝国 1）全在 3 段以下，分得很干净。
+    segs = texts
+    if os.environ.get("MIGAO_AFFIL_LEX2") == "0":
+        return out          # 隔离实验用：关掉第二遍，退回老行为
+    pat2 = re.compile("(%s)" % "|".join(re.escape(s) for s in _AFFIL_SUFFIX))
+    extra = set()
+    for m in pat2.finditer(text):
+        suf = m.group(1)
+        s = m.start(1)
+        j = s
+        while j > 0 and s - j < 9 and text[j - 1] not in _AFFIL_CUT:
+            j -= 1
+        core = (text[j:s] + suf).replace("的", "").strip()
+        if len(core) < len(suf) + 2:
+            continue
+        if not all("一" <= ch_ <= "龥" for ch_ in core):
+            continue
+        if core in _AFFIL_BAD or core[0] in _AFFIL_BAD_CH:
+            continue
+        if any(w in core for w in ident):
+            continue
+        if core in seen or core in out:
+            continue
+        n = sum(1 for t in segs if core in t and any(w in t for w in ident))
+        if n >= 5:
+            extra.add(core)
+    out |= extra
+    return out
+
+
+def _affil_keep(a, lex, cnt):
+    """`a` 是不是真名：只要有一个同族候选比它更常出现，`a` 就是它的碎片。
+
+    两个方向都算「同族」：
+      · b 是 a 的后缀延长版（a = 「了晨曦教会」，b = 「晨曦教会」）→ a 是拼盘；
+      · a 是 b 的后缀截断版（a = 「塔尼教会」，b = 「苏赛塔尼教会」）→ a 是碎片。
+    真名的特征就是：在原文里以完整形态独立出现得最多，
+    「晨曦教会」210 次一定多于「了晨曦教会」3 次——这就是判据本身。
+    """
+    for b in lex:
+        if b == a or cnt[b] < cnt[a]:
+            continue
+        # a 只是 b 的前半截（「塔尼教会」⊂「苏赛塔尼教会」，不是后缀对齐）
+        if len(b) > len(a) and a in b:
+            return False
+        # a 是 b 粘了前后缀的拼盘（「了晨曦教会」→「晨曦教会」）
+        if len(b) < len(a) and a.endswith(b):
+            return False
+    return True
+
+
+def _ident_affil_entity(t, word):
+    """本段里该身份词带归属时，返回实体名（「晨曦教会教宗」）；否则空串。
+
+    带归属的实体名与裸词**是两个实体**：前者有确定指代范围，后者只有在
+    「全书只指一个归属」时才能由 `_ident_affil_unique` 收进来。
+    """
+    try:
+        import generic_spot as GS
+    except Exception:
+        return ""
+    if not GS or not GS._WORD_RE:
+        return ""
+    mask = GS._mask_quotes(t or "")
+    for m in GS._WORD_RE.finditer(mask):
+        if m.group(0) != word:
+            continue
+        if not GS._is_spot(t, mask, m):
+            continue
+        aff = _affil_before(t, m.start(), word)
+        if aff:
+            return aff + word
+    return ""
+
+
+def _ident_affil_unique(data, ident):
+    """全书每个身份词在「说话位」上出现过哪些归属；只有一个归属的才算唯一。
+
+    返回 {身份词: 归属}。判据是本节的硬事实，不看频率、不看模型：
+      · 只要该词在说话位带过 >=2 个不同归属 → 不唯一（国王/教宗/大祭司这类）；
+      · 有归属但一个都没带过（裸用为主）→ 也不唯一，交给下游按章判。
+    这样「苏赛塔尼国王」这类只有唯一归属的词能确定下来，而「国王」这种
+    同时出现「苏赛塔尼国王/英格鲁王/我王」的，绝不会被整词绑给一个人。
+    """
+    try:
+        import generic_spot as GS
+    except Exception:
+        return {}
+    if not GS or not GS._WORD_RE:
+        return {}
+    per = {}
+    for ch in (data or {}).get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            if (p.get("kind") or "") not in (
+                    "dialogue", "mixed", "inner", "speech_cont"):
+                continue
+            raw = p.get("action_text")
+            if raw is None:
+                raw = p.get("clean") or ""
+            if not raw or not GS._WORD_RE.search(raw):
+                continue
+            mask = GS._mask_quotes(raw)
+            for m in GS._WORD_RE.finditer(mask):
+                w = m.group(0)
+                if w not in ident or not GS._is_spot(raw, mask, m):
+                    continue
+                aff = _affil_before(raw, m.start(), w)
+                if aff:
+                    per.setdefault(w, set()).add(aff)
+    return {w: sorted(a)[0] for w, a in per.items() if len(a) == 1}
+
+
+def _affil_of_text(t, word):
+    """一段原文里，该身份词带归属时返回归属（「苏赛塔尼」），否则空串。"""
+    try:
+        import generic_spot as GS
+    except Exception:
+        return ""
+    if not t or not GS or not GS._WORD_RE:
+        return ""
+    mask = GS._mask_quotes(t)
+    for m in GS._WORD_RE.finditer(mask):
+        if m.group(0) != word:
+            continue
+        aff = _affil_before(t, m.start(), word)
+        if aff:
+            return aff
+    return ""
+
+
+def _affil_speaker_word(p, ch_affil):
+    """本段说话位站着哪个身份词（没有返回空串）。判据与 `_affil_of_speaker` 同。"""
+    try:
+        import generic_spot as GS
+    except Exception:
+        return ""
+    raw = p.get("action_text")
+    if raw is None:
+        raw = p.get("clean") or ""
+    if not raw or not GS or not GS._WORD_RE:
+        return ""
+    mask = GS._mask_quotes(raw)
+    for m in GS._WORD_RE.finditer(mask):
+        w = m.group(0)
+        if w in ch_affil and GS._is_spot(raw, mask, m):
+            return w
+    return ""
+
+
+# 「弱来源」= 没有直接证据、靠邻居或兜底推出来的判定。说话位的身份词比它们硬。
+_WEAK_SRC = ("接续", "后接", "龙套", "叙述唯一主语", "兜底", "下一行纯引导", "邻段")
+
+
+def _is_weak_source(why):
+    s = str(why or "")
+    return any(s.startswith(w) for w in _WEAK_SRC)
+
+
+def _attributed_elsewhere(t, ent, pred):
+    """本段有没有把说话权明确交给**另一个人**（「X看向Y，说道：」）。
+
+    有的话，说话位上的身份词只能算被提及，不能抢。零误伤的护栏。
+    """
+    if not t or not pred or not ent:
+        return False
+    s = str(pred)
+    if s.startswith("龙套"):
+        return False
+    for mk in ("说道", "道：", "问道", "喊道", "笑道", "答道", "低声道"):
+        i = t.find(mk)
+        if i <= 0:
+            continue
+        head = t[max(0, i - 12):i]
+        if s in head and ent not in head:
+            return True
+    return False
+
+
+def _affil_of_speaker(p, ch_affil):
+    """本段站在说话位的身份词 → 实体名（带归属或裸词）。
+
+    与 `_ident_speaker` 同一套说话位判据（`GS._is_spot`）。归属取值优先级：
+      ① 本段自己写了「X的<词>」→ 用本段的归属（这一处最硬）；
+      ② 否则用本章该词的主归属（`_chapter_affil`）。
+    后者是用户 12-15 的原话：「结合当前归属地始终在苏赛塔尼王国境内，
+    就可以确定这个国王一直是同一个」——原文整章只写「国王陛下」时，
+    场景归属必须顶上，否则这一层拿不到任何东西。
+    """
+    try:
+        import generic_spot as GS
+    except Exception:
+        return ""
+    raw = p.get("action_text")
+    if raw is None:
+        raw = p.get("clean") or ""
+    if not raw or not GS or not GS._WORD_RE:
+        return ""
+    mask = GS._mask_quotes(raw)
+    for m in GS._WORD_RE.finditer(mask):
+        w = m.group(0)
+        if w not in ch_affil or not GS._is_spot(raw, mask, m):
+            continue
+        own = _affil_before(raw, m.start(), w)
+        a = own or ch_affil[w]
+        if a:
+            return a + w
+    return ""
+
+
+def _chapter_affil(paras, words, lex=None):
+    """本章每个身份词的主归属：{词: 归属}。
+
+    用户 12-15 的判据是「**场景归属**」，不是同句归属：整章从头到尾只写
+    「国王陛下」，原文一个「X的国王」都没有，靠同句永远拿不到。
+
+    两层：
+      ① 同句归属（「X的<词>」「X<词>」），本章出现最多的那个；一章两个归属
+         占第二 >= 35% 就留空（本章确实有两个人共享这个身份）；
+      ② 场景归属：本章没写「X的<词>」时，用**本章提及最多的同类实体**当归属。
+         关键是「同类」——国王找国名，教宗找教会。用户 12-15：
+         「苏赛塔尼就是国家名，苏赛塔尼教会只是苏赛塔尼的国家教会……
+          毕竟真正的教会是晨曦教会」——碰上「晨曦教会」这一章，教宗的归属
+         就是晨曦教会，不会再是苏赛塔尼。
+
+    这两条是纯计数，不看模型，任何书都能跑。
+    """
+    per = {}
+    chap_text = []
+    for p in paras or []:
+        if (p.get("kind") or "") in ("blank", "onomat"):
+            continue
+        t = txt(p)
+        if not t:
+            continue
+        chap_text.append(t)
+        for w in words:
+            if w not in t:
+                continue
+            for m in _affil_hits(t, w):
+                per.setdefault(w, {})
+                per[w][m] = per[w].get(m, 0) + 1
+    out = {}
+    for w, cnt in per.items():
+        if not cnt:
+            continue
+        tot = sum(cnt.values())
+        top, n = max(cnt.items(), key=lambda kv: kv[1])
+        if n < 2 or tot <= 0:
+            continue
+        if tot - n >= n * 0.54:          # 第二归属 >= 35%
+            continue
+        out[w] = top
+
+    # ② 场景归属：本章哪个专名最常和这个身份词**一起出现**，就是它的归属。
+    # 判据是共现，不是后缀分类——用户 12-15 的原话：
+    # 「专有名词要看出现最大的频率……用场景、归属等等信息来做专有身份判断」。
+    # 本章只讲晨曦教会，教宗的归属就是晨曦教会；本章讲苏赛塔尼王国，
+    # 国王的归属就是苏赛塔尼。一章里两个实体都高频、差距不够大，就留空。
+    if lex and chap_text:
+        # 词类配对：国王只可能属于政体，教宗只可能属于教会。不分词类就会
+        # 造出「晨曦教会国王」（12-15 实测净负的根因）。
+        kinds = {}
+        for e in lex:
+            k = _affil_kind(e)
+            if k:
+                kinds.setdefault(k, []).append(e)
+        for w in words:
+            if w in out:
+                continue             # 同句归属优先，场景只补空缺
+            ik = _ident_kind(w)
+            pool = lex if not ik else set(kinds.get(ik) or ())
+            if not pool:
+                continue
+            # 共现按**归属核心**匹配，不按实体全名。原文写的是「苏赛塔尼的
+            # 领土」「苏赛塔尼国王」，不会写「苏赛塔尼联合王国国王」；
+            # 拿全名去 count 永远是 0——这正是这一层此前对「国王」全部
+            # 返回 None 的直接原因。核心 = _affil_place(实体名)。
+            #
+            # 核心相同的实体必须**合并计数**：词表里同时有「苏赛塔尼王国」
+            # 和「苏赛塔尼联合王国」，两者核心都是「苏赛塔尼」。分开算会让
+            # 同一个国名的次数被劈成两半，第 50 章因此落到 None。
+            core_of = {}
+            for e in pool:
+                core = _affil_place(e)
+                if core:
+                    core_of[core] = core        # 键=核心，值=核心（直接按核心计数）
+            # 第一层：同一段内共现（最硬的场景证据）。
+            hits = {}
+            for t in chap_text:
+                if w not in t:
+                    continue
+                for core in core_of:
+                    c = t.count(core)
+                    if c:
+                        hits[core] = hits.get(core, 0) + c
+            # 第二层（用户 12-15 口径）：「结合当前归属地始终在苏赛塔尼
+            # 王国境内，就可以确定这个国王一直是同一个」。整章只写
+            # 「国王陛下」、国名全在别的段里时，同段共现是 0 或个位数——
+            # 变成**整章共现**才算得出归属。实测第 40/46/48/49/50 章
+            # 都是这样：国王在 12~74 段里说话，苏赛塔尼一次都不在这些段里。
+            #
+            # 注意触发条件是 `max < 2` 而不是 `not hits`：第 50 章同段只
+            # 碰上一次「苏赛塔尼」，hits 非空却达不到阈值，旧写法直接
+            # continue，整章那 8 次根本没数过——这才是它落到 None 的原因。
+            if not hits or max(hits.values()) < 2:
+                hits = {}
+                for t in chap_text:
+                    for core in core_of:
+                        c = t.count(core)
+                        if c:
+                            hits[core] = hits.get(core, 0) + c
+            if not hits:
+                continue
+            top, n = max(hits.items(), key=lambda kv: kv[1])
+            second = max([c for e, c in hits.items() if e != top] or [0])
+            if n < 2 or second >= n * 0.6:
+                continue             # 证据薄，或本章两个归属都重（在两地跳）
+            base = top
+            if w in base:
+                continue             # 「晨曦教会」里的「教」不能再造「晨曦教会教宗」
+            out[w] = base
+    return out
+
+
+_AFFIL_PLACE_SUFFIX = ("联合王国", "王国", "帝国")
+# 实体的「类型」不靠后缀分类——那正是用户 12-15 否掉的做法：
+# 「晨曦教会现在与苏赛塔尼教会等价，但它不只在苏赛塔尼境内存在；
+#  万一晨曦教会的教宗不是苏赛塔尼教会的教宗，按后缀归类就会错」。
+# 改成：实体就是一个原文高频的专名；身份词找的是**本章与它共现**的那个实体，
+# 同类判断交给共现次数本身，不由后缀决定。
+_AFFIL_KIND_SUFFIX = {}
+
+
+def _affil_kind(ent):
+    """实体名 → 类别（政体 / 教会 / 家族领地）。纯后缀结构，不看语义。"""
+    e = str(ent or "")
+    for suf in ("联合王国", "王国", "帝国", "公国", "皇朝", "王庭"):
+        if e.endswith(suf):
+            return "政体"
+    for suf in ("教会", "教团", "教廷", "教会", "审判庭"):
+        if e.endswith(suf):
+            return "教会"
+    for suf in ("家族", "领", "一族"):
+        if e.endswith(suf):
+            return "家族"
+    return ""
+
+
+# 身份词 → 它能归属的类别。用户 12-15：「国王找国名」。
+#
+# 关键边界（用户 12-16 明确指出）：**只有行政划分有场景归属**——国家、省份、
+# 城市、乡镇。教会、协会、教团这类组织可以横跨多个国家、多个场景（哪个国家
+# 都可能有晨曦教会），它们**不是地域**，没有「当前所在地」这回事。
+# 所以这张表只用来判断「某个身份词能不能被国名限定」，不参与场景时间线。
+#
+# 早期版本把教会/家族也写进来并让它们参与地域归属，等于假设「教宗属于当前
+# 所在国的教会」——换个国家就换了教宗，这在多国共奉一个教会的世界观里是错的。
+# 现在只保留政体一类；教会/家族身份词的归属交给章内的同句结构（「晨曦教会的
+# 教宗」）去认，那种写法本身就是原文给的硬证据，不需要场景推断。
+_IDENT_KIND = {}
+for _w in ("国王", "女王", "王后", "王妃", "王子", "公主", "王女", "王储",
+           "国王陛下", "女王陛下", "大公", "皇帝", "女皇", "皇后", "皇太子"):
+    _IDENT_KIND[_w] = "政体"
+
+
+def _ident_kind(w):
+    """身份词 → 它能被哪一类**行政地域**限定；不是地域相关的返回空。"""
+    return _IDENT_KIND.get(str(w or ""), "")
+
+
+def _affil_place(ent):
+    """实体 → 能直接接身份词的归属前缀。
+
+    国名脱掉「王国/帝国/联合王国」——「苏赛塔尼联合王国」541 次里真正独立
+    成词的是「苏赛塔尼」，用户原话也是「苏赛塔尼国王」，不会说
+    「苏赛塔尼联合王国国王」。教会/家族/领地保留全名：原文就是
+    「晨曦教会教宗」「卡文迪许家的领」这种写法。
+    """
+    for suf in _AFFIL_PLACE_SUFFIX:
+        if ent.endswith(suf):
+            core = ent[:-len(suf)]
+            if len(core) >= 2:
+                return core
+    return ent
+
+
+_MOVE_WORDS = ("前往", "来到", "抵达", "进入", "离开", "回到", "返回", "赶往",
+               "踏上", "进军", "入侵", "逃往", "动身去", "迁往")
+
+
+def _book_affil_stream(chs, words, lex=None):
+    """全书**顺序**判每个身份词的归属：{章号idx: {词: 归属}}。
+
+    米糕哥 12-16 亲定的三条规则（不是每章独立投票，是全书一条时间线）：
+
+      ① 开场就明确主角在哪一国；没有地域变动时，默认其他国家名称不用考虑。
+      ② 地域变动往往明确告知（「来到X」「前往X」）；变动之后的章节默认都在
+         新国。小的跳回插叙也会告知国名，跳回主角时回到已经变动过的国家。
+      ③ 时间变动、国王换人时，作者会明确指出「X国的国王」，把真名替换上，
+         和原来的国王区分开；此后遇到「国王」必须对到这个角色上。
+
+    所以是一个状态机：`cur` 是当前归属，① 由第 1 章最常出现的政体核心定，
+    ② 由旁白里的移动词改写，③ 由「X的国王」这种指名直接覆盖。
+    没有任何线索的章沿用 `cur`——这正是规则 ① 说的「默认其他国家不用考虑」。
+
+    这样第 47/48 章（整章只写「国王陛下」、国名一次都不出现）也能落到
+    正确归属上；而旧的 `_chapter_affil` 每章独立投票，这两章永远是 None。
+    """
+    if not chs:
+        return {}
+    if lex is None:
+        lex = set()
+    # 按类别分池：国王找国名、教宗找教会、伯爵找家族（用户 12-15 原话）。
+    # 不分池就会造出「苏赛塔尼伯爵」「晨曦教会国王」（12-16 实测过）。
+    by_kind = {}
+    for e in lex:
+        k = _affil_kind(e)
+        if not k:
+            continue
+        c = _affil_place(e)
+        if len(c) >= 2:
+            by_kind.setdefault(k, set()).add(c)
+    cores = by_kind.get("政体") or set()
+    if not cores:
+        return {}
+
+    def _paras(ch):
+        return [txt(p) for p in (ch.get("paragraphs") or [])
+                if (p.get("kind") or "") not in ("blank", "onomat") and txt(p)]
+
+    def _narr(ch):
+        return [p.get("action_text") or "" for p in (ch.get("paragraphs") or [])
+                if p.get("action_text")]
+
+    # ① 开场：第 1 章里出现最多的政体核心
+    first = _paras(chs[0])
+    cnt0 = {c: sum(t.count(c) for t in first) for c in cores}
+    cnt0 = {c: n for c, n in cnt0.items() if n}
+    cur = max(cnt0.items(), key=lambda kv: kv[1])[0] if cnt0 else ""
+
+    idents = tuple(w for w in words if _ident_kind(w))
+    # 身份词按类别归到对应池：国王只能拿政体核心，教宗只能拿教会名。
+    pool_of = {w: (by_kind.get(_ident_kind(w)) or set()) for w in idents}
+    out = {}
+    for ci, ch in enumerate(chs):
+        texts = _paras(ch)
+        # 本章主题国：出现最多的那个政体核心。③ 的指名只有落在这个国上，
+        # 才算「场景换了主人」；路过的外国君主只是提及。
+        # 第 40 章实测：「作为苏赛塔尼的国王，他也想如纳尔波的皇帝一样」——
+        # 不设这道闸，时间线会被「纳尔波的皇帝」拽到纳尔波去。
+        cnt = {c: sum(t.count(c) for t in texts) for c in cores}
+        dom = max(cnt.items(), key=lambda kv: kv[1])[0] if cnt else ""
+        if not cnt.get(dom):
+            dom = ""
+
+        named = None                    # ③ 本章有没有明确指名
+        for t in texts:
+            if named:
+                break
+            for w in sorted(idents, key=len, reverse=True):
+                for c in sorted(pool_of.get(w) or (), key=len, reverse=True):
+                    if (c + w) in t or (c + "的" + w) in t:
+                        named = (w, c)
+                        break
+                if named:
+                    break
+        # ② 地域变动：只看旁白（台词里的「我要前往X」是意图，不是已发生）
+        for nar in _narr(ch):
+            hits = [(nar.find(mv + c), mv + c, c)
+                    for mv in _MOVE_WORDS for c in cores if nar.find(mv + c) >= 0]
+            if hits:
+                cur = min(hits)[2]
+        if named:
+            w, c = named
+            # 每个词都有自己的归属：本章写了「X的皇帝」，就记到「皇帝」名下。
+            out.setdefault(ci, {})[w] = c
+            # 只有指名落在本章主题国上，才推动整条政体时间线（规则③的本意：
+            # 作者用「新的X国国王」区分新旧国王）。路过的外国君主不推动。
+            if _ident_kind(w) == "政体" and c and c == dom:
+                cur = c
+        if cur:
+            for w in idents:
+                if _ident_kind(w) == "政体" and cur in (pool_of.get(w) or ()):
+                    out.setdefault(ci, {}).setdefault(w, cur)
+    return out
+
+
+def _affil_hits(t, word):
+    """一段里该词带的全部归属（可能多个）。"""
+    try:
+        import generic_spot as GS
+    except Exception:
+        return []
+    if not t or not GS or not GS._WORD_RE:
+        return []
+    mask = GS._mask_quotes(t)
+    out = []
+    for m in GS._WORD_RE.finditer(mask):
+        if m.group(0) != word:
+            continue
+        a = _affil_before(t, m.start(), word)
+        if a:
+            out.append(a)
+    return out
 
 
 def _ident_speaker(p, unique_map):
@@ -2209,11 +3133,53 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     if chapters:
         chs = [chs[i] for i in chapters if 0 <= i < len(chs)]
     use_llm = bool(server or backend)
+    # 本书词表：按项目目录扫一次（有就复用），拿到本书专有的类名/地名/高频专名。
+    # 用户 12-15：通用词表之外还要有本书词表，否则「木精灵/高等精灵」这类
+    # 只在这本书里成立的称呼永远要靠模型去猜。
+    global _BOOK_IDENT
+    _BOOK_IDENT = set()
+    book_terms = {}
+    if alias_path:
+        try:
+            import role_book_terms as BT
+            import role_terms as RT
+            book_terms = BT.ensure(alias_path, [p for c in data.get("chapters") or ()
+                                                for p in (c.get("paragraphs") or ())],
+                                   RT.identity(), RT.group_core()) or {}
+            _BOOK_IDENT = set(book_terms.get("identity") or ())
+        except Exception:
+            book_terms = {}
     # 身份词（魔女/国王/伯爵…）不当角色名：用户 12-02 定的显示名口径。
     ident_words = _ident_words()
     ident_drop, ident_unique_map = _ident_plan(alias_path)
     result, stats = {}, {"blocks": 0, "rule": 0, "model": 0, "cross": 0,
                          "manual": 0, "batches": 0, "model_fail": 0}
+    for k in ("identity", "places", "people"):
+        vals = book_terms.get(k) or ()
+        if vals:
+            stats["book_" + k] = len(vals)
+    # 全书实体词表（国名/教会/家族/领地）：场景归属的环境层，只算一次。
+    # 每章重算会让 22 万字的书多扫 N 遍，且结果与章无关。
+    try:
+        affil_lex = _affil_lexicon(data)
+    except Exception:
+        affil_lex = set()
+    if affil_lex:
+        stats["affil_lex"] = len(affil_lex)
+    # 全书顺序归属状态机（米糕哥 12-16 三条规则）：开场国 → 地域变动 → 明确
+    # 指名 → 其余沿用。只扫一遍全书，与章无关地算出每章每个身份词的归属。
+    # 关键：它以**全书** chs 为输入，所以第 47/48 章那种整章不写国名的章
+    # 也能拿到归属；按章独立投票是拿不到的。
+    # 只判样章时 chs 是子集，要靠 id→全书章号 映射回状态机的下标。
+    _book_ix = {id(c): k for k, c in enumerate(data["chapters"])}
+    try:
+        book_affil = {} if os.environ.get("MIGAO_STREAM_AFFIL") == "0" else _book_affil_stream(
+            data["chapters"], (ident_drop or set()) | _ident_words(),
+            lex=affil_lex)
+    except Exception:
+        book_affil = {}
+    if book_affil:
+        stats["affil_chapters"] = len(book_affil)
     # 上次用户手改过的块，重判时带回来（规则一改就整本重算，不能让用户白改）。
     prev_manual = _manual_prev(roster_path)
     if prev_manual:
@@ -2224,6 +3190,26 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     roster = _roster(data) if (use_llm and len(chs) > 1) else []
     if roster:
         stats["roster"] = len(roster)
+    # 场景层（MIGAO_SCENE_FIRST=1）建清单要的是**全书名册**，跟用不用模型无关。
+    # backend=None 时 roster 是空的（上面按 use_llm 算），但正文里能发现 61 个
+    # 人名；不发现的话场景表永远只有本章那几个人，清单等于没用。
+    scene_book = []
+    if os.environ.get("MIGAO_SCENE_FIRST") == "1":
+        try:
+            import role_discover as RD0
+            cat0 = RD0.discover(data)
+            scene_book = [r.get("name") for r in cat0 if r.get("name")]
+            stats["scene_book"] = len(scene_book)
+        except Exception as exc:
+            stats["scene_book_err"] = str(exc)[:60]
+    if roster and not scene_book:
+        scene_book = [r.get("name") for r in roster if r.get("name")]
+    # 系统声部是网文的强制默认角色（用户 12-15）：「系统」在第一次碰上之前
+    # 全书都发现不出来，但它是【】面板的合法归属方。没有它，所有【】块在
+    # 首章会全部判不出；有了它，除非后文出现「系统与非主角互动」的明确反证，
+    # 一律按系统算——这是基础正确率的一部分，不能当成错误。
+    if "系统" not in scene_book:
+        scene_book.append("系统")
     # 代称候选要靠「谁在哪章说过话」才推得出来，而判定还没跑。做法：先用规则层
     # 空跑一遍（不调模型），拿到确定的那部分说话人——足够支撑时序判断。
     desc_hint = {}
@@ -2312,6 +3298,30 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             for w in (p.get("speakers") or []):
                 freq[w] = freq.get(w, 0) + 1
         lab, blocks = {}, {}
+        # 「系统」是强制默认角色（用户 12-15）：【】面板在第一次出现时，全书
+        # 发现层还没见到「系统」这个词，本章 cast 里就没有它，decide 会把整章
+        # 【】判成未定。网文里【】默认就是系统面板，先把它补进本章名字表。
+        if "系统" not in names:
+            names.append("系统")
+            ch.setdefault("cast", []).append(
+                {"name": "系统", "cv": "", "gender": "", "lines": "",
+                 "desc": "系统声部（面板/提示）", "level": "系统声部",
+                 "is_extra": True})
+        # 本章每个身份词的唯一归属（用户 12-15 规则）：归属不变 → 同一实体。
+        aff_words = (ident_drop or set()) | set(generic or ())
+        if os.environ.get("MIGAO_CHAFFIL") == "0":
+            aff_words = set()
+        try:
+            ch_affil = (_chapter_affil(paras, aff_words, lex=affil_lex)
+                        if aff_words else {})
+        except Exception:
+            ch_affil = {}
+        # 全书顺序状态机的结论优先：它是按米糕哥三条规则算的时间线，
+        # 章内投票只在它没有结论时兜底（例如全书一个政体都没识别出来）。
+        _bk = book_affil.get(_book_ix.get(id(ch), -1)) or {}
+        if _bk:
+            ch_affil = dict(ch_affil, **_bk)
+        aff_new = set()
         for i, p in enumerate(paras):
             if not _is_block(p):
                 continue
@@ -2354,6 +3364,57 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 if hit:
                     pred, why = hit, "身份词唯一指代"
                     stats["ident_fill"] = stats.get("ident_fill", 0) + 1
+            # 用户 12-15 亲定的规则：「国王」这类裸身份词先用**归属**立实体——
+            # 「苏赛塔尼国王」在归属地不变时一直指同一个人；场景/归属一变
+            # （主角加冕、换了教会）就是另一个人（`_chapter_affil`）。
+            #
+            # 关键修正（12-16）：触发条件原来是 `not pred`，而「国王」恰恰是
+            # 规则**判出来了**的裸身份词，于是这一步对全书 163 句「国王」
+            # 一次都没跑过。现在两种入口都进：
+            #   ① 规则什么都没判（not pred）→ 从本段说话位取归属词；
+            #   ② 规则判出了**裸身份词**（pred 有词、且该词本身在身份词表里）
+            #      → 直接把这个裸词升级成「归属+词」，例如 国王→苏赛塔尼国王。
+            # ② 是本轮的主体：它把「通用身份」变成「专有身份」，此后同一个
+            # 归属下永远是同一个实体，换了国家就是另一个实体，不会再串。
+            if ch_affil and os.environ.get("MIGAO_IDENT_AFFIL") != "0":
+                # ②' 说话位身份词优先（12-16 实测：前 50 章改对 6、改错 0）。
+                # 真值把「国王陛下大笑道：」这种旁白写明说话人的块直接标「国王」，
+                # 而规则层经常先把它判给「接续」的前一句主语或落成龙套。这里
+                # 只要本段说话位站着某个身份词，就用「归属+身份词」覆盖**弱来源**。
+                # 强来源（同句主语/自我介绍/模型）不动：那是更硬的证据。
+                #
+                # 只做**政体类**（国王/女王/皇帝…）：这一类有"一个国家只有一个"
+                # 的硬约束，归属+词才真的指向一个人。教会/家族类可以做，但
+                # 「老师」「魔女」这种泛称一旦被拼成「苏赛塔尼老师」并写进 cast，
+                # 角色表就多出一个不存在的人，第 1 章的回合推断当场失效
+                # （12-16 实测：整个第 1 章 5 块从对变错）。所以其余身份词不碰。
+                if (os.environ.get("MIGAO_SPK_AFFIL") != "0"
+                        and _ident_kind(_affil_speaker_word(p, ch_affil)) == "政体"
+                        and _is_weak_source(why)):
+                    ent = _affil_of_speaker(p, ch_affil)
+                    if ent and not _attributed_elsewhere(txt(p), ent, pred):
+                        pred, why = ent, "身份词按归属"
+                        stats["ident_affil"] = stats.get("ident_affil", 0) + 1
+                        if ent not in names:
+                            aff_new.add(ent)
+                elif (not pred
+                      and _ident_kind(_affil_speaker_word(p, ch_affil)) == "政体"):
+                    ent = _affil_of_speaker(p, ch_affil)
+                    if ent:
+                        pred, why = ent, "身份词按归属"
+                        stats["ident_affil"] = stats.get("ident_affil", 0) + 1
+                        aff_new.add(ent)
+                elif str(pred) in ch_affil and _ident_kind(pred) == "政体":
+                    # 本段自己写了「苏赛塔尼国王」时优先用本段的归属，
+                    # 否则用本章的主归属（第 46 章 34 段讲国王、国名在别的段）。
+                    own = _affil_of_text(txt(p), str(pred))
+                    base = own or ch_affil.get(str(pred)) or ""
+                    if base:
+                        ent = base + str(pred)
+                        if ent not in names:
+                            aff_new.add(ent)
+                        pred, why = ent, "身份词按归属"
+                        stats["ident_affil"] = stats.get("ident_affil", 0) + 1
             if pred and role_rules.is_vocative(p.get("speech_text") or "", pred):
                 pred, why = None, "呼语否决"
             # 规则层从台词里认出的人名（「我叫阿普顿.绿叶」）而本章角色表里没有：
@@ -2406,8 +3467,14 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     and unknown[k] - grp[0] <= MAX_SPAN:
                 grp.append(unknown[k])
                 k += 1
+            # 候选池按**场景**给，不给全书名册（12-15 用户口径）。
+            _spans = _scene_spans(paras)
+            _sk = _scene_of(_spans, paras[grp[0]].get("line")) if _spans else -1
+            _sp = (_scene_people(paras, blocks, _spans, _sk, names)
+                   if _spans else None)
             cand, no2line, prompt = _batch(paras, names, lab, grp, info, freq,
-                                           roster, desc_hint, mute=mute)
+                                           None, desc_hint, mute=mute,
+                                           scene_people=_sp)
             try:
                 raw = _chat(server, [{"role": "system", "content": SYS},
                                      {"role": "user", "content": prompt}],
@@ -2462,7 +3529,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                         # 原文明写他这一段不发一言（第 19 章拉弥娅），就算模型
                         # 硬选了他也要挡掉——交给后面的待定指称重新落名。
                         who = UNK
-                    ok = who != UNK and (who in cand or grp
+                    # 候选池只给场景内的人（12-15），但闸门不能因此收窄成
+                    # 「只认候选」：模型自己认出本章名册里的人（候选里没有、
+                    # 原文也确实有这个人），那是有依据的判断，不该被打回未定。
+                    # 12-15 selftest 实测：候选只剩「甲」时，模型答的「乙」
+                    # 被这道闸门吞掉，suggest 变回「未定」。
+                    ok = who != UNK and (who in cand or grp or who in names
                                          or (who in blob_ch and _plausible_name(who)))
                     b["suggest"] = who if ok else UNK
                     if ok and who not in names:
@@ -2516,9 +3588,18 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
 
         # 回合交替 + 交叉验证：先把能推的句子填满建议，再判断可信度。
         # 用户要的是「系统填满、我只改错的」，不是「空白等我逐句选」。
+        # 场景参与者表在这里算一次，供整章的交替推断与代称解析共用
+        # （用户口径：对白也按场景判，不按章）。
+        scene_spans = _scene_spans(paras)
+        scene_tab = {}
         outer_prev = None
         for turn in _turns(paras, blocks):
-            alt = _alt(turn, blocks, names, outer_prev, paras)
+            sk = _scene_of(scene_spans, paras[turn[0]].get("line"))
+            if sk not in scene_tab:
+                scene_tab[sk] = _scene_people(paras, blocks, scene_spans, sk,
+                                              names) if scene_spans else []
+            alt = _alt(turn, blocks, names, outer_prev, paras,
+                       scene_people=scene_tab[sk] if scene_spans else None)
             for i in turn:
                 b = blocks[i]
                 if b["pred"] != UNK:
@@ -2639,6 +3720,20 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             if nm not in pn_add:
                 pn_add.append(nm)
             stats["pending_named"] = stats.get("pending_named", 0) + 1
+        # 按归属判出的身份实体（「苏赛塔尼国王」）必须进角色表，否则页面下拉
+        # 选不到、成品画本印刷出查无此人的名字。层级先给次要配角，relevel 会按
+        # 实际台词数重定。
+        if aff_new:
+            have = {e.get("name") for e in (ch.get("cast") or [])}
+            for n in sorted(aff_new):
+                if n in have:
+                    continue
+                ch.setdefault("cast", []).append(
+                    {"name": n, "cv": "", "gender": "", "lines": "",
+                     "desc": "身份称呼（按归属的实体）", "level": "次要配角"})
+                have.add(n)
+                names.append(n)
+            stats["ident_affil_new"] = stats.get("ident_affil_new", 0) + len(aff_new)
         if pn_add:
             have = {e.get("name") for e in (ch.get("cast") or [])}
             for n in pn_add:
@@ -2651,6 +3746,19 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 have.add(n)
                 names.append(n)
 
+        # 场景优先补位（MIGAO_SCENE_FIRST=1，默认关）：整场参与者表 + 场景内
+        # 对白链一次性裁决，不按对白句数截断。必须排在 _fill_unowned 之前——
+        # 后者是句子口径的近邻补位，先跑就把场景链砍断了。
+        if os.environ.get("MIGAO_SCENE_FIRST") == "1":
+            try:
+                import scene_assign as SA
+                # 建清单必须用全书名册：本章 cast 常常只有一两个人，场景里
+                # 其他角色不在册，names_in 抓不到，表就空（见 probe_roster_build）。
+                book_names = scene_book or names
+                SA.fill_scene_first(paras, blocks, stats, names,
+                                    book=book_names)
+            except Exception as exc:
+                stats["scene_err"] = str(exc)[:80]
         # 兜底：交替与模型都没给名字的对白，只有连续对白才接相邻说话人。
         # 一句对白都不能留「未定」——漏掉的话配音整句不念（12-04）。
         _fill_unowned(paras, blocks, stats,
@@ -2806,7 +3914,11 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 匿名头衔三条判据（用户 12-13 重申）：纯身份词当角色名，必须同时满足
     # 「专指（全书只指一个人）+ 对白 >5 句 + 出场 >1 章」，缺一即落龙套。
     # 必须在收口之前跑：落成龙套的行要走集体分桶，不能各章散着。
-    _demote_bare_titles(result, stats, paras_map, genre_class)
+    # MIGAO_NO_BARE_DEMOTE=1：保留裸身份词当角色名（真值把国王/教宗/大祭司
+    # 本身当角色名用了 500+ 块，降级成龙头会把这些全变成「实名→龙套」）。
+    # 默认仍降级，等 A/B 结果确认后再定默认值。
+    if os.environ.get("MIGAO_NO_BARE_DEMOTE") != "1":
+        _demote_bare_titles(result, stats, paras_map, genre_class, data)
 
     # 最终收口：章节龙套只是判定过程的临时名，交付时并成两个群众声部。
     # 放在名册复核之后，避免复核层再从 cast 里看到几百个临时角色。
@@ -3014,10 +4126,10 @@ def selftest():
     assert r4["stats"]["model_fail"] == 1, r4["stats"]
     assert "401" in (r4["stats"].get("llm_error") or ""), r4["stats"]
 
-    # ⑲ 名册瘦身（用户 12-10「降低发送量」）：全书名册 49 条、759 字，每批都发,
-    #    占单批 24%。给模型需要的其实只有两类：**本批在场**的人（★）和
-    #    **有可能被他叫到的人**（本章出现过）。其余给个编号清单就够——
-    #    模型要的是「别把同一个人当两个人」，不是背下全书人名。
+    # ⑲ 名册不再进 prompt（12-15 用户口径：漏斗一层层收窄）。
+    #    原实现把全书名册塞进每一批，理由是「防止规则出错、给模型备选」；
+    #    实际后果相反——模型面对「对方道：」时从 41 个人里挑，挑到德亚。
+    #    候选池现在只来自【本场景参与者】，名册只用作 accepts 的兜底白名单。
     class _Cap:
         def __init__(self):
             self.prompts = []
@@ -3032,48 +4144,12 @@ def selftest():
     roster.insert(1, {"name": "乙", "chapters": 8, "level": "次要配角"})
     cap = _Cap()
     assign(_bare_case("测试5"), backend=cap)
-    # 单章时 roster 为空（全书模式才带），这里直接测 _batch 的过滤
     ps = _bare_case()["chapters"][0]["paragraphs"]
     cand, no2line, pr = _batch(ps, {"甲", "乙"}, {0: ("甲", "")},
                                [1], {"甲": "", "乙": ""}, {"甲": 10, "乙": 5},
                                roster, None)
-    # 名册段：在场的人保留章数层级；其余只留名字，不带章数层级。
-    i, j = pr.find("【全书名册】"), pr.find("【原文片段】")
-    seg = pr[i:j]
-    assert "第50号 50章" not in seg, "不在场的人不该带章数层级"
-    assert "甲 9章" in seg, seg[:300]
-    assert len(seg) < 400, len(seg)
-    # 【其余】按字符预算 REST_CHARS 截，且至少列 REST_MIN 个（用户 12-10 降量）：
-    # 本书 roster 58 个不在场的人全发一遍每批多 192 字，而模型真正会对名字的
-    # 是本段窗口提到的人（上面已经带章数层级给了）。截断不改变「别把一个人
-    # 当两个人」的用途，只是不再把全书背一遍。
-    rest_line = next((ln for ln in seg.split("\n") if "【其余】" in ln), "")
-    assert rest_line, seg[:300]
-    rest_body = rest_line.replace("  【其余】", "", 1)
-    rest_names = [x for x in rest_body.split("、") if x]
-    assert len(rest_names) >= REST_MIN, len(rest_names)
-    # 本组 roster 全是「第N号」，彼此不近形，所以必须严格落在预算内。
-    assert len(rest_body) <= REST_CHARS, len(rest_body)
-    assert "第59号" not in rest_line, rest_line[:200]
-    # 字符预算必须真的留够名字：旧版按「12 个」截，实测超忆神探只发 12/29.9、
-    # 大灾变 12/42.1，而 12→32 只贵 1.6%–4.4%。这里用「第N号」这种短名造 58 条，
-    # 预算 200 字应能列到 30 个以上；若退回按个数截，这条立刻失败。
-    assert len(rest_names) >= 30, len(rest_names)
-    # 全名/简称成对关系不能整体丢掉：造一对「教宗 / 晨曦教宗」，并特意把
-    # 简称放在预算内、全名排在后面（预算外），回拉必须把全名带进来。
-    pair_roster = ([{"name": "教宗", "chapters": 1, "level": "龙套"}]
-                   + roster
-                   + [{"name": "晨曦教宗", "chapters": 1, "level": "龙套"}])
-    _, _, pr2 = _batch(ps, {"甲", "乙"}, {0: ("甲", "")},
-                       [1], {"甲": "", "乙": ""}, {"甲": 10, "乙": 5},
-                       pair_roster, None)
-    seg2 = pr2[pr2.find("【全书名册】"):pr2.find("【原文片段】")]
-    rest2 = next((ln for ln in seg2.split("\n") if "【其余】" in ln), "")
-    both = [x for x in rest2.replace("  【其余】", "", 1).split("、") if x]
-    assert "教宗" in both and "晨曦教宗" in both, rest2[-160:]
-    # 回拉只该带进成对的，不该把整个名单拉回全量（那等于没截）。
-    # rest 共 59 个（58 个「第N号」+ 晨曦教宗），预算只装得下约 43 个。
-    assert len(both) < 59, len(both)
+    assert "【全书名册】" not in pr, pr[:300]
+    assert "第59号" not in pr, pr[:300]
     # 规则说明从 594 字压到 400 字以内：删掉从来没被模型引用的解释性长句
     assert len(pr) - pr.find("请判断每个编号") < 400, len(pr) - pr.find("请判断每个编号")
     # Task 7 去冗余：原第 8 条与 SYS 逐字重复（SYS 已说「只从给定的在场角色里选，
