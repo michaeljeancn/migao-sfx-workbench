@@ -67,6 +67,13 @@ _ADV_TAIL = re.compile(
     r"连声|齐声|同声|异口同声|出声|"
     # 「黄瑜好奇问道」：情绪状语插在名字和动词之间，同上。
     r"好奇|疑惑|纳闷|迟疑|犹豫|不解)+$")
+# 叠字状语：「德亚轻轻的拍了拍」→ 剥到「德亚轻轻」，「轻轻」不在上面的表里。
+# 中文的 AA 式状语是开放集合（轻轻、慢慢、缓缓、静静、悄悄、匆匆、深深…），
+# 逐个列举永远漏，用结构认：**片段尾部是一个 2 字叠词**（前字 == 后字），
+# 且剥掉后仍剩 >=2 字。这条只对「名字+叠词状语」生效，真名极少叠字
+# （「婷婷」「倩倩」这类叠字小名会误伤，但那种名字在引导语里出现时，
+# 名字后面跟的是动词/标点，不会恰好以叠词收尾——收尾的都是状语）。
+_ADV_AA = re.compile(r"([一-龥])\1$")
 # 片段尾部可能粘着说话动词（「卡米尔笑道：」在冒号处回退会连动词一起带上）
 _VERB_TAIL = re.compile("(?:" + _V_LONG + ")$")
 
@@ -172,6 +179,9 @@ def generic_names(names):
     return out
 
 _TITLE = re.compile(r"(少爷|小姐|大人|先生|女士|阁下|殿下|陛下|老师|师父|将军|队长|公主|王子)$")
+# 敬称的**裸词形**：_TITLE 是正则，这里给 _has_title_head 用的可迭代版本。
+_TITLE_CONST = ("少爷", "小姐", "大人", "先生", "女士", "阁下", "殿下", "陛下",
+                "老师", "师父", "将军", "队长", "公主", "王子")
 
 # ── 专名 + 封号 ────────────────────────────────────────────────────
 # 「帕林子爵」「裴迪南大公」「卡文迪许伯爵」：中文里贵族一律带封号出场，
@@ -184,9 +194,17 @@ _TITLE = re.compile(r"(少爷|小姐|大人|先生|女士|阁下|殿下|陛下|�
 # 封号和敬称不同：`_TITLE` 里的「大人/陛下」是称呼，剥掉不影响指认；爵位/职务
 # 是这个名字的一部分（角色表一直这么收：卡文迪许伯爵、哈德逊公爵、禁卫军团长）。
 _PEER = ("大公|公爵|侯爵|伯爵|子爵|男爵|首相|大臣|将军|元帅|统领|执政官|议长|"
-         "主教|大主教|教宗|族长|酋长|长老|军团长|团长")
+         "枢机主教|主教|大主教|教宗|族长|酋长|长老|军团长|团长")
 _P_PEER_WORDS = tuple(_PEER.split("|"))
-_P_TITLED = re.compile(r"[\u4e00-\u9fa5]{2,4}(?:" + _PEER + ")")
+# _title_name 用的称号库：类名 + 职务 + 敬称。三者都是「可以独立占一个称呼位」
+# 的词，所以「<称号><真名>」与「<真名><称号>」都能反过来抠出真名那一截。
+_TITLE_BANK = tuple(sorted(set(list(_GENERIC_TITLE) + list(_P_PEER_WORDS)
+                               + list(_TITLE_CONST)), key=len, reverse=True))
+# \u4e13\u540d\u6bb5\u4e0d\u8bbe\u4e0a\u9650\uff1a\u300c\u5f17\u96f7\u5fb7\u91cc\u514b\u516c\u7235\u300d\u7684\u4e13\u540d\u662f 5 \u5b57\u3001\u300c\u52a0\u897f\u4e9a\u67a2\u673a\u4e3b\u6559\u300d\u7684\u4e13\u540d\u662f
+# 3 \u5b57\uff0c\u539f\u6765\u5199\u6b7b {2,4} \u4f1a\u4ece\u7b2c 2 \u4e2a\u5b57\u8d77\u5339\u914d\uff0c\u62bd\u51fa\u6765\u662f\u300c\u96f7\u5fb7\u91cc\u514b\u516c\u7235\u300d\u300c\u897f\u4e9a\u67a2\u673a
+# \u4e3b\u6559\u300d\u2014\u2014\u5934\u4e00\u4e2a\u5b57\u88ab\u5403\u6389\uff0c\u771f\u4eba\u6574\u6761\u4e22\u6389\u3002\u6539\u6210\u300c\u5c3d\u53ef\u80fd\u957f\u300d\uff0c\u5b9e\u9645\u53e3\u5f84\u4ea4\u7ed9\u4e0b\u9762
+# \u7684\u5408\u6cd5\u6027\u6821\u9a8c\uff08\u4e13\u540d 2-4 \u5b57\u3001\u5c3e\u5b57\u9ed1\u540d\u5355\u3001\u865a\u8bcd\uff09\u53bb\u51b3\u5b9a\u8981\u4e0d\u8981\u3002
+_P_TITLED = re.compile(r"[\u4e00-\u9fa5]{2,}(?:" + _PEER + ")")
 # 数字/量词/指示词开头的「专名」是短语残体（一位大公、那位伯爵），不是名字
 _QUANT_HEAD = set("一二三四五六七八九十百千万几两每各半众某这那哪")
 
@@ -222,8 +240,11 @@ def _titled(s):
             if head.endswith(w):
                 head = head[:-len(w)]
                 break
-        # 专名那截得像专名：长度 2–4、不带虚词、不是我你他那这、尾字不是动作/身体
-        if not 2 <= len(head) <= 4:
+        # 专名那截得像专名：不带虚词、不是我你他那这、尾字不是动作/身体。
+        # **不给长度上限**：上限是多少都会漏。「弗雷德里克公爵」5 字、全名带点号
+        # 的「伊斯李娜·庆云格格」更长——用字数卡就是在赌这本书的名字都不超过某个
+        # 长度，换本书立刻失效。结构上只要「封号前那截没有虚词/动作尾字」就成立。
+        if len(head) < 2:
             continue
         if head[0] in _BAD_HEAD or head[0] in _QUANT_HEAD or head in _STOP:
             continue
@@ -238,6 +259,73 @@ def _titled(s):
 def _has_peer(name):
     """这个名字是不是「专名+封号」形式（帕林子爵 / 卡文迪许伯爵）。"""
     return bool(_P_TITLED.fullmatch(name or ""))
+
+
+def _title_name(s):
+    """从「称号 X + 真名 Y」的粘连串里抠出 Y。
+
+    「紫塔之主阿道夫」→ 阿道夫，「伊莎玛拉大祭司」→ 伊莎玛拉，「酒馆老板」
+    没有后半截 → ""（整词就是称号，保持原样）。
+    判据：串里有一个已知称号前缀/后缀，剩下的 >= 2 字就是真名；真名这一截还得
+    过尾巴黑名单、不能是虚词开头。这样「紫塔之主阿道夫笑」抠出「阿道夫」，
+    而「似笑非笑」「德亚轻轻」不会误伤（它们切不出称号）。
+    """
+    x = str(s or "")
+    for w in _TITLE_BANK:
+        if not w or len(x) - len(w) < 2:
+            continue
+        if x.startswith(w):
+            rest = x[len(w):]
+            if not _looks_name(rest):
+                continue
+            return rest
+        if x.endswith(w):
+            rest = x[:-len(w)]
+            if not _looks_name(rest):
+                continue
+            return rest
+    return ""
+
+
+def _looks_name(s):
+    """一截词像不像真名：2-5 字、不以虚词/代词开头、尾字不是动作/身体词。"""
+    s = (s or "").strip(" 　.·．")
+    if not 2 <= len(s) <= 5:
+        return False
+    if s[0] in _BAD_HEAD or s[0] in _QUANT_HEAD or s in _STOP:
+        return False
+    if any(c in _CUT_CHARS for c in s):
+        return False
+    if s[-1] in _BAD_TAIL and not (len(s) >= 3 and s[-1] in _NAME_TAIL_OK):
+        return False
+    return True
+
+
+def _has_title_head(s):
+    """片段是不是「已知称号 + 还有 2 字以上」的叠写。
+
+    「紫塔之主阿道夫」「伊莎玛拉大祭司」「酒馆老板」——称呼本身是完整实体名，
+    不是「专名+封号」那种结构，所以 _has_peer 认不出，容易被 6 字上限和尾字
+    黑名单整条筛掉（紫塔之主真值 28 块、酒馆老板 30 块、大祭司 58 块）。
+
+    判据只看结构，不认识具体书：片段能切出一个**已知称号前缀/后缀**
+    （_GENERIC_TITLE 里的类名、_P_PEER_WORDS 里的职务），且切完剩下的部分
+    还有 >= 2 字。这样「紫塔之主阿道夫」成立，而「德亚轻轻」「似笑非笑」
+    这类不成立。
+    """
+    x = str(s or "")
+    if len(x) < 4:
+        return False
+    cands = list(_GENERIC_TITLE) + list(_P_PEER_WORDS)
+    cands += [w for w in _TITLE_CONST if w]
+    for w in cands:
+        # 称号在开头：紫塔之主 | 阿道夫
+        if x.startswith(w) and len(x) - len(w) >= 2:
+            return True
+        # 称号在结尾：伊莎玛拉 | 大祭司
+        if x.endswith(w) and len(x) - len(w) >= 2:
+            return True
+    return False
 
 # 「一脸兴奋」「满眼笑意」「一身狼狈」：神态短语被当成说话人。
 # 这类结构固定（一/满 + 器官 + 情绪词），与书无关。
@@ -257,6 +345,10 @@ _BAD_TAIL = set("知声道说笑看想声气容眉肩手眼口心者样么思时
                 # 单字动作：「刘明宇摸着她的头发笑道」按「着」切得到「刘明宇摸」，
                 # 「摸」是动作不是名字。这些字不做名字尾字，任何书都成立。
                 "摸拉推抓握抱拍扶拽扯瞥盯瞧抬转站坐躺蹲停哭摇挥摆伸收")
+# _BAD_TAIL 的豁免表：这些字在 _BAD_TAIL 里是因为「语气/笑容/身体」这类切词
+# 残体会以它们收尾，但它们同时是种族词与音译人名的天然尾字。
+# 只对 >= 3 字的词生效（2 字词照旧全拦，「卡拉」这类要靠别的证据浮出来）。
+_NAME_TAIL_OK = set("者手神头拉琼娜娅丝丽特曼恩德克儿蒂莎雅琳妮夫杰伦斯敦森摩卡达贝罗戈瓦")
 _BAD_HEAD = set("我你他她它人咱您这那哪什怎而并况且的")
 
 # 亲属词：「X的妈妈」是一个角色的名字，不是「妈妈」这个泛称。
@@ -450,13 +542,38 @@ def _clean(who, peer=True):
         s = re.sub(r"[的地]$", "", s)
         s = _ADV_TAIL.sub("", s)
         s = _VERB_TAIL.sub("", s)
-        s = _TITLE.sub("", s)
+        # 叠字状语：「德亚轻轻」「梅薇丝轻轻」——AA 式状语不在 _ADV_TAIL 的闭集里。
+        # 只剥到还剩 >=2 字为止，保住单字名（「琼」「琼琼」这类不剥）。
+        m_aa = _ADV_AA.search(s)
+        if m_aa and len(s) - 2 >= 2:
+            s = s[:m_aa.start()]
+        # 称谓剥词要留长度保护：「大王子说道」剥成「子」、「大小姐」剥成「大」，
+        # 残体立刻被尾字黑名单拦掉，说话人整条消失（实测大王子 26 句台词、
+        # 大祭司/大主教同类）。剥完仍 >= 2 字才认，否则保留原词交给后面判断。
+        t2 = _TITLE.sub("", s)
+        if len(t2) >= 2:
+            s = t2
     s = s.strip(" 　.·．")
-    if len(s) < 2 or len(s) > 6:
+    if len(s) < 2:
+        return ""
+    # 长度上限按结构定，不按字数定。「紫塔之主阿道夫」7 字、「伊斯李娜·庆云格格」
+    # 更长——中文的「头衔/称号 + 真名」叠写经常超过 6 字，一刀切 6 字就是拿这本书
+    # 的命名习惯赌所有书。只有**没有任何结构证据**的长片段才按长度拒：
+    #   · 带封号/职务（_has_peer）→ 结构完整，不设上限；
+    #   · 前半堪当称号（在 _GENERIC_TITLE / _TITLE 里的词收尾，如「紫塔之主」
+    #     「兽人守护者」「伊莎玛拉大祭司」）→ 也不设上限，交给下游按语料判；
+    #   · 其余超过 6 字的，是没有可辨认结构的噪声，照旧拒。
+    if len(s) > 6 and not (_has_peer(s) or _has_title_head(s)):
         return ""
     if s in _STOP:
         return ""
-    if s[0] in _BAD_HEAD or s[-1] in _BAD_TAIL:
+    if s[0] in _BAD_HEAD:
+        return ""
+    # 尾字黑名单：单字残体一律拦；2 字以上只在尾字是「名字常见尾字」时豁免。
+    # _BAD_TAIL 是为「语气/笑容/皱眉」这类切词残体建的，但「者/手/神/拉」
+    # 恰恰是种族与音译名的天然尾字（兽人守护者、暗杀者、腐败之神、芭芭拉），
+    # 一刀切会把真人整条筛掉。
+    if s[-1] in _BAD_TAIL and not (len(s) >= 3 and s[-1] in _NAME_TAIL_OK):
         return ""
     if re.fullmatch(r"[的了着在和与对向被把给让使而却便就也都又还只才正刚]", s):
         return ""
@@ -739,8 +856,10 @@ def _select_names(speak, clean, colon, blob, min_speak):
         # 「专名+封号」是结构证据：状语短语不可能以爵位/职务结尾，所以说话次数
         # 被长引导语压到 2–3 次时也收——否则「帕林子爵」全书 8 处引导语只抽干净
         # 3 处，就被 4 次的门槛挡在外面。
-        elif _has_peer(n) and c >= 1 and colon.get(n, 0) >= 1 \
-                and blob.count(n) >= 6:
+        # 冒号不是必要条件
+        # 「弗雷德里克公爵目光沉静的说道。」以句号收尾，colon=0；但「说道」
+        # 本身就明确归属了说话人。原来要求 colon>=1 会把这类整条挡掉（真值 15 块）。
+        elif _has_peer(n) and c >= 1 and blob.count(n) >= 6:
             ranked.append((n, c))
         elif c >= 2 and colon.get(n, 0) >= 1:
             w = blob.count(n)
@@ -751,7 +870,13 @@ def _select_names(speak, clean, colon, blob, min_speak):
     # 候选池取 400：纯文本长篇里「只说过 2 句」的候选能有两千多个，按次数切到 120
     # 会把只说过 2 句、但被叙述反复提到的真角色（泰丽莎全书 36 句台词里只有 2 处
     # 干净引导语）直接切掉。400 × 两次 count 在大书上约 4 秒，可控。
-    for n, c in ranked[:400]:
+    #
+    # 但「专名+封号」不受这个池限制：它们的名字形态本身就是结构证据（状语短语不会
+    # 以爵位/职务收尾），不该和状语抢名次。「弗雷德里克公爵」全书只说干净 1 句，
+    # speak=1 排在 717 个候选里的第 554 位，被 400 这道线直接切掉（真值 15 块）；
+    # 同章里挤进前 400 的反而是「德亚轻轻」这类粘连词。结构完整的直通，不看名次。
+    _peer_extra = [kv for kv in ranked[400:] if _has_peer(kv[0])]
+    for n, c in ranked[:400] + _peer_extra:
         if not clean.get(n):
             continue                     # 没有一次抽得干净：抽到的是短语尾巴
         # 「立刻回」「大声回」「拿起手机」「一脸兴奋」：是状语短语被切了一半，
@@ -794,14 +919,23 @@ def _select_names(speak, clean, colon, blob, min_speak):
     names = [n for n, _ in ranked]
 
     def _free(n, o, c):
-        """n 在 o 之外还独立出现几次。残体接近 0，真角色不是。
+        """n 真正独立于 o 出现几次。残体接近 0，真角色不是。
 
-        「教宗」全书 230 次、「晨曦教宗」17 次 → 独立 213 次。它是真角色，只是
+        「教宗」全书 230 次、「晨曦教宗」17 次 → 独立 230 次。它是真角色，只是
         说话多写成「教宗冕下」「教宗大人」，引导语抽不干净、speak 被低估(3)，
         于是被 speak 更高的「晨曦教宗」(4) 当成后缀残体删掉。残体（「刘明」之于
         「刘明宇」）独立出现接近 0——判据就是这条，不看 speak 谁高。
+
+        减法只在「n 比 o 短」时成立：那时 n 是 o 的残体，它的出现全被 o 覆盖
+        （「刘明」⊂「刘明宇」）。反方向不能减——早先一律写
+        `blob.count(n) - blob.count(o)`，把 o 在全书的所有出现都扣掉，于是
+        「弗雷德里克公爵」这种长名只要后缀是常见头衔（公爵 二十多次），账上就
+        永远算成残体被删（真值 15 块）；「伊斯李娜·庆云格格」这类长名同理，
+        与字数上限无关。
         """
-        return blob.count(n) - blob.count(o)
+        if len(n) < len(o) and o.startswith(n):
+            return blob.count(n) - blob.count(o)
+        return blob.count(n)
 
     # 残体判据要跳过「光秃秃的类名」：「洛朗伯爵」独立出现 5 次，而「伯爵」全书
     # 五百多次，_free 永远是负数，于是被当成残体删掉——可类名本身不是一个人，
