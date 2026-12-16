@@ -453,6 +453,107 @@ _PEER_OFFICE = ("首相", "大臣", "将军", "元帅", "统领", "执政官", "
 _PEER_NAME = re.compile("^([\u4e00-\u9fa5]{2,4})(%s)$"
                         % "|".join(_PEER_RANK + _PEER_OFFICE))
 
+# \u540e\u7f00\u5934\u8854\uff08\u300c\u4f0a\u5c14\u6587\u5927\u5e08\u300d\u300c\u6cf0\u4e3d\u838e\u516c\u4e3b\u300d\uff09\uff1a\u4eba\u540d\u5728\u524d\u3001\u5934\u8854\u5728\u540e\u3002
+# \u4e0e _TITLE_PRE\uff08\u524d\u7f00\uff0c\u9b54\u5973\u6885\u8587\u4e1d\uff09\u662f\u4e00\u5bf9\uff0c\u65e7\u5b9e\u73b0\u53ea\u505a\u4e86\u524d\u7f00\u90a3\u4e00\u534a\uff0c
+# \u4e8e\u662f\u300c\u4f0a\u5c14\u6587\u5927\u5e08\u300d\u5728\u5168\u4e66 75 \u5904\u3001\u5374\u59cb\u7ec8\u6ca1\u5e76\u8fdb\u300c\u4f0a\u5c14\u6587.\u5965\u5fb7\u91cc\u5947\u300d\u3002
+_TITLE_SUF = ("\u5927\u5e08", "\u4f2f\u7235", "\u5b50\u7235", "\u7537\u7235", "\u516c\u7235", "\u5927\u516c", "\u4faf\u7235", "\u52cb\u7235",
+              "\u5927\u4eba", "\u965b\u4e0b", "\u6bbf\u4e0b", "\u9996\u76f8", "\u5927\u81e3", "\u5c06\u519b", "\u961f\u957f", "\u56e2\u957f",
+              "\u4f1a\u957f", "\u65cf\u957f", "\u6751\u957f", "\u6559\u5b97", "\u6559\u7687", "\u4e3b\u6559", "\u5927\u4e3b\u6559",
+              "\u5927\u796d\u53f8", "\u796d\u53f8", "\u7267\u5e08", "\u5723\u5973", "\u5723\u5b50", "\u56fd\u738b", "\u5973\u738b",
+              "\u738b\u540e", "\u516c\u4e3b", "\u738b\u5b50", "\u9a91\u58eb", "\u8239\u957f", "\u8001\u677f", "\u7ba1\u5bb6", "\u6267\u4e8b",
+              "\u6cd5\u5e08", "\u9b54\u5973", "\u5973\u5deb", "\u957f\u8001", "\u5973\u58eb", "\u5148\u751f", "\u5c0f\u59d0")
+
+# \u5730\u57df\u540e\u7f00\uff1a\u4e13\u540d\u5982\u679c\u5e38\u63a5\u8fd9\u4e9b\u8bcd\uff0c\u5b83\u5c31\u662f\u5730\u540d/\u7ec4\u7ec7\u540d\uff0c\u5b83\u7684\u300c+\u5934\u8854\u300d\u662f
+# \u300c\u67d0\u5730\u7684\u67d0\u804c\u300d\u800c\u4e0d\u662f\u4e00\u4e2a\u4eba\u7684\u522b\u79f0\uff08\u7528\u6237 12-16 \u660e\u793a\uff1a\u82f1\u683c\u9c81\u3001\u82cf\u8d5b\u5854\u5c3c
+# \u8fd9\u7c7b\u4e0d\u8be5\u5408\u5e76\uff09\u3002\u5b9e\u6d4b\u672c\u4e66\uff1a\u82cf\u8d5b\u5854\u5c3c 48 \u6b21\u3001\u82f1\u683c\u9c81 86 \u6b21\uff0c\u6cf0\u4e3d\u838e/\u4f0a\u5c14\u6587 0 \u6b21\u3002
+_GEO_SUF = ("\u9996\u90fd", "\u738b\u90fd", "\u90fd\u57ce", "\u57ce\u5185", "\u8fb9\u5883", "\u5e1d\u56fd", "\u738b\u56fd", "\u5927\u9646",
+            "\u5883\u5185", "\u57ce\u5916", "\u56fd\u5883", "\u5357\u90e8", "\u5317\u90e8", "\u4e1c\u90e8", "\u897f\u90e8", "\u5927\u9646\u5c9b")
+
+
+def _bare_titles():
+    """\u88f8\u8eab\u4efd\u8bcd\u95ed\u96c6\uff08role_identity.BARE_TITLES\uff09\uff1b\u53d6\u4e0d\u5230\u5c31\u9000\u56de\u672c\u5730\u7a84\u8868\u3002
+
+    \u7528\u9014\u53ea\u6709\u4e00\u6761\uff1a`\u56fd\u738b\u965b\u4e0b` \u7684\u300c\u56fd\u738b\u300d\u662f\u88f8\u8eab\u4efd\u8bcd\uff0c`\u965b\u4e0b` \u53ea\u662f\u656c\u79f0\uff0c
+    \u4e0d\u80fd\u5f53\u6210\u300c\u4e13\u540d+\u5934\u8854\u300d\u5224\u5e76\u3002
+    """
+    try:
+        import role_identity as RI
+        return RI.BARE_TITLES
+    except Exception:
+        return frozenset(("\u56fd\u738b", "\u5973\u738b", "\u738b\u540e", "\u516c\u4e3b", "\u738b\u5b50", "\u6559\u5b97",
+                          "\u5927\u4e3b\u6559", "\u4e3b\u6559", "\u5927\u796d\u53f8", "\u796d\u53f8", "\u7267\u5e08", "\u4fee\u5973",
+                          "\u9b54\u5973", "\u5973\u5deb", "\u6cd5\u5e08", "\u56e2\u957f", "\u961f\u957f", "\u5c06\u519b",
+                          "\u5927\u81e3", "\u7ba1\u5bb6", "\u8001\u677f", "\u9a91\u58eb", "\u58eb\u5175", "\u536b\u5175"))
+
+
+_BARE_TITLE = None
+
+
+def _bare_title_set():
+    global _BARE_TITLE
+    if _BARE_TITLE is None:
+        _BARE_TITLE = _bare_titles()
+    return _BARE_TITLE
+
+
+def _is_place(core, corpus):
+    """\u4e13\u540d\u662f\u4e0d\u662f\u5730\u540d/\u7ec4\u7ec7\u540d\uff1a\u9760\u539f\u6587\u540e\u7f00\u4e0e\u7c4d\u8d2f\u7528\u6cd5\uff0c\u4e0d\u770b\u5b57\u9762\u76f4\u89c9\u3002
+
+    \u4e09\u6761\u8bc1\u636e\u4efb\u610f\u4e24\u6761\u6210\u7acb\u5373\u5224\u5730\u540d\u3002\u5b81\u53ef\u5224\u6210\u5730\u540d\uff08\u4e0d\u5e76\uff09\uff0c\u56e0\u4e3a\u628a\u300c\u82f1\u683c\u9c81
+    \u516c\u4e3b\u300d\u5e76\u8fdb\u300c\u82f1\u683c\u9c81\u300d\u4f1a\u8ba9\u4e24\u4e2a\u4e0d\u540c\u7684\u4eba\u5171\u7528\u4e00\u4e2a\u89d2\u8272\uff0c\u6bd4\u4e0d\u5e76\u574f\u5f97\u591a\u3002
+    """
+    if not corpus:
+        return False
+    votes = 0
+    if corpus.count(core + "\u4eba") >= 1:
+        votes += 1                      # \u300c\u82cf\u8d5b\u5854\u5c3c\u4eba\u300d= \u7c4d\u8d2f
+    if sum(corpus.count(core + s) for s in _GEO_SUF) >= 1:
+        votes += 1                      # \u300c\u82cf\u8d5b\u5854\u5c3c\u9996\u90fd\u300d
+    if corpus.count(core + "\u7684") >= 3:
+        votes += 1                      # \u300c\u82cf\u8d5b\u5854\u5c3c\u7684\u56fd\u738b\u300d\u9886\u5c5e\u7ed3\u6784
+    return votes >= 2
+
+
+def _suffix_title(names, cnt, corpus=""):
+    """\u540e\u7f00\u5934\u8854\u5f52\u4e00\u8868\uff1a{\u53d8\u4f53\u540d: (\u4e13\u540d\u76ee\u6807, \u7406\u7531)}\u3002
+
+    \u4e09\u6761\u7ea6\u675f\u540c\u65f6\u6210\u7acb\u624d\u5e76\uff08\u7f3a\u4e00\u4e0d\u5e76\uff0c\u5b81\u53ef\u6f0f\u5408\uff09\uff1a
+      \u2460 \u5265\u6389\u5c3e\u5934\u8854\u540e\u5269\u4e0b\u7684\u4e13\u540d\u5728\u518c\uff08\u6216\u662f\u4e00\u4e2a\u5728\u518c\u897f\u5f0f\u5168\u540d\u7684\u524d\u7f00\uff09\uff1b
+      \u2461 \u8be5\u4e13\u540d**\u5728\u672c\u7ed3\u679c\u91cc\u53ea\u51fa\u73b0\u5728\u8fd9\u4e00\u4e2a\u5934\u8854\u4e4b\u540e**\u2014\u2014\u82cf\u8d5b\u5854\u5c3c\u540c\u65f6\u63a5\u4e86
+         \u5927\u516c/\u516c\u4e3b/\u56fd\u738b\uff0c\u90a3\u662f\u4e09\u4e2a\u4e0d\u540c\u7684\u4eba\uff0c\u5e76\u8d77\u6765\u6bd4\u4e0d\u5e76\u574f\uff1b
+      \u2462 \u8be5\u4e13\u540d\u4e0d\u662f\u5730\u540d/\u7ec4\u7ec7\u540d\uff08\u89c1 _is_place\uff09\u3002
+    """
+    out = {}
+    if not names:
+        return out
+    tails = {}
+    for n in names:
+        for t in sorted(_TITLE_SUF, key=len, reverse=True):
+            if n.endswith(t) and len(n) - len(t) >= 2:
+                core = n[:-len(t)]
+                tails.setdefault(core, []).append(n)
+                break
+    for core, vars_ in tails.items():
+        if len(vars_) != 1:
+            continue                    # \u2461 \u540c\u4e00\u4e13\u540d\u63a5\u4e86\u591a\u4e2a\u5934\u8854 \u2192 \u4e0d\u5e76
+        if _is_place(core, corpus):
+            continue                    # \u2462 \u5730\u540d/\u7ec4\u7ec7\u540d \u2192 \u4e0d\u5e76
+        if core in _bare_title_set():
+            continue                    # \u2463 \u300c\u56fd\u738b\u965b\u4e0b\u300d\uff1a\u4e13\u540d\u672c\u8eab\u662f\u88f8\u8eab\u4efd\u8bcd\uff0c
+                                        #    \u5934\u8854\u540e\u9762\u518d\u6302\u656c\u79f0\u4e0d\u662f\u4e00\u4e2a\u65b0\u7684\u79f0\u547c
+
+        exact = core if core in cnt else None
+        full = None
+        if not exact:
+            for n in sorted(cnt):
+                if re.search(r"[.\u00b7]", n) and n.startswith(core):
+                    full = n
+                    break
+        target = exact or full
+        if target and target != vars_[0]:
+            out[vars_[0]] = (target, "\u540e\u7f00\u5934\u8854")
+    return out
+
 
 def bind_structural(result, table=None, data=None):
     """结构归一：同一个人的几种**写法**，不靠语义就能确定的两种。
@@ -481,6 +582,7 @@ def bind_structural(result, table=None, data=None):
     names = set(cnt)
     out = []
     tower = _tower_owner(data, names) if data else {}
+    suf_ok = _suffix_title(names, cnt, _corpus_text(data) if data else "")
     for n in sorted(names):
         target, why = None, ""
         for m in sorted(names):
@@ -510,6 +612,17 @@ def bind_structural(result, table=None, data=None):
                     if mix and cnt.get(m, 0) > cnt.get(n, 0):
                         target, why = m, "同专名的爵位与职务"
                         break
+        if not target:
+            # ⑤ 后缀头衔：原文写「伊尔文大师」（整书 75 处）而不是每次全名。
+            #    旧的 ② 只认**前缀**（魔女梅薇丝），后缀一路漏掉，结果同一个人
+            #    在角色表里裂成「伊尔文.奥德里奇」+「伊尔文大师」两条。
+            #    **唯一性约束**：同一专名后面只许接一个头衔才并。实测本书
+            #    苏赛塔尼接了大公/公主/国王三个头衔（三个不同的人），若不加
+            #    这一条会被并成同一个「苏赛塔尼」，比不并更坏。
+            if n not in suf_ok:
+                pass
+            else:
+                target, why = suf_ok[n]
         if not target:
             # ④ 专属称号：原文写过「紫塔之主阿道夫」→ 称号就是阿道夫的头衔。
             #    只在**称号后紧贴的唯一人名**时才成立（见 _tower_owner）。
@@ -553,6 +666,1241 @@ def _tower_owner(data, names):
         if len(owners) == 1:
             who[title] = next(iter(owners))
     return who
+
+
+# ======================= 特征指称 → 真名 =======================
+# 用户口径（12-16 当面纠正）：**特征指称不是生造**。「银发少年」原文没连写过，
+# 但原文 19/20/29/124 章反复用「银白色长发 + 萝莉少女／少年／小男孩／娇小少女」
+# 描述同一个人，且 20 章 L1769、29 章 L2389 的真值直接标了「梅薇丝」。角色
+# 事实存在，只是没有明文写下来。
+#
+# 判据（两条独立成立即并，不靠模型猜）：
+#   ① 同句共现：特征名的**构成单元**在同一句原文里与某个在册真名同时出现；
+#   ② 说话人直证：该特征名的块被判成真名（跨章累计 >=1 次）。
+# 单元必须按原文实际写法切，不能按名字里的字切——「银发」的「发」原文没有，
+# 原文写的是「银白色长发」，所以「银发」要归到「银」再查。
+_FEAT_HAIR = ("银", "金", "黑", "白", "红", "紫", "碧", "青", "翠", "灰",
+              "蓝", "绿", "黄", "粉", "橙", "棕", "褐", "乌", "赤")
+_FEAT_AGE = ("少年", "少女", "小男孩", "小女孩", "萝莉", "男孩", "女孩",
+             "小男", "男子", "女子", "姑娘", "汉子", "青年", "老者")
+
+# ---- 毛发描写的「整段取值」（用户 12-16 当面纠正）---------------
+# 用户原话：「让你维护的应该是从文章中提取出来的内容，而不应该是提前确定
+# 好的；…银发和银白色长发，一定程度上可以当成缩写；你怕出现银发无法匹配，
+# 就应该认真考虑怎么缩写，而不是单独匹配颜色字」
+#
+# 旧写法把颜色拆成单字（`银` `白`），再拿单字拼交替正则。当场复现三个错误：
+#   1. `白发男子` → 锚点命中「银白色长发」——因为「白」被当成「银白」的一部分；
+#   2. `银红色长发的少女` → hair=['银','红'] → 同时命中「银白色长发」和
+#      「红色长发」，等于把两个不同的人并成一个（用户问的正是这个）；
+#   3. 「猩红发臭的血液」「明白发生了什么」被当成毛发描写。
+#
+# 现在：颜色字只做**定位锚点**，真正存下来、参与比较的值是原文那整段短语
+# （_hair_phrases 抽出的 `银白` / `金` / `灰白`）。比较用**精确相等**：
+#   · `银`   只对「银发」「银色的发」→ 不对「银白色长发」
+#   · `银白` 只对「银白色」「银白的」「银白发」
+# 缩写关系不靠词表，靠**正文自己**：同一角色既被写「银发碧眸的少女」（L13042）
+# 又被写「银白色的秀发」（L13047），档案里就同时有 `银` 和 `银白`，两条线
+# 在档案层汇合——这才是「从文章里提取」而不是「提前确定好」。
+_HAIR_NOUN = "长发|秀发|发丝|短发|头发|发"
+_HAIR_MOD = "微卷|华丽|托地|及腰|及地|过膝|到小腿长度|长|短|秀"
+# 颜色锚点：颜色字后面可以再跟「白/色/红/褐…」，但**必须**紧接发名词
+# 或「色的」，避免「发白的发梢」「猩红发臭的血液」这种动词/别的名词。
+_HAIR_RX = re.compile(
+    r"([%s][%s]?)(?:色)?(?:的)?(%s)?(%s)"
+    % ("".join(_FEAT_HAIR), "".join(_FEAT_HAIR), _HAIR_MOD, _HAIR_NOUN))
+
+
+def _hair_phrases(text):
+    """从一段原文抽取全部毛发颜色短语，值 = 原文整段色词（`银白`/`金`/`灰白`）。
+
+    关键：**不拆单字**。`银白色` 存成 `银白`；`银红色的长发` 存成 `银红`；
+    `灰色` 存成 `灰`。两个不同的颜色永远不会在比较时相等。
+    """
+    out = set()
+    if not text:
+        return out
+    for m in _HAIR_RX.finditer(text):
+        col = m.group(1)
+        # 「发白」「发臭」这类是动词「发」+ 形容词，不是颜色+发；前一字是
+        # 「发」「明」「得」等时跳过。
+        pre = text[max(0, m.start() - 1):m.start()]
+        if pre in ("发", "明", "得", "便", "就", "突", "越", "愈"):
+            continue
+        if col[:1] not in _FEAT_HAIR:
+            continue
+        out.add(col)
+    return out
+
+
+def _hair_name_value(name):
+    """名字里的毛发色值：`银发少年` → `银`；`银白色长发的少女` → `银白`。
+
+    这里刻意只取名字**实际写出来的**色词：名字写「银发」，值就是 `银`，
+    能不能对到 `银白` 由档案里的缩写证据决定，不由这里猜。
+    """
+    s = str(name or "")
+    if not s:
+        return ()
+    vals = set()
+    for m in re.finditer(r"([%s][%s]?)(?:色)?(?:的)?(%s)"
+                         % ("".join(_FEAT_HAIR), "".join(_FEAT_HAIR),
+                            _HAIR_NOUN), s):
+        pre = s[max(0, m.start() - 1):m.start()]
+        if pre in ("发", "明", "得"):
+            continue
+        vals.add(m.group(1))
+    return tuple(sorted(vals))
+
+
+def _feature_units(name):
+    """把一个特征名拆成「毛发单元」与「年龄单元」；拆不出返回 ((), ())。"""
+    s = str(name or "")
+    hair = list(_hair_name_value(s))
+    age = [a for a in _FEAT_AGE if a in s]
+    return hair, age
+
+
+_WIN = 16
+
+
+def _hair_owners(txts, inbook):
+    """色值 → 原文里共用它的**真名**集合。运行时从正文算，不是预先写死。
+
+    用户 12-16 下定的客观判据：「银发可以在一定程度上成为明显特征，因为
+    现实生活中黑发最多、金发也不少、红发很少、银发年轻人几乎没有…而金发
+    男子、黑发女子、银发老者其实无法真正构成特征，还要结合其他特征」。
+
+    所以关键不是颜色出现多少次，而是**有多少个不同角色共用它**：
+      银白 20 处 → 只有梅薇丝 1 个人       → 单靠它就近乎身份代称
+      金  25 处 → 伯劳特/国王/公爵/王后/阿尔弗雷德 → 毫无区分力
+      黑  15 处 → 伊莎玛拉、拉弥娅 2 个人   → 分不清（「黑发男子」必然出错）
+    """
+    owners = {}
+    for t in txts:
+        for col in _hair_phrases(t):
+            rx = _anchor_re([col])
+            if not rx:
+                continue
+            for m in rx.finditer(t):
+                win = t[max(0, m.start() - _WIN):m.end() + _WIN]
+                bucket = owners.setdefault(col, set())
+                for n in inbook:
+                    if n not in win or len(n) < 2:
+                        continue
+                    if _is_pure_hair(n) or _is_identity_word(n):
+                        continue          # 「银发」「高等精灵」不是角色
+                    if _feature_units(n)[0] and _feature_units(n)[1]:
+                        continue          # 另一个特征名，不是真名
+                    bucket.add(n)
+    return owners
+
+
+def _hair_exclusive(col, owners):
+    """该色值是否「独占」（全书最多只有一个真名在用）。
+
+    1 个 → 可单独成立；>=2 个 → 必须叠加别的维度；0 个（旁边从没点名）→
+    不能单独成立，只能当辅助维度。
+    """
+    return len(owners.get(col) or set()) <= 1
+
+
+# ============= 场景角色特指（用户 12-16 的整体结构） =============
+# 用户原话：「我的本意就是把外貌、身份、年龄和性别等合并成角色特指，通常
+# 一本书里除了双胞胎，都会有不同的特指，足够进行未具名角色的区分；然后一旦
+# 有了真名，就可以直接合并到真名去了。这样一来，性别和年龄有的时候会变化，
+# 也不至于完全迷失；身份的变化也是同理；比较极端的身份、年龄、性别全部
+# 改变，也会有真名做辅助判断」。
+#
+# 所以这里不按维度分别设规则，而是把外貌+身份+年龄+性别合成**一个特指**，
+# 用它区分未具名角色；出现真名后整条特指并到真名，之后不再拆开。
+# 纯分隔符段（「……」单独成段）是原文自带的场景分界，实测全书 129/255 章
+# 使用，33 章第 37 段就是这样一个分界——两侧是完全不同的人物与地点。
+_SEP_RX = re.compile(r"^(?:…+|\.{3,}|—+|\*+|＊+)$")
+
+# 身份名词（不是种族，是可当称谓用的身份）。用于场景内部的收口。
+_IDENT_TITLE = ("圣女", "女巫", "魔女", "主母", "大祭司", "典狱长", "女王",
+                "王后", "国王", "公爵", "伯爵", "侯爵", "子爵", "骑士长")
+
+
+def _scene_slices(paras):
+    """按纯分隔符段把一章切成若干场景；返回 [(起始段索引, [(i, text)])]。
+
+    「整个场景」就是用户说的粒度：支点写在一段、年龄词写在另一段、称谓写在
+    第三段，只要在同一场景内，就是同一个人。
+    """
+    out, cur = [], []
+    for i, p in enumerate(paras):
+        t = p.get("action_text")
+        if t is None:
+            t = p.get("clean") or p.get("text") or ""
+        t = (t or "").strip()
+        if t and _SEP_RX.match(t):
+            if cur:
+                out.append(cur)
+            cur = []
+            continue
+        cur.append((i, t))
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _scene_spec(scene, corpus_mask):
+    """出一个场景的**角色特指**：外貌 + 身份 + 年龄 + 性别 合成一个向量。
+
+    外貌取场景内所有毛发颜色短语（原文写法）；身份取场景内出现的种族与
+    精确称谓；年龄取场景内出现的年龄词；性别取原文的「他/她/男子/女子」。
+    一个场景通常只围绕一个人物描写，所以这些维度合起来就是那个人的特指。
+    """
+    spec = {"hair": set(), "race": set(), "role": set(),
+            "age": set(), "sex": set()}
+    for _i, t in scene:
+        if not t:
+            continue
+        spec["hair"] |= _hair_phrases(t)
+        for r in _RACE_STRICT:
+            if r in t:
+                spec["race"].add(r)
+        for w in _IDENT_TITLE:
+            if w in t:
+                spec["role"].add(w)
+        for a in _FEAT_AGE:
+            if a in t:
+                spec["age"].add(a)
+        if _sex_word(t):
+            spec["sex"].add(_sex_word(t))
+    return {k: tuple(sorted(v)) for k, v in spec.items() if v}
+
+
+def _spec_resolve(spec, txts, inbook):
+    """把场景特指对到真名：返回 (真名, 证据) 或 None。
+
+    判据（每条都必须满足，宁可不并）：
+      ① 场景里有毛发描写（颜色是硬外貌，没有它就不是「外貌特指」）；
+      ② 全书找「同色毛发支点 + 身份/称谓词紧邻」的句子，取其中的真名；
+      ③ 该真名在全书对这批证据是**压倒性第一**（>=2 倍第二名，且 >=2 段），
+         否则说明这个特指指向不止一个人，不并。
+
+    实测：33 章场景1 → 毛发 `银白`，称谓 `圣女`。全书「银白发支点 + 圣女
+    紧邻」只有梅薇丝（「圣女梅薇丝」连写 18 次，「圣女」紧邻梅薇丝 33 次，
+    对手各 1 次）。这就是用户说的「一旦有了真名，就可以直接合并到真名」。
+    """
+    if not spec.get("hair"):
+        return None
+    words = tuple(spec.get("role") or ()) + tuple(spec.get("race") or ())
+    if not words:
+        return None                   # 只有外貌没有身份 = 不足以收口
+    # 逐维统计：每个真名在全书分别被哪几维支持、各多少次。
+    # **必须是合取**（用户 12-16：「明明有教会名、圣女这个身份、高等精灵、
+    # 男孩这些关键词，你怎么会选择圣女这个单一维度的词呢？万一有别的圣女
+    # 存在怎么办？」）。任何一维达不到「压倒性」，整条不并。
+    per = {}
+    for t in txts:
+        if not t:
+            continue
+        hair_hit = any(_anchor_re([c]).search(t) for c in spec["hair"])
+        if not hair_hit:
+            continue                  # 毛发是硬门槛，段里没有就不看
+        for w in words:
+            if w not in t:
+                continue
+            for m in re.finditer(re.escape(w), t):
+                win = t[max(0, m.start() - _WIN):m.end() + _WIN]
+                if not any(_anchor_re([c]).search(win) for c in spec["hair"]):
+                    continue
+                for n in inbook:
+                    if n not in win or len(n) < 2:
+                        continue
+                    if _is_pure_hair(n) or _is_identity_word(n):
+                        continue
+                    if _feature_units(n)[0] and _feature_units(n)[1]:
+                        continue
+                    d = per.setdefault(n, {})
+                    d[w] = d.get(w, 0) + 1
+    if not per:
+        return None
+    # 只有一维时，该维必须「独占」（全书只有一个真名用它），否则不并。
+    # 多维时每一维都要「压倒性第一」（>=2 倍第二名），再按总票取第一。
+    total = {}
+    for n, d in per.items():
+        ok = True
+        for w, c in d.items():
+            rivals = max([d2.get(w, 0) for n2, d2 in per.items() if n2 != n]
+                         or [0])
+            if len(words) == 1 or len(d) == 1:
+                if rivals > 0:
+                    ok = False        # 单维且有人共用 = 区分不开
+                    break
+                if c < 2:
+                    ok = False
+            elif rivals * 2 > c:
+                ok = False            # 该维不压倒
+                break
+        if ok:
+            total[n] = sum(d.values())
+    if not total:
+        return None
+    ranked = sorted(total.items(), key=lambda x: -x[1])
+    best, cnt = ranked[0]
+    if len(ranked) > 1 and ranked[1][1] * 2 > cnt:
+        return None                   # 总票不唯一
+    if _sex_word_step(spec, best) is False:
+        return None
+    return best
+
+
+def scene_spec_identities(data, result, names=None):
+    """场景特指 → 真名，并把该场景内**未具名**的块改判过去。
+
+    返回 [(章标题, 行号, 旧名, 新名, 证据)]，只列改动，便于复核。
+
+    只改「未定」与「龙套」块。已经点了真名的块（`德亚点头道`）和被点名
+    判定过的块一律不动——用户 12-16：「一旦有了真名，就可以直接合并到真名
+    去了」，反过来，已经有真名的块不需要也不允许被场景特指覆盖。
+
+    实测 33 章场景1：L2754/2758/2768/2770 被误判成拉弥娅（候选集里根本没有
+    梅薇丝，模型没得选）；L2772 落成龙套。症状一样，根因是**候选集缺人**。
+    """
+    out = []
+    if not data or not result:
+        return out
+    inbook = set(names or ())
+    if not inbook:
+        return out
+    paras_all = []
+    scenes_of = []
+    for ch in data.get("chapters") or []:
+        paras = ch.get("paragraphs") or []
+        scenes_of.append(_scene_slices(paras))
+        for p in paras:
+            t = p.get("action_text")
+            if t is None:
+                t = p.get("clean") or p.get("text") or ""
+            paras_all.append(t or "")
+    for ch in (result.get("chapters") or {}).values():
+        title = ch.get("title") or ""
+        blocks = ch.get("blocks") or {}
+        if not blocks:
+            continue
+        # 章标题 → 原文章（取第一处匹配）
+        idx = None
+        for i, c in enumerate(data.get("chapters") or []):
+            if (c.get("title") or "") == title:
+                idx = i
+                break
+        if idx is None:
+            continue
+        comm = _corpus_text(data)
+        for scene in scenes_of[idx]:
+            spec = _scene_spec(scene, comm)
+            if len(spec) < 2:
+                continue                # 只有一维 = 不构成特指
+            nm = _spec_resolve(spec, paras_all, inbook)
+            if not nm:
+                continue
+            for i, _t in scene:
+                ln = int((data["chapters"][idx]["paragraphs"][i].get("line") or 0))
+                b = blocks.get(str(ln))
+                if not b:
+                    continue
+                old = str(b.get("pred") or "")
+                if old not in ("未定", "") and not old.startswith("龙套"):
+                    continue
+                b["pred"] = nm
+                out.append((title, ln, old or "空", nm,
+                            "场景特指:" + "/".join(
+                                "%s=%s" % (k, "、".join(v))
+                                for k, v in sorted(spec.items()))))
+    return out
+
+
+def _looks_like_real_name(n):
+    """能不能当「真名」用。泛称（士兵/老者/灵魂/少女）一律不算。
+
+    用户 12-17：「总之要找到特指，而且不能改变的作为种族」——「不能改变」
+    的前提是这个称呼指的是**某个人**。士兵会换人、老者在哪章都有，它们不是
+    特指，所以也不能拿来做种族的锚。
+    """
+    s = str(n or "").strip()
+    if len(s) < 2:
+        return False
+    if _is_pure_hair(s) or _is_identity_word(s):
+        return False
+    if s in _GENERIC or s in _TAIL_GENERIC or s in _GENERIC_ALIAS:
+        return False
+    if s in _GENERIC_PERSON:
+        return False
+    if any(r in s for r in _RACE_STRICT):
+        return False
+    # 描述性指称与裸代称（「持枪人」「黑袍人」）不是人名
+    if _P_DESC.fullmatch(s) or _P_BARE.fullmatch(s):
+        return False
+    return True
+
+
+def _is_race_compound(race, name, corpus):
+    """`种族+名字` 是不是一个复合名词（「龙巫妖灵魂」），而不是「银龙伊格妮丝」。
+
+    判据是名字后面紧跟的字：真名后面是谓语（`银龙亚摩斯笑道`），复合名词
+    后面是「的」或另一个名词（`龙巫妖灵魂的金属盒`）。
+    """
+    if not race or not name or not corpus:
+        return False
+    rx = re.compile(re.escape(race) + "(?:%s)?" % _RACE_SUFFIX
+                    + "(?:%s)?" % _RACE_MID + re.escape(name) + r"[的之]")
+    return bool(rx.search(corpus))
+
+
+def _race_profile(txts, inbook):
+    """种族档案：**首次肯定即锁定**，之后不再改（用户 12-17 定的规则）。
+
+    只认「种族词与真名**严格相邻**」的结构：
+        `高等精灵少女梅薇丝`  `银龙伊格妮丝`  `银龙亚摩斯`
+    不认共现（`银龙安慰着梅薇丝` 里的银龙不是梅薇丝的种族）、也不认带逗号
+    的同句（`银龙，雷蒙德露出害怕的神色` 里雷蒙德不是银龙）。
+
+    为什么必须这样：实测「名字 + 种族词」同时出现在 ±10 字窗口，会把梅薇丝
+    污染成 [红龙,银龙,高等精灵,龙巫妖]——她与银龙同句共现太多次。共现 ≠ 归属。
+
+    用户 12-17 原话：「种族应该是第一次出现的时候确定……在第一次真正肯定时
+    完全固定；没有类似情况，就按照首次出场确定的时候记录」。所以这里按
+    **出现顺序**扫，同一真名一旦锁定，后续冲突一律不覆盖。
+
+    返回 (race_map, first_pos)。race_map: 真名 -> 种族词；first_pos: 真名 ->
+    (章序, 段序)。
+    """
+    out, first = {}, {}
+    if not inbook:
+        return out, first
+    # 种族档案里只收**真名**。泛称（士兵/老者/灵魂）不是人，给它挂种族再回头
+    # 当指称用会出荒谬结果（「龙巫妖大人」→「灵魂」）。
+    names = [n for n in inbook if _looks_like_real_name(n)]
+    if not names:
+        return out, first
+    alt = "|".join(sorted((re.escape(n) for n in names),
+                          key=len, reverse=True))
+    # 用**词干集**：原文写「华夏人卡米尔」也认，「华夏民族卡米尔」也认。
+    # 族称后缀是可选的，所以 `(?:人|民族|族|裔|种)?`
+    rx = re.compile("(%s)(?:%s)?(?:%s)?(%s)"
+                    % ("|".join(_RACE_STEM), _RACE_SUFFIX, _RACE_MID, alt))
+    for ci, t in enumerate(txts):
+        if not t:
+            continue
+        for m in rx.finditer(t):
+            race, nm = m.group(1), m.group(2)
+            if nm in out:
+                continue              # 已锁定，冲突不覆盖
+            # 「龙巫妖灵魂的金属盒」是复合名词，不是「这个人属于这个种族」
+            if _is_race_compound(race, nm, t):
+                continue
+            out[nm] = race
+            first[nm] = (ci, m.start())
+    return out, first
+
+
+def _name_sex(texts, name):
+    """从原文里这个真名的上下文推性别（她/少女 vs 他/少年）。仅用于消歧。"""
+    f = m = 0
+    for t in texts:
+        if not t or name not in t:
+            continue
+        i = t.find(name)
+        while i >= 0:
+            seg = t[max(0, i - 12):i + len(name) + 12]
+            if re.search("她|少女|小姐|女士|姑娘|女", seg):
+                f += 1
+            elif re.search("他|少年|先生|男子|男", seg):
+                m += 1
+            i = t.find(name, i + 1)
+    if f > m:
+        return "f"
+    if m > f:
+        return "m"
+    return ""
+
+
+def _race_refs(txts, race_map):
+    """「种族 + 敬称」指称 → 真名（种族已首次锁定后，才能这样解析）。
+
+    `银龙娘` `银龙小姐` `高等精灵少女` 都是同一种人的另一种叫法。种族唯一
+    时直接指向；种族不止一人时用敬称的性别再筛一次，仍不唯一就不认。
+
+    用户 12-17：「总之要找到特指，而且不能改变的作为种族」——种族本身不变，
+    所以它能长期作为这个人的稳定指称；但**只在种族档案唯一时才敢用**。
+    """
+    refs = {}
+    if not race_map:
+        return refs
+    owners = {}
+    for nm, race in race_map.items():
+        owners.setdefault(race, []).append(nm)
+    sexes = {}
+    for race, nms in owners.items():
+        # 族称可能是词干（`华夏`），原文写「华夏人小姐」「华夏民族大人」也算
+        rx = re.compile("(%s)(?:%s)?(%s)" % (re.escape(race), _RACE_SUFFIX,
+                                            "|".join(_RACE_HONOR)))
+        for t in txts:
+            if not t or race not in t:
+                continue
+            for m in rx.finditer(t):
+                k = m.group(0)
+                if k in refs:
+                    continue
+                if len(nms) == 1:
+                    refs[k] = nms[0]
+                    continue
+                hon = m.group(2)
+                want = ""
+                if hon in _HONOR_F:
+                    want = "f"
+                elif hon in _HONOR_M:
+                    want = "m"
+                if not want:
+                    continue
+                if race not in sexes:
+                    sexes[race] = {nm: _name_sex(txts, nm) for nm in nms}
+                got = [nm for nm in nms if sexes[race].get(nm) == want]
+                if len(got) == 1:
+                    refs[k] = got[0]
+    return refs
+
+
+def race_identity_apply(data, result, names=None):
+    """种族指称 → 真名，并改判块。返回改动 [(章标题, 行号, 旧名, 新名, 依据)]。
+
+    只改「未定 / 龙套」块：有真名的块按真名判，不在这里覆盖（用户 12-17：
+    「上述这些情况当然只能在没有真名的时候判断，一旦有了名字，就不能这么
+    判断了」）。
+    """
+    out = []
+    if not data or not result or not names:
+        return out
+    txts = []
+    for ch in data.get("chapters") or []:
+        for p in ch.get("paragraphs") or []:
+            t = p.get("action_text")
+            if t is None:
+                t = p.get("clean") or p.get("text") or ""
+            txts.append(t or "")
+    race_map, _first = _race_profile(txts, set(names))
+    if not race_map:
+        return out
+    refs = _race_refs(txts, race_map)   # 可能为空：裸族称路径不依赖它
+    # **裸族称**：pred 就是族称本身（「高等精灵」），且这个族称全书只归属一人
+    # → 直接指向那个人。实测第 29 章「高等精灵小男孩……【梅薇丝-女】」，原文
+    # 从来没写敬称，唯一性就是断定的依据。族称归属不止一人（银龙→亚摩斯/伊格
+    # 妮丝）时绝不这样指——那样纯属猜。台词里说别人（「你身边的那个高等精灵」）
+    # 或没有自称标记时否决。
+    owners = {}
+    for nm, rc in race_map.items():
+        owners.setdefault(rc, []).append(nm)
+    race_alt = "|".join(_RACE_STRICT)
+    _other = re.compile("(?:你|您|他|她|那个|这位|那位|这些|那些)"
+                        "[^，。！？]{0,8}(%s)" % race_alt)
+    _self = re.compile("(?:我们|我|本|作为|身为)[^，。！？]{0,4}(%s)" % race_alt)
+    for ch in (result.get("chapters") or {}).values():
+        title = ch.get("title") or ""
+        for ln, b in (ch.get("blocks") or {}).items():
+            old = str(b.get("pred") or "")
+            # 可改的三类：① 空/未定；② 龙套；③ **种族词本身当名字**（「银龙」
+            # 「高等精灵」）。第三类是这套规则的主要目标——实测这 7 块的 pred
+            # 原本就是「银龙」，不是龙套；只收未定/龙套会全部跳过。
+            # 有真名的块一律不动：有名字就按名字判（用户 12-17 的边界）。
+            if (old and old not in ("未定", "系统")
+                    and not old.startswith("龙套")
+                    and old not in _RACE_STRICT and old not in _RACE_STEM):
+                continue
+            txt = str(b.get("text") or "")
+            if not txt:
+                continue
+            got = ""
+            used = ""
+            # 长指称优先：「高等精灵少女」比「高等精灵」更具体，避免短词先命中。
+            for k in sorted(refs, key=len, reverse=True):
+                if k in txt:
+                    got, used = refs[k], k
+                    break
+            if not got:
+                # 裸族称：这个块的名字本身就是族称，且族称只归属一人
+                if (len(owners.get(old, [])) == 1
+                        and old in _RACE_STRICT and old in txt):
+                    got, used = owners[old][0], old
+            if not got:
+                continue
+            # 呼语否决：台词里「银龙小姐，……」是在**称呼**她，说话人不是她。
+            # 与 role_rules.is_vocative 同源判据（名字后接逗号/叹号/问号，或前面
+            # 是「大人/陛下」这类敬称）。
+            sp = str(b.get("speech") or "")
+            if not sp:
+                m2 = re.search(r"[“\"]([^”\"]*)[”\"]", txt)
+                if m2:
+                    sp = m2.group(1)
+                else:
+                    # 引号跨块（本块只有开引号）：取开引号之后全部内容
+                    m2 = re.search(r"[“\"](.*)$", txt)
+                    sp = m2.group(1) if m2 else ""
+            if sp and used in sp:
+                for mm in re.finditer(re.escape(used), sp):
+                    if sp[mm.end():mm.end() + 1] in ("，", "！", "？", "、", "啊", "呀"):
+                        got = ""
+                        break
+                # 指代否决：台词里的族称前紧邻「你/他/那个…」→ 说的是别人。
+                # 实测第一百六十一章「你身边的那个高等精灵」把梅薇丝错指到了
+                # 说话人艾维斯。只有自称（我们/我高等精灵）才指向本人。
+                if (got and used in _RACE_STRICT and _other.search(sp)
+                        and not _self.search(sp)):
+                    got = ""
+            # 宾语否决（裸族称专用）：叙述里族称前紧接「的」→ 它是宾语，不是
+            # 说话人。实测第一百二十六章「她打量了一番面前的高等精灵，低声道：
+            # “她是魔女。”」——说话的是魔女小姐拉弥娅，高等精灵是她打量的人。
+            if got and used in _RACE_STRICT and used not in sp:
+                for mm in re.finditer(re.escape(used), txt):
+                    if txt[:mm.start()].rstrip()[-1:] == "的":
+                        got = ""
+                        break
+            # 台词否决（**只对裸族称**）：叙述部分（引号外）提到族称、且台词里也
+            # 提到 → 叙述说的是第三方，说话人另有人在。
+            # 实测第一百六十一章两块：叙述「她真是美丽又罕见的高等精灵」+ 台词
+            # 「我答应你，我会将她杀死」，是艾维斯在说梅薇丝。
+            # 不能误杀「高等精灵沉默了一下，说道：“…”」——那种叙述族称是主语。
+            if (got and used in _RACE_STRICT and used == old
+                    and not _self.search(sp) and sp):
+                narr = txt.replace(sp, "")
+                # 主语正面判据：叙述里族称后面紧跟说话动词（`高等精灵问道`
+                # `高等精灵沉默了一下，说道`）→ 它就是说话人，不否决。
+                is_subj = bool(re.search(re.escape(used) + r"[^。！？]{0,30}?"
+                                        r"(?:%s)" % _V_LONG, narr))
+                if used in narr and not is_subj:
+                    got = ""
+            if not got:
+                continue
+            b["pred"] = got
+            out.append((title, int(b.get("line") or ln), old or "空", got,
+                        "种族指称:" + used))
+    return out
+
+
+def _sex_word_step(spec, name):
+    """性别一致性：场景里只有一个性别、且与真名性别相冲 → 不并。
+
+    用户 12-16：「性别和年龄有的时候会变化，也不至于完全迷失」——所以性别
+    只作否决条件、不作正向证据；场景里性别含混（都出现过）时不禁。
+    """
+    sexes = set(spec.get("sex") or ())
+    ns = _sex_word(name)
+    if len(sexes) == 1 and ns and ns not in sexes:
+        return False
+    return True
+
+
+# 原文真实写出的外貌支点短语（不是我们拆的单字）。
+# 用户 12-16：支点是原文里真出现的那几个字——「银白色长发」——之后后文出现
+# 「银白色长发的少年」，同一个支点 + 不同年龄词，就是同一个人。**不能只看
+# 单句**，要全场景跨章地看。
+_ANCHOR_PHRASE = re.compile(
+    r"(?:银白色|银色|银发|金色|金发|黑色|黑发|白色|白发|红色|红发|紫色|紫色|"
+    r"碧色|碧绿|翠绿|灰白)"
+    r"(?:的)?"
+    r"(?:微卷|华丽|托地|长|秀|短)?"
+    r"(?:长发|秀发|发丝|短发|头发)")
+
+
+def _sentence_hits(hair, age, paras):
+    """原文里同时含毛发单元与年龄单元的句子。"""
+    out = []
+    for p in paras:
+        t = p.get("action_text")
+        if t is None:
+            t = p.get("clean") or p.get("text") or ""
+        if not t:
+            continue
+        if any(h in t for h in hair) and any(a in t for a in age):
+            out.append(t)
+    return out
+
+
+# 原文用来「点明身份」的关系句：`这是一只高等精灵！`、`他是一名法师`、`是一位圣女`。
+_IDENT_RACE = ("高等精灵", "木精灵", "精灵", "兽人", "矮人", "龙", "银龙",
+               "黑龙", "红龙", "人类", "魔族", "吸血鬼", "天使")
+# 量词必须整体可选、且允许两个字（「一只」「一名」）：旧写法只允许一个字符，
+# `这是一只高等精灵` 会抽出 `只高等精灵`，拿这个串去原文匹配命中 0 次。
+_IDENT_DECL = re.compile(
+    r"(?:这|那)(?:是|就是)\s*"
+    r"(?:(?:一|两|三|几|数|半)(?:个|位|名|只|种|条|头|群)?|个|位|名|只|种|群)?\s*"
+    r"([一-龥]{2,6})"
+    r"|(?:一|两|三|几|数)(?:个|位|名|只|种|条|头)\s*(%s)" % "|".join(_IDENT_RACE))
+
+
+def _is_identity_word(n):
+    """这个名字是不是纯粹的种族/身份词（高等精灵、女巫、精灵少女…）。
+
+    这类词不是某个人的名字，是描述。它们跟真名抢票会把结论带偏
+    （`银发高等精灵少女梅薇丝` 一句里两者同现）。
+    """
+    s = str(n or "")
+    if not s:
+        return False
+    for w in _IDENT_RACE:
+        if s == w or s.endswith(w) or s.startswith(w):
+            return True
+    return s in ("精灵少女", "高等精灵少女", "精灵先生", "司祭少年")
+
+
+def _is_pure_hair(n):
+    """「银发」「金发」「黑发」这种**纯毛发词**不是人名，只是描写。
+
+    实测：它跟「银白色长发」同句出现 11 次，票数比任何真名都高，
+    若不排除，整条特征链会并给一个根本不是角色的词。
+    """
+    s = str(n or "")
+    if not s or s[-1:] != "发":
+        return False
+    # `银发`/`金发`/`银白发`/`乌黑发` 这类纯毛发词；`白发` 不再单列——
+    # 它现在也由 _hair_phrases 精确判定，不会被当成别人的 `银白`。
+    return s[:-1] in _hair_name_value(s + "x") or (
+        s[:1] in _FEAT_HAIR and len(s) <= 4)
+
+
+def _scene_identity_words(feat, result, paras):
+    """特征块邻近叙述里点明的身份词（用来桥接「特征→身份→真名」）。"""
+    words = set()
+    # 找到这个特征块的所有行号
+    rows = []
+    for ch in ((result or {}).get("chapters") or {}).values():
+        for ln, b in (ch.get("blocks") or {}).items():
+            if feat in (str(b.get("pred") or ""), str(b.get("suggest") or "")):
+                try:
+                    rows.append(int(ln))
+                except Exception:
+                    pass
+    if not rows:
+        return words
+    # 把行号映射段落下标，取前后 4 段
+    idx = {}
+    for i, p in enumerate(paras or []):
+        try:
+            idx[int(p.get("line") or 0)] = i
+        except Exception:
+            pass
+    for ln in rows:
+        i = idx.get(ln)
+        if i is None:
+            continue
+        for p in (paras[max(0, i - 4):i + 5] or []):
+            t = p.get("action_text")
+            if t is None:
+                t = p.get("clean") or p.get("text") or ""
+            for m in _IDENT_DECL.finditer(t or ""):
+                w = m.group(1) or m.group(2) or ""
+                if 2 <= len(w) <= 6:
+                    words.add(w)
+    return words
+
+
+def _anchor_re(hair):
+    """毛发单元（原文整段色值）→ 原文支点正则，**精确相等**，不拆单字。
+
+    用户 12-16 两次点破：
+      ① 旧写法把发名词锁死成「长发」，于是「银白色的秀发」整片漏掉；
+      ② 旧写法拿单字拼交替式，「银红色长发」会命中别人身上的「银白色长发」，
+         「白发男子」也会命中「银白色长发」——因为「白」被当成了「银白」的
+         一部分。用户当场问：「那如果出现个银红色的头发的人，你怎么搞？」
+
+    现在每个单元是一个**原文色值**（`银白` / `金` / `灰白`），正则要求
+    「色值 + 可选色/的 + 发名词」，色值必须整体出现，所以 `银` 不会命中
+    `银白色`，`银红` 不会命中 `银白`。缩写（银发 ↔ 银白色长发）不在这里
+    做，交给档案层：同一角色两条写法都出现过，档案里就同时存着两个值。
+    """
+    if not hair:
+        return None
+    pats = []
+    for h in hair:
+        h2 = re.escape(h)
+        # 负向断言：色值前面**不能再有颜色字**。否则 `白` 会在「银白色长发」
+        # 里被匹配到，`白` 就只能对「白的发」「白发」，对不上「银白」——
+        # 这正是用户指出的错误（「如果出现个银红色头发的人，你怎么搞」）。
+        pats.append(
+            r"(?<![%s])(%s)(?:色)?(?:的)?(?:%s)?(?:%s)"
+            % ("".join(_FEAT_HAIR), h2, _HAIR_MOD, _HAIR_NOUN))
+    return re.compile("|".join(pats))
+
+
+def _anchor_of(feat, paras, corpus):
+    """特征名的原文支点正则。「银发少年」→ 能匹配原文「银白色长发／银发」的式子。"""
+    hair, _age = _feature_units(feat)
+    return _anchor_re(hair)
+
+
+def _scene_ages(feat):
+    """特征名的年龄词（按原文实际写法）。「少年」原文有「小男孩」这种写法，
+    要一并算；都是同一个人在不同段落的描述。"""
+    _hair, age = _feature_units(feat)
+    out = set(age)
+    if "少年" in age:
+        # 原文常写「小男孩」「小男」「男孩」——都指同一个未成年男性，
+        # 不能因为这一句写「少年」、那一句写「小男孩」就当成两个人。
+        out |= {"小男孩", "小男", "男孩", "少年"}
+    if "少女" in age:
+        out |= {"少女", "小女孩", "萝莉", "女孩", "姑娘"}
+    return out
+
+
+# 身份特征（链的第 3 步）：原文会直接点明某个角色的种族/身份。
+# 用户 12-16 的链：银白色长发的少女 →（同一头白发又写成少年/男孩）
+#   →「这是一只高等精灵！」补上身份 → 之后用「高等精灵少女」继续指代
+#   → 直到 L13187「银发高等精灵少女梅薇丝」收口到真名。
+# 这一步不能用「精灵」这种宽词：实测「精灵」在全书紧邻 11 个不同真名
+# （大祭司 46、卡米尔 15…），拿它当身份会立刻误并。**只用精确写法**
+# 「高等精灵」——它全书紧邻的真名只有一个：梅薇丝。
+_IDENT_TIGHT = ("高等精灵",)
+
+
+def _tight_identities(txts, inbook, ages, hair=()):
+    """从原文找出与这批年龄词**紧邻**出现的精确身份词，返回集合。
+
+    紧邻 = 身份词前后 10 字窗口内出现年龄词，**且**出现本次的毛发根
+    （银/金/黑）。毛发根这一条是必须的：实测「金发少女」的段落里也能
+    扫到「高等精灵」，但那句写的是「银发高等精灵少女梅薇丝」，是别人。
+    不加毛发根限定，金发就会被并到梅薇丝（实测已发生）。
+    """
+    found = set()
+    for t in txts:
+        for w in _IDENT_TIGHT:
+            if w not in t:
+                continue
+            for m in re.finditer(re.escape(w), t):
+                win = t[max(0, m.start() - 10):m.end() + 10]
+                if not any(a and a in win for a in ages):
+                    continue
+                if hair and not any(h in win for h in hair):
+                    continue
+                found.add(w)
+                break
+    return found
+
+
+# ============= 角色外貌特征档案（用户 12-16 提议，纯规则） =============
+# 用户原话：「有必要多一个临时存储的值，就是角色的各种外貌特征，发色、
+# 肤色、脸型等等，这样可以结合身份、种族等等做综合判断…如果角色真名没有
+# 出现，就能把特征+身份作为角色名」。
+#
+# 为什么必须这样：实测「高等精灵」全书 20+ 处，第 5/9 章说的是一族精灵、
+# 第 106 章拿去跟木精灵对比、第 23/24/28 章说那个失踪的「怪物」、第 124/126
+# 章才是梅薇丝。**任何单一维度都会被别的角色串味**，必须多维度同时累积。
+#
+# 特征维度（每章累积，只增不减——用户 12-16 明确要求「不能把特征丢掉」）：
+#   毛色   银/金/黑/白/红…（原文写法：银白色长发、银发、银白色秀发）
+#   年龄   少年/少女/男孩/女孩/小男娘/萝莉
+#   种族   高等精灵/木精灵/银龙/兽人…
+#   身份   圣女/魔女/女巫/主母…
+_FEAT_KEYS = ("hair", "age", "race", "role")
+
+# 种族/民族词表。米糕哥 12-17：种族是「不能改变的特指」——玄幻书里是物种
+# （高等精灵/银龙），都市书里是民族（盎格鲁撒克逊人/大和民族）。
+#
+# 三层来源，按「越窄越准」合并：
+#   ① 内置常量（下面这串）—— 本书已实测的词，也是词表文件缺失时的兜底；
+#   ② engine/race_terms.json —— 跨题材全表（玄幻/仙侠/都市/科幻四域）；
+#   ③ 本书词表 role_book_terms —— 由 ①② 做模板，从这本的正文里发现的族名。
+# 静态表先兜住、动态发现补长尾。两者不冲突：匹配一律要求「种族词与真名
+# **严格相邻**」，所以词表再大也只会在原文真写了「半精灵卡米尔」时才生效。
+#
+# 集合族称（巨龙/泰坦/人类/精灵）**故意不放**：它们是群体的统称，写「巨龙灵魂」
+# 「人类的国王」时后面跟的常是普通名词而非真名，加进来会命中「巨龙灵魂」
+# （实测把普通名词"灵魂"挂成巨龙族）。要判定「某人是什么物种」，原文一定
+# 写具体族称（银龙/高等精灵）。
+_RACE_BUILTIN = ("高等精灵", "木精灵", "银龙", "黑龙", "红龙", "龙巫妖",
+                 "兽人", "矮人", "灰矮人", "吸血鬼", "魔族", "巫妖",
+                 "龙飨巫妖", "暗精灵", "血精灵", "半精灵", "半兽人", "龙人",
+                 "龙族", "人族", "亡灵", "天使", "恶魔", "神族", "海族",
+                 "羽人", "猫人", "狼人", "巨人")
+_RACE_JSON = None
+
+
+# 族称后缀：词干后可以自由附加，指的都是同一种族
+#   「华夏人」「华夏民族」「华夏族」「华夏裔」——用户 12-17：「华夏人」与
+#   「华夏民族」是同一种族，词表不该存固定全称，应存词干、后缀按需匹配。
+#   这跟「银发 ⊂ 银白色长发」的缩写是同一个道理。
+#   「裔」「种」两类不能跟「族」互换，所以单列，允许「华裔」「白种人」。
+_RACE_SUFFIX = "人|民族|族|裔|种"
+
+
+def _race_terms(stem_only=False):
+    """全部族称，按词长降序（长的先匹配，「高等精灵」不能被「精灵」截走）。
+
+    stem_only=True 返回**词干集**（`华夏` 也算族称）——只用于「族称与真名
+    严格相邻」的匹配，因为那里要求原文真写了「华夏人卡米尔」才生效。
+
+    stem_only=False 返回**完整族称集**（`华夏人`/`华夏民族`/`银龙`，**不含**
+    裸词干 `华夏`/`凯尔特`）——用于排除真名与特征向量这些纯子串匹配。
+    为什么必须分开：实测本书里 `凯尔特` 是**真人名**（卡文迪许家的儿子，
+    基线 235 次）。裸词干进了完整集，`_looks_like_real_name('凯尔特')`
+    会返回 False，真人被踢出角色名单。
+
+    读不到文件就只用内置常量：词表缺失绝不能挡住判定。
+    """
+    global _RACE_JSON
+    if _RACE_JSON is None:
+        full, stem = set(_RACE_BUILTIN), set(_RACE_BUILTIN)
+        try:
+            import io as _io
+            import os as _os
+            p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__))
+                              or ".", "race_terms.json")
+            if _os.path.exists(p):
+                import json as _json
+                d = _json.load(_io.open(p, encoding="utf-8"))
+                for k, v in d.items():
+                    if k.startswith("_") or not isinstance(v, list):
+                        continue
+                    words = [str(x).strip() for x in v if str(x).strip()]
+                    if k.endswith("_stem"):
+                        # 词干域：裸词干只进词干集；展开成完整族称再进完整集
+                        for w in words:
+                            stem.add(w)
+                            for suf in _RACE_SUFFIX.split("|"):
+                                full.add(w + suf)
+                    else:
+                        full |= set(words)
+                        stem |= set(words)
+        except Exception:
+            pass                        # 读失败：静默退回内置，不中断判定
+        # 只留 2 字以上：单字（人/妖/魔/龙）会把真名里的常用字当成族称
+        _RACE_JSON = {
+            "full": tuple(sorted((w for w in full if len(w) >= 2),
+                                 key=lambda w: (-len(w), w))),
+            "stem": tuple(sorted((w for w in stem if len(w) >= 2),
+                                 key=lambda w: (-len(w), w))),
+        }
+    return _RACE_JSON["stem" if stem_only else "full"]
+
+
+_RACE_STRICT = _race_terms()            # 完整族称集：排除真名 / 特征向量
+_RACE_STEM = _race_terms(stem_only=True)  # 词干集：族称与真名严格相邻
+_ROLE_WORD = ("圣女", "魔女", "女巫", "牧师", "法师", "骑士")
+
+# 种族词后面的年龄/性别修饰，允许夹在「种族」与「真名」之间：
+#   「高等精灵少女梅薇丝」「银龙伊格妮丝」「银龙亚摩斯」
+_RACE_MID = "少女|少年|男子|女子|女孩|男孩|娘|小姐|大人"
+# 种族指称的敬称/身份后缀（用户 12-17 批准：称谓按核心词 + 可选敬称匹配）
+_RACE_HONOR = ("小姐", "大人", "殿下", "阁下", "陛下", "女士", "少女", "少年",
+               "娘")
+_HONOR_F = ("小姐", "女士", "少女", "娘")
+_HONOR_M = ("少年",)
+
+
+def _hair_match(a, b):
+    """两个色值是否构成「缩写关系」：同首字，且短的是长的前缀。
+
+    这是从正文推出来的规律，不是预先写死的对照表：
+      `银`  ⊂ `银白`  → 缩写（「银发」就是「银白色长发」的简称）  ✓
+      `银红` vs `银白` → 互不为前缀，是两个人                      ✗
+      `白`  vs `银白`  → 首字不同，`白` 不是 `银白` 的缩写          ✗
+      `灰`  ⊂ `灰白`、`乌` ⊂ `乌黑`                              ✓
+    用户 12-16：「银发和银白色长发，一定程度上可以当成缩写；你怕出现银发
+    无法匹配，就应该认真考虑怎么缩写，而不是单独匹配颜色字」。
+    """
+    a, b = str(a or ""), str(b or "")
+    if not a or not b:
+        return False
+    if a[:1] != b[:1]:
+        return False
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    return long_.startswith(short)
+
+
+def _feat_vec(text, roots=None):
+    """从一段原文抽出特征向量；给定 roots 时只保留这个毛色族（缩写也认）。"""
+    v = {}
+    ph = _hair_phrases(text)
+    if roots:
+        got = tuple(sorted(p for p in ph
+                           if any(_hair_match(p, r) for r in roots)))
+        if not got:
+            return v                    # 这段没有这个色值的毛发描写
+        v["hair"] = got                 # 存的是**原文实际写法**，不是 roots
+    elif ph:
+        v["hair"] = tuple(sorted(ph))
+    age = set(a for a in _FEAT_AGE if a in text)
+    if age:
+        v["age"] = tuple(sorted(age))
+    race = set(r for r in _RACE_STRICT if r in text)
+    if race:
+        v["race"] = tuple(sorted(race))
+    role = set(r for r in _ROLE_WORD if r in text)
+    if role:
+        v["role"] = tuple(sorted(role))
+    return v
+
+
+def _feat_merge(a, b):
+    """累积：每个维度取并集，**不覆盖、不丢**（用户 12-16 明确要求）。"""
+    out = dict(a)
+    for k in _FEAT_KEYS:
+        if k in b:
+            out[k] = tuple(sorted(set(out.get(k, ())) | set(b[k])))
+    return out
+
+
+def _vec_score(need, vec, owners=None):
+    """need 的每一维都要在 vec 里（且不矛盾）才算命中，返回命中维数。
+
+    hair 维度按**缩写关系**比较（`银` ↔ `银白` 算同一个人的两种写法），
+    其余维度按集合交集比较。
+
+    独占度（用户 12-16 的判据）：只靠色值定身份时，要求该色值在全书**只有
+    一个真名在用**（`银白`=梅薇丝独占）。金/黑这类多角色共用的常见色，
+    仅有 hair 一维时直接判不成立——这正是「金发男子」「黑发女子」并错的
+    原因，也是「银发老者」必须再加年龄的原因。
+
+    用户 12-17 定的维度优先级（这是判据的核心，不是各维一律并集）：
+      · **种族**：龙娘不可能变精灵 → **互斥硬否决**，双方都有种族且对不上
+        就直接不是同一个人。实测这一条能拦住「192 章银龙娘被并给梅薇丝」。
+      · **身份**：人有多个身份（圣女/魔女/女巫）→ 软匹配，命中加分。
+      · **外貌**：可以伪装 → 软匹配，命中加分（毛色仍按缩写族）。
+      · **年龄/性别**：也会变 → 软匹配，命中加分。
+    并且这套判据**只在没有真名时**使用；一旦有了真名，就按真名判，不再走这里。
+    """
+    n = 0
+    for k in _FEAT_KEYS:
+        if k not in need:
+            continue
+        if k == "race":
+            # 硬否决：双方都有种族信息却对不上 → 不是同一个人。
+            # 只有一方没提种族时不否决（原文没写不等于不是）。
+            if k in vec and not set(need[k]) & set(vec[k]):
+                return -1
+            if k in vec:
+                n += 1
+            continue
+        if k not in vec:
+            if k in ("hair", "age"):
+                return -1                # 毛发/年龄缺失 = 认不出这个人
+            continue                     # 身份/性别可缺，不否决
+        if k == "hair":
+            if not any(_hair_match(a, b)
+                       for a in need[k] for b in vec[k]):
+                return -1
+        elif not set(need[k]) & set(vec[k]):
+            return -1                    # 维度对不上 = 不是同一个人
+        n += 1
+    if n == 1 and "hair" in need and owners is not None:
+        if not all(_hair_exclusive(c, owners) for c in need["hair"]):
+            return -1                    # 常见色单用 = 没有区分力
+    return n
+
+
+def feature_identities(data, result, table=None, names=None):
+    """特征指称 → 真名：{特征名: (真名, 理由)}，只用原文与已判结果，不调模型。
+
+    证据链（用户 12-16 定的口径，全部是字面证据、跨章）：
+
+      「银发少年」
+        → 支点：原文真写过的「银白色长发」（_anchor_of）
+        → 后文另处写成「银白色长发的少女／小男孩」，同支点不同年龄词 = 同一人
+        → 这些句子若同句出现真名，就是答案：`从洞窟跑出来的银发高等精灵
+          少女梅薇丝`、`名为梅薇丝的银发碧眸的少女`
+        → 中间还有身份词桥：特征块邻近叙述 `这是一只高等精灵！`，
+          用它去找「支点 + 身份词 + 真名」同句的原文
+
+    绝不拿「邻近块说话人」当证据（12-16 首版那么写过，银发少年前后全是
+    德亚——他是叙述者——于是并成了德亚，完全错误）。
+    """
+    out = {}
+    if not data or not result:
+        return out
+    inbook = set(names or ())
+    if not inbook:
+        return out
+    paras = [p for ch in (data.get("chapters") or [])
+             for p in ch.get("paragraphs") or []]
+    corpus = _corpus_text(data)
+    txts = []
+    for p in paras:
+        t = p.get("action_text")
+        if t is None:
+            t = p.get("clean") or p.get("text") or ""
+        if t:
+            txts.append(t)
+    # 段落 → 章标题。同章分段共现要按章分组，句级共现是跨章的。
+    para_ch = []
+    for ch in (data.get("chapters") or []):
+        for _p in ch.get("paragraphs") or []:
+            para_ch.append(ch.get("title") or "")
+    # 特征块所出现的章：特征名是在哪几章被判出来的。
+    feat_ch = {}
+    for title, ch in ((result or {}).get("chapters") or {}).items():
+        for b in (ch.get("blocks") or {}).values():
+            for f in ("pred", "suggest"):
+                v = str(b.get(f) or "").strip()
+                if v and v not in ("未定", "系统"):
+                    feat_ch.setdefault(v, set()).add(title)
+    for feat in inbook:
+        hair, age = _feature_units(feat)
+        if not hair or not age:
+            continue
+        # 注意：**不能**因为「原文连写过这个叫法」就跳过。旧写法有这一条，
+        # 实测把「银发少女」整个挡掉了——原文 L1745 只连写过 1 次
+        # 「这个银发少女」，它照样是梅薇丝。连写与否只影响它算不算生造，
+        # 不影响它要不要并到真名。
+        anchor = _anchor_of(feat, paras, corpus)
+        if not anchor:
+            continue
+        ages = _scene_ages(feat)
+        hits = {}
+        # 证据 0：**同章跨段落共现**（最近、最强的证据）。
+        #    用户 12-16：「你获取的依据，应该是整个场景，要跨章节了，而不是
+        #    一直纠结在单章节的最后那部分。」反过来也成立：**同一个场景内部**
+        #    的跨段落也必须算——支点写在一段、年龄词写在另一段，仍是同一个人。
+        #    实测本书第 33 章 L2760「那一头…的银白色秀发再次滋长」写主角，
+        #    同章 L2772「美丽的不似凡尘的少女下令道」也是她；真值这一章
+        #    L2754/2758/2768/2770/2772 说话人全是「梅薇丝」。旧判据只做句级
+        #    共现，把这一整章漏掉，33 章的主要角色就落成了「龙套（女）」。
+        #    做法：在特征块出现的章里，若「含支点的段落」与「含年龄词的段落」
+        #    同时存在，且该章有某个在册名被段落**直接点名**，就把这一章记给
+        #    那个名字（按点名次数排序）。
+        my_chs = feat_ch.get(feat) or set()
+        for title in my_chs:
+            seg_hit, seg_age = [], []
+            for i, _t in enumerate(txts):
+                if not para_ch or i >= len(para_ch) or para_ch[i] != title:
+                    continue
+                if anchor.search(_t):
+                    seg_hit.append(i)
+                if any(a in _t for a in ages):
+                    seg_age.append(i)
+            if not seg_hit or not seg_age:
+                continue
+            # 同章里被直接点名的在册名（排除描述性特征名与身份词）
+            named_here = {}
+            for n in inbook:
+                if n == feat or len(n) < 2:
+                    continue
+                if _feature_units(n)[0] and _feature_units(n)[1]:
+                    continue
+                if _is_pure_hair(n) or _is_identity_word(n):
+                    continue
+                for i in seg_hit + seg_age:
+                    if n in txts[i]:
+                        named_here[n] = named_here.get(n, 0) + 1
+            if len(named_here) == 1:
+                nm = next(iter(named_here))
+                hits[nm] = hits.get(nm, 0) + 5     # 同章直证，权重高于跨章票
+        # 证据 A：**同句共现 + 特征向量累积**（用户 12-16 提议的特征档案）。
+        #    旧写法只看「支点 + 真名同句」，维度太少：实测「金发少女」也会
+        #    扫到「银发高等精灵少女梅薇丝」那一句，因为姓氏相同不代表同一人。
+        #    现在改成：句子里必须同时有（原文支点写法）+（真名），并且把这一
+        #    句抽出的特征向量**累积到该真名的档案**里。档案按维度打分，最后
+        #    谁的特征覆盖得最全就归谁——这样毛色、年龄、种族、身份四个维度
+        #    都参与判断，而不是只看一个词在不在。
+        #    用户原话：「不能多词演化合并的时候，把特征丢掉」——所以
+        #    `_feat_merge` 只做并集，任何一次出现都不会覆盖掉前面累积的特征。
+        feat_hits = {}
+        for t in txts:
+            if not anchor.search(t):
+                continue
+            base = _feat_vec(t, hair)        # 本句特征，毛色已锁死
+            for n in inbook:
+                if n == feat or len(n) < 2 or n not in t:
+                    continue
+                if _feature_units(n)[0] and _feature_units(n)[1]:
+                    continue         # 真名本身也得是实体（不是另一个特征名）
+                if _is_pure_hair(n) or _is_identity_word(n):
+                    continue         # 「银发」「高等精灵」不是人名，不抢票
+                hits[n] = hits.get(n, 0) + 1
+                feat_hits[n] = _feat_merge(feat_hits.get(n, {}), base)
+        need = _feat_vec(" ".join(ages), None)
+        need.pop("hair", None)
+        need["hair"] = tuple(hair)
+        for n in hits:
+            if n in feat_hits:
+                sc = _vec_score(need, feat_hits[n])
+                if sc >= 2:
+                    hits[n] += sc            # 维度覆盖越多越可信
+        # 时序过滤：「特征块先出现、真名后露出」才是合法的跨章合并。
+        #    实测「金发男子」6 个块全在第 45 章，同句共现把阿尔弗雷德靠
+        #    L21863「与阿尔弗雷德长相相似的中年男子」堆到最高分——但那是
+        #    另一个中年男人，而且阿尔弗雷德在第 110/186 章早就点过名。
+        #    真名首现**早于**特征块首现的，说明不是「后来才露出真名」，
+        #    而是两条独立的线，排除。
+        #    银发少年相反：块在第 20 章，梅薇丝首现第 124 章 → 后露真名，
+        #    合法，保留。
+        my_chs = feat_ch.get(feat) or set()
+        if my_chs and para_ch:
+            chnum = {t: i for i, t in enumerate(
+                sorted(set(para_ch), key=lambda x: para_ch.index(x)))}
+            first_feat = min([chnum.get(x, 10 ** 9) for x in my_chs] or [10 ** 9])
+            keep = {}
+            for n, v in hits.items():
+                first_n = None
+                for i, t in enumerate(txts):
+                    if n in t:
+                        first_n = chnum.get(para_ch[i], 10 ** 9)
+                        break
+                if first_n is not None and first_n < first_feat:
+                    continue                 # 真名早于特征块 → 不是同一条线
+                keep[n] = v
+            hits = keep
+        # 证据 B：身份特征收口（链的第 3→4→5 步）。
+        #    用户 12-16：「中间因为说她是高等精灵，再加上一道身份特征精灵，
+        #    这就逐渐有了判断依据」。做法：先确认这批年龄词在原文里跟哪个
+        #    **精确身份词**紧邻（_tight_identities，只用「高等精灵」），
+        #    再用「身份词 + 真名紧邻」收口。
+        #    实测：`高等精灵` 在全书紧邻的真名只有一个——L13187
+        #    「从洞窟跑出来的银发高等精灵少女梅薇丝」。所以这条链的终点是
+        #    确定的，不需要拿「银发少年」这种伪词去硬对「银白色秀发」。
+        ids_here = _tight_identities(txts, inbook, ages, hair)
+        if ids_here:
+            for t in txts:
+                for w in ids_here:
+                    if w not in t:
+                        continue
+                    # 收口句必须同时带着本次毛发根，否则就是别人的句子。
+                    for m in re.finditer(re.escape(w), t):
+                        win = t[max(0, m.start() - 10):m.end() + 10]
+                        if not any(h in win for h in hair):
+                            continue
+                        for n in inbook:
+                            if n == feat or len(n) < 2 or n not in win:
+                                continue
+                            if _feature_units(n)[0] and _feature_units(n)[1]:
+                                continue
+                            if _is_pure_hair(n) or _is_identity_word(n):
+                                continue
+                            hits[n] = hits.get(n, 0) + 3   # 身份收口，权重高
+        if not hits:
+            continue
+        # 性别冲突 → **主票是异性就不并**，而不是「滤掉异性候选人再选剩下的」。
+        # 实测（用户 12-16 当场质疑）：「黑发男子」的票全来自写「黑发女子」
+        # 的句子——第八十七章 L7778「一位有着一头黑色长发…的女子」是指
+        # 伊莎玛拉（「女子」），而 L7776「一位男子」是被俘的追杀者（真值
+        # 说话人「被俘追杀者」）。「黑发」属于旁边那个女子，被错按到了男子
+        # 头上——这个特征名本身就不成立。旧写法先滤掉伊莎玛拉，再把剩下
+        # 的拉弥娅选出来，等于用一个错误的过滤强行凑出答案，比不并更坏。
+        # 只看**主票**：顺带同句出现的「女巫」「卡拉」不算冲突证据
+        # （实测「银发少年」一句里就有「一位女巫的死亡」，那是另一个实体）。
+        fs = _sex_word(feat)
+        if fs and hits:
+            top = max(hits.values())
+            lead = [n for n, v in hits.items() if v == top]
+            if lead and all(_sex_word(n) and _sex_word(n) != fs for n in lead):
+                continue
+        if not hits:
+            continue
+        ranked = sorted(hits.items(), key=lambda x: -x[1])
+        best, cnt = ranked[0]
+        # 唯一性：第二名证据超过第一名的一半，说明这组特征指向不止一个人，
+        # 不并（「银白色长发的少女」在 105 章指的是梵妮，那种就要留给模型）。
+        if len(ranked) > 1 and ranked[1][1] * 2 > cnt:
+            continue
+        # 票数门槛：1-2 票是**巧合级**证据。实测「黑发男子」靠 2:1 过了唯一性，
+        # 但两票都来自不同章节里的女性；「金发」三条各 2 票全是噪点。
+        # 正例（银发少女/少年 10:1）远高于门槛，门槛只砍边际案例。
+        if cnt < 3:
+            continue
+        out[feat] = (best, "特征指称")
+    return out
 
 
 # ======================= 原文错字／异写 =======================
@@ -1902,6 +3250,55 @@ def resolve(result, data, table=None, save=False, structural=True,
     """
     table = table or Table(None)
     stats = {"bound": 0, "kept": 0, "blocked": 0, "user": 0}
+    # 特征指称 → 真名（「银发少年」→「梅薇丝」）。这条必须排在结构归一之前：
+    # 它靠原文支点（银白色的长发/秀发）与真名同句共现，属于纯字面证据，
+    # 与结构归一互不依赖；先做完，后面的 cast 去重才是一次性的。
+    # 用户 12-16：特征指称不是生造——角色事实存在，只是原文没连写。
+    try:
+        cnt0 = {}
+        for ch in ((result or {}).get("chapters") or {}).values():
+            for b in (ch.get("blocks") or {}).values():
+                for k in ("pred", "suggest"):
+                    n = b.get(k)
+                    if n and n not in ("未定", "系统"):
+                        cnt0[n] = cnt0.get(n, 0) + 1
+        feat = feature_identities(data, result, table, names=set(cnt0))
+        n_feat = 0
+        for a, (b, why) in feat.items():
+            if table.bind(a, b, why=why, src="auto_feat"):
+                n_feat += 1
+        if n_feat:
+            stats["feat_ident"] = n_feat
+        # 场景角色特指：细胞级。上面按「特征名」并，这里按**场景特指**并，
+        # 补的是另一种缺口——块本身没名字（未定/龙套），特征是写在**别的
+        # 段落**里的。实测 33 章那 4 个被误判成拉弥娅的块，候选集里根本没
+        # 有梅薇丝，模型无从选择；这批只能靠场景特指收口。
+        sc = scene_spec_identities(data, result, names=set(cnt0))
+        if sc:
+            stats["scene_spec"] = len(sc)
+            stats["scene_spec_rows"] = [(t, ln, o, nn)
+                                        for t, ln, o, nn, _w in sc[:20]]
+    except Exception as e:
+        stats["feat_ident_error"] = str(e)[:80]
+    # 种族指称单独一层（可单独关掉，用于 A/B 隔离）：
+    # MIGAO_NO_RACE_REF=1 关闭。种族首次锁定后，「银龙娘」「银龙小姐」
+    # 「高等精灵少女」直接指向那个真名。用户 12-17 定的规则——种族是不能
+    # 改变的特指，所以它能长期当指称；只在种族档案唯一时才用。
+    if os.environ.get("MIGAO_NO_RACE_REF") != "1":
+        try:
+            cnt1 = {}
+            for ch in ((result or {}).get("chapters") or {}).values():
+                for b in (ch.get("blocks") or {}).values():
+                    for k in ("pred", "suggest"):
+                        n = b.get(k)
+                        if n and n not in ("未定", "系统"):
+                            cnt1[n] = cnt1.get(n, 0) + 1
+            rr = race_identity_apply(data, result, names=set(cnt1))
+            if rr:
+                stats["race_ref"] = len(rr)
+                stats["race_ref_rows"] = rr[:20]
+        except Exception as e:
+            stats["race_ref_error"] = str(e)[:80]
     if structural:
         stats["structural"] = len(bind_structural(result, table, data=data))
     if variants:

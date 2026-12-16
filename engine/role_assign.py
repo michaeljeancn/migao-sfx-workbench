@@ -2249,15 +2249,25 @@ def _title_gender(word):
     return ""
 
 
+# 裸身份词里「指多人但台词/章数满足并行条件②」的，需要拆成序号专指。
+# 由 _demote_bare_titles 填，收口时按场景内次序编号（海盗1/海盗2/…）。
+_SPLIT_BARE = {}
+
+
 def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
                         data=None):
-    """纯身份词当角色名 → 三条判据不齐就落龙套。
+    """纯身份词当角色名 → **两条并行判据都不成立**才落龙套。
 
-    用户 12-13 原话：「专指 + 对白>5句 + 出场>1章，缺一即龙套」。三条都是
-    **可数的**，所以这一层不需要模型、也不需要猜：
-      · 专指：该词在本书的台词只归到它自己（不与其他具体人名混用）；
-      · 对白 >5 句；
-      · 出场 >1 章。
+    用户 2026-12-16 当面纠正（此前我把这条记反了，代码也按错的实现了）：
+    保留判据是**两条并行条件**，满足**任意一条**即保留为正式角色：
+      ① 专指：该词在本书只指同一个实体（台账 titled_claims 能证明）；
+      ② （对白 >5 句 且 出场 >1 章）：两条同时满足。
+    不是「缺一即龙套」。专指本身就是独立的保留理由，不需要再凑台词数。
+
+    保留后要做**整合**（实体+头衔）：`国王`→`苏赛塔尼国王`、
+    `教母`→`众生之母教会教母`。归不了实体但满足②的，用序号构造专指
+    （`海盗1`/`海盗2`），不要并成一个桶。
+
     掉下来的行不改 pred 的具体文本，而是标一个 `lobby` 让 _collapse_lobby
     按性别归桶——保住「这一句确实有人说话」，同时不再冒充一个角色。
 
@@ -2270,6 +2280,7 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
     实测侵蚀游戏 6 个匿名头衔块全被随机判成「女」，真值全男。
     """
     ident = _ident_words()
+    _SPLIT_BARE.clear()                    # 模块级：每次调用重新算
     lines, chs, gens = {}, {}, {}
     for title, ch in (result or {}).items():
         for b in (ch.get("blocks") or {}).values():
@@ -2319,12 +2330,21 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
         amb, uniq_t = set(), set()
 
     for w in list(lines):
+        # 两条并行判据，满足任一条即保留：
+        #   ① 专指（台账只指一人）；② 对白>5 且 出场>1章
         if w in amb:
-            pass                         # 台账证明指多人：落龙套，不 continue
+            # 台账说这个词指 >=2 个人。即使满足②，**也不能整词保留**：
+            # 保留整词等于宣布「银龙只有一个人」，实测直接把 41 块塞给
+            # 银龙，张冠李戴 627→1145（12-16 我自己引入的回归）。
+            # 正确做法是拆成序号专指（银龙1/银龙2…），一事一算；
+            # 拆分在下面按块做，不走 continue。
+            _SPLIT_BARE[w] = True
+            if stats is not None:
+                stats["bare_split"] = stats.get("bare_split", 0) + 1
         elif w in uniq_t:
-            continue                     # 台账证明只指一个人：身份本身是固定角色
+            continue                     # ① 成立即保留（专指本身就是理由）
         elif lines[w] > 5 and len(chs.get(w, ())) > 1:
-            continue                     # 台账没判过：退回原三条判据
+            continue                     # ② 成立即保留（整合成实体+头衔）
         for title, ch in (result or {}).items():
             chp = paras_map.get(title) or []
             ix_of = {}
@@ -2334,6 +2354,21 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
                     if str((e or {}).get("name") or "") != w]
             if len(cast) != len(ch.get("cast") or []):
                 ch["cast"] = cast
+            if _SPLIT_BARE.get(w):
+                # 指多人的身份词：按**场景内次序**拆成「银龙1/银龙2」，
+                # 不整词保留、也不整词落龙套。修的是 12-16 我引入的回归：
+                # 整词保留会让 41 块都判给同一个「银龙」。
+                seq = _scene_ordinals(chp, ch.get("blocks") or {})
+                for b in (ch.get("blocks") or {}).values():
+                    for k in ("pred", "suggest"):
+                        v = str(b.get(k) or "")
+                        if v != w:
+                            continue
+                        ix = seq.get(v)
+                        nm = "%s%d" % (w, ix) if ix else w
+                        b[k] = nm
+                        ch.setdefault("cast", [])
+                        ch["cast"].append({"name": nm})
             for b in (ch.get("blocks") or {}).values():
                 for k in ("pred", "suggest"):
                     if str(b.get(k) or "") == w:
@@ -3897,9 +3932,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         # 纯文本路径：层级要按判定后的真实台词数/出场章数重算一遍，
         # 发现阶段那点数只是句法证据的计数，不是最终的口径。
         relevel({"chapters": result}, len(data["chapters"]))   # 只判样章时也要按全书章数算档位    # 名册复核（用户 11-26 定的流程）：规则给候选 → 模型整体判断「谁是真角色」。
-    # 只在云端跑（本地 4B 窗口装不下整块，退回规则名册兜底）；只改 cast，
-    # 绝不动上面的 blocks/pred/suggest —— 台词归属判定与准确率基线不变。
-    if roster_path and backend is not None and not getattr(backend, "grammar_ok", True):
+    # 名册复核：**云端与本地走同一条路径**（12-16 修）。
+    # 原实现带 `not grammar_ok` 条件，只在云端跑，本地 4B 直接跳过——这导致
+    # 两边测试拿到的数据不是同一份，任何云端/4B 对比都不成立（用户亲自过问
+    # 才发现的）。名册复核的 prompt 只有几十行文本，4B 窗口完全装得下，
+    # 真正装不下的是整章正文，不是这一层。
+    if roster_path and backend is not None:
         try:
             import role_roster as RR
             verdict, rs = RR.judge(data, {"chapters": result}, backend, roster_path)
