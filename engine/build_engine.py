@@ -92,6 +92,7 @@ DATA = [
     "ch1_reference_profile.json",
     "exclusion_terms.json",
     "role_terms.json",      # 身份/群体/性别提示词表（通用版，按书增补走 .local.json）
+    "race_terms.json",      # 种族/民族词表（玄幻/仙侠/都市/科幻四域）
     "role_scene.json",      # 场景默认性别（只补「原文没提」的档）
     "assets.json",          # 模型两源地址+sha256；唯一真源在 tools/assets.json，随包复制进 app/
 ]

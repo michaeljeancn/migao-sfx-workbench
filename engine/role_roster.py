@@ -24,7 +24,7 @@ import meter
 import os
 import re
 
-VERSION = "1"
+VERSION = "2"
 CACHE_NAME = "角色名册.json"
 
 # 约束以自然语言写进任务书（用户 11-26 原文口径）：
@@ -105,32 +105,75 @@ def build_prompt(rows, limit=120):
             % (len(rows[:limit]), "\n".join(lines)))
 
 
+_DOT_MIX = str.maketrans({"。": ".", "·": ".", "．": ".", "・": "."})
+
+
+def _key(s):
+    """名字归一：点号统一 + 去空白。
+
+    模型会把 `德亚.卡文迪许` 写成 `德亚。卡文迪许`（全角句号，12-16 实测
+    4B 236 条全是这样），按原样比对一条都匹配不上，整份裁决被丢掉、
+    roster_fail=1，看起来像「模型判断不了」，实际是解析器太严。
+    """
+    s = str(s or "").strip().translate(_DOT_MIX)
+    return re.sub(r"\s+", "", s)
+
+
+# 单条裁决的完整形态：`"名字": { ... }`，花括号内不允许再套花括号。
+# 模型输出被 max_tokens 截断时（4B 上限 1500，一次塞 120 人装不下），
+# 整段 json.loads 必失败；用这条正则逐条捞，截断只损失尾巴那一条。
+_PAIR_RX = re.compile(r'"[^"\n]+"\s*:\s*\{[^{}]*\}')
+
+
 def parse_verdict(raw, names):
-    """解析模型 JSON；只认候选名单内的名字，merge 目标也必须在名单内。"""
+    """解析模型 JSON；只认候选名单内的名字，merge 目标也必须在名单内。
+
+    12-16 修：整段解析失败时**逐条捞回**，不再一破全丢。实测 4B 返回
+    3038 字、断在 `"why": "种族`（未闭合），原实现直接 return {}，
+    236 条裁决全废、roster_fail=1，看起来像「模型判断不了」。
+    """
     raw = re.sub(r"</?think>", "", raw or "")
     m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        return {}
-    try:
-        got = json.loads(m.group(0))
-    except Exception:
-        return {}
+    got = None
+    if m:
+        try:
+            got = json.loads(m.group(0))
+        except Exception:
+            got = None
+    if not isinstance(got, dict):
+        got = {}
+        for pm in _PAIR_RX.finditer(raw):
+            try:
+                one = json.loads("{" + pm.group(0) + "}")
+            except Exception:
+                continue
+            if isinstance(one, dict):
+                got.update(one)
     if not isinstance(got, dict):
         return {}
     allowed = set(names)
+    # 归一名 → 原名（保留原文写法，写回时才不会被改成模型拼的变体）
+    by_key = {}
+    for n in names:
+        by_key.setdefault(_key(n), n)
     out = {}
     for k, v in got.items():
         k = str(k).strip()
-        if k not in allowed or not isinstance(v, dict):
+        real = k if k in allowed else by_key.get(_key(k))
+        if not real or not isinstance(v, dict):
             continue
         act = str(v.get("action") or "").strip().lower()
         if act not in ("keep", "merge", "drop"):
             continue
         to = str(v.get("to") or "").strip()
-        if act == "merge" and to not in allowed:
-            act = "keep"          # 归并目标不在名册里 → 不敢并，保留
-        out[k] = {"action": act, "to": to if act == "merge" else "",
-                  "why": str(v.get("why") or "")[:40]}
+        if act == "merge":
+            tgt = to if to in allowed else by_key.get(_key(to))
+            if not tgt:
+                act = "keep"      # 归并目标不在名册里 → 不敢并，保留
+            else:
+                to = tgt
+        out[real] = {"action": act, "to": to if act == "merge" else "",
+                     "why": str(v.get("why") or "")[:40]}
     return out
 
 
@@ -168,13 +211,15 @@ def apply(result, verdict):
 
 
 def judge(data, result, backend, path=None):
-    """云端整体判断名册。返回 (verdict, stats)；失败返回 ({}, stats) 让规则兜底。
+    """整体判断名册。返回 (verdict, stats)；失败返回 ({}, stats) 让规则兜底。
 
-    backend 必须是云端（grammar_ok=False）；本地 4B 由调用方直接跳过本函数。
+    **云端与本地 4B 走同一条路径**（12-16 修）：原实现按 grammar_ok 把本地
+    直接跳过，导致两次测试的数据条件不同。这一层的 prompt 只有几十行文本，
+    本地窗口装得下；装不下整章正文的是别的层。
     """
     stats = {"roster_model": 0, "roster_fail": 0}
-    if backend is None or getattr(backend, "grammar_ok", True):
-        return {}, stats                      # 本地/无后端：规则兜底，不调 API
+    if backend is None:
+        return {}, stats                      # 无后端：规则兜底，不调 API
     rows = _collect(result)
     if not rows:
         return {}, stats
@@ -188,19 +233,31 @@ def judge(data, result, backend, path=None):
                 return c.get("verdict") or {}, stats
         except Exception:
             pass
-    prompt = build_prompt(rows)
-    try:
-        meter.begin("名册复核")
-        raw = backend.complete(SYS, prompt)
-    except Exception as e:
-        stats["roster_fail"] = 1
-        stats["roster_error"] = str(e)[:200]
-        return {}, stats
-    verdict = parse_verdict(raw, [r["name"] for r in rows])
+    # 分批：本地 4B 的 max_tokens=1500，一次 120 人要输出约 4800 字，
+    # 实测必被截断（返回停在 `"why": "种族`）。40 人/批实测 6 批里 3 批
+    # 卡在 2990 字（≈1500 token）各丢 2 条；30 人/批约 2250 字，安全。
+    # 云端走同一口径，保证两边数据条件一致。
+    BATCH = 30
+    verdict = {}
+    fails = 0
+    for i in range(0, len(rows), BATCH):
+        part = rows[i:i + BATCH]
+        prompt = build_prompt(part, limit=BATCH)
+        try:
+            meter.begin("名册复核")
+            raw = backend.complete(SYS, prompt)
+        except Exception as e:
+            fails += 1
+            stats["roster_error"] = str(e)[:200]
+            continue
+        verdict.update(parse_verdict(raw, [r["name"] for r in part]))
+    stats["batches"] = (len(rows) + BATCH - 1) // BATCH
     if not verdict:
         stats["roster_fail"] = 1
-        stats["roster_error"] = "模型返回无法解析"
+        stats.setdefault("roster_error", "模型返回无法解析")
         return {}, stats
+    if fails:
+        stats["roster_fail_batches"] = fails
     stats["roster_model"] = len(verdict)
     if cache_path:
         try:
