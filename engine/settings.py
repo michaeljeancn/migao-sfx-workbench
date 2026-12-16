@@ -182,9 +182,9 @@ def _card_value(cfg=None):
 
 
 def key_info(cfg=None):
-    """当前身份的类型与真实 Key（仅内存）。
+    """当前身份的类型与云端 Key（仅内存）。
 
-    scheme=card：用户卡密 + 服务端按卡下发的真实 Key。
+    scheme=card：用户卡密 + 服务端按卡下发的云端 Key。
     scheme=plain：用户自己填的普通 API Key，沿用设置里的厂商与地址。
     本地 4B 模式不使用任何云端身份。
     取 Key 失败不阻断卡密签到：key_error=True、real_key 为空，调用方降级本地。

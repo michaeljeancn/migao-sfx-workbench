@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""内置两个真实 API Key 的模板（不含卡密）。
+"""内置两个云端 API Key 的模板（不含卡密）。
 
 复制为 `builtin_card.py` 后填写；`builtin_card.py` 已被 .gitignore 忽略，不会入库。
 卡密是用户身份，由用户在设置里填写，不放入本文件。
@@ -9,7 +9,7 @@
     MIGAO_KEY_HY / MIGAO_KEY_DS
 
 注意：
-  - 真实 Key 不要写日志、不要进设置.json、不要发额度服务器；
+  - 云端 Key 不要写日志、不要进设置.json、不要发额度服务器；
   - 发布包会携带本文件的实际值，请按需吊销/轮换。
 """
 import os
