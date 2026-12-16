@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """米稿卡密额度服务客户端（额度入口：POST /api/checkin；版本：GET /api/version）。
 
-只上传「卡密 + 累计已消耗字数」；真实 API Key 永不经过这里。
+只上传「卡密 + 累计已消耗字数」；云端 API Key 永不经过这里。
 """
 import json
 import time

@@ -8,7 +8,7 @@
 
 - 关键字决定客户端连哪个业务系统；
 - 卡密只用于 /api/checkin 身份校验；
-- 真实 API Key 单独内置，不经过卡密、不发服务器。
+- 云端 API Key 单独持有，不经过卡密、不发服务器。
 """
 import base64
 import hashlib

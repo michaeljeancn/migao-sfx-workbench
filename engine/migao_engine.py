@@ -606,7 +606,7 @@ def apply_text_metrics(proj, pdir, src_path, data, st):
         except Exception:
             info = None
         if info and info.get("scheme") == "card":
-            # 卡密只给签到接口；真实 Key 在 settings.key_info 里单独给出。
+            # 卡密只给签到接口；云端 Key 在 settings.key_info 里单独给出。
             # consumed 是累计消耗，必须落盘；同一项目重跑不重复扣。
             import card_state as CS
             import quota_client as QC
