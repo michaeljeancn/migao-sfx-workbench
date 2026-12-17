@@ -3240,7 +3240,7 @@ def feature_merge(data, result, table=None, backend=None, max_alias=40,
 
 
 def resolve(result, data, table=None, save=False, structural=True,
-            variants=True, backend=None, feat_log=None):
+            variants=True, backend=None, feat_log=None, keep_names=None):
     """把多种叫法并回一个人。返回统计。
 
     顺序：结构归一（写法）→ 错字归一（同字换位/同音）→ 自称合并
@@ -3400,6 +3400,7 @@ def resolve(result, data, table=None, save=False, structural=True,
 
     # 应用对应表到判定结果
     applied = 0
+    keep = set(keep_names or ())
     for ch in ((result or {}).get("chapters") or {}).values():
         for e in ch.get("cast") or []:
             n = e.get("name")
@@ -3409,7 +3410,8 @@ def resolve(result, data, table=None, save=False, structural=True,
         for b in (ch.get("blocks") or {}).values():
             for k in ("pred", "suggest"):
                 n = b.get(k)
-                if n and n not in ("未定", "系统") and table.canon(n) != n:
+                if (n and n not in ("未定", "系统") and n not in keep
+                        and table.canon(n) != n):
                     b[k] = table.canon(n)
                     applied += 1
         if ch.get("cast"):

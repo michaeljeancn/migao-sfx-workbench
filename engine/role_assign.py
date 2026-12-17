@@ -2650,9 +2650,14 @@ def _is_near_name(a, b):
 
 
 def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
-           mute=None, scene_people=None, scene_ix=None):
+           mute=None, scene_people=None, scene_ix=None, ref_map=None):
     cand = _candidates(paras, names, lab, grp, freq, mute=mute,
                        scene_people=scene_people, scene_ix=scene_ix)
+    # 场景内指称解析出的规范名（如专有称号 紫塔之主）补进候选，模型才选得到。
+    if ref_map:
+        for v in ref_map.values():
+            if v and v not in cand and v != UNK:
+                cand.append(v)
     ctx, no2line, no = [], {}, 0
     for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
         q = paras[j]
@@ -2692,6 +2697,27 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
             L.append("【叙述里的代称】（本段用到这些称呼时，按这里对到人）")
             for mm in seen[:6]:
                 L.append("  %s → 大概率是 %s" % (mm, desc_hint[mm][0]["to"]))
+    if ref_map:
+        try:
+            import scene_ref as SR0
+            # 只给本批窗口叙述里实际出现的称呼：全场景注入会让 4B 被无关台词/
+            # 名字带偏（12-18 实测 ch12 合同/纯对白块坏化）。
+            wt = []
+            for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
+                q = paras[j]
+                a = q.get("action_text")
+                if a is None:
+                    a = txt(q) or ""
+                    sp = q.get("speech_text") or ""
+                    if sp:
+                        a = a.replace(sp, "")
+                wt.append(a or "")
+            wt = "\n".join(wt)
+            rows = {sf: nm for sf, nm in ref_map.items()
+                    if sf != nm and sf in wt}
+            L += SR0.scene_brief(rows, limit=4)
+        except Exception:
+            pass
     L.append("【原文片段】（按原文顺序；标了名字的是已确定的，带编号的是待填）")
     L += ctx
     # 规则说明从 397 字压到约 330 字：① 规则 1、9 与 SYS 逐字重复（SYS 已说
@@ -3061,6 +3087,31 @@ def _scene_people(paras, blocks, spans, sk, names):
         if who and who != UNK and not _LOBBY_RX.match(who) and who not in people:
             people.append(who)
     return people
+
+
+def _scene_ref_getter(paras, spans, all_names, prof):
+    """场景索引 -> (surface->规范名, 本场景专有称号)；按需计算并缓存。"""
+    cache = {}
+
+    def get(sk):
+        if sk in cache:
+            return cache[sk]
+        mp, titles = {}, []
+        try:
+            if sk >= 0 and spans and prof:
+                import scene_ref as SR
+                lo, hi = spans[sk][0], spans[sk][1]
+                text = "\n".join(
+                    (p.get("clean") or p.get("text") or "")
+                    for p in paras
+                    if lo <= int(p.get("line") or 0) <= hi)
+                mp, _pr, _sf, titles = SR.resolve_scene(text, all_names, prof)
+        except Exception:
+            mp, titles = {}, []
+        cache[sk] = (mp, titles)
+        return cache[sk]
+
+    return get
 
 
 
@@ -4522,6 +4573,15 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 一律按系统算——这是基础正确率的一部分，不能当成错误。
     if "系统" not in scene_book:
         scene_book.append("系统")
+    # 场景内指称解析（2026-12-18）：全书只建真名多维档案；解析严格按场景。
+    scene_prof = {}
+    if os.environ.get("MIGAO_SCENE_REF") != "0" and scene_book:
+        try:
+            import scene_ref as SR1
+            scene_prof = SR1.build_profiles(data.get("chapters") or [], scene_book)
+            stats["scene_ref_names"] = len(scene_prof)
+        except Exception as exc:
+            stats["scene_ref_err"] = str(exc)[:60]
     # 代称候选要靠「谁在哪章说过话」才推得出来，而判定还没跑。做法：先用规则层
     # 空跑一遍（不调模型），拿到确定的那部分说话人——足够支撑时序判断。
     desc_hint = {}
@@ -4549,6 +4609,9 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 是同一个打扮，模型在不同章可能给出不同的人形名词尾，要归到同一个名字上，
     # 否则角色表里会凭空多出一个人，后文也没法一次并掉。
     pn_core = {}
+    # 本场景里作为独立称呼保留的专有称号/场景规范名，收尾的全局别名归一不得
+    # 用全书对应表把它们改回别处的真名（否则「紫塔之主」会被写成「阿道夫」）。
+    scene_keep_names = set()
     paras_map = {}          # 章标题 → 段落：终补要判场景与间距
     prev_cast = []          # 上一章的角色表：跨章在场延续用
     for ci, ch in enumerate(chs, 1):
@@ -4634,6 +4697,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         if _bk:
             ch_affil = dict(ch_affil, **_bk)
         aff_new = set()
+        chapter_spans = _scene_spans(paras)
+        ref_names = list(dict.fromkeys(list(scene_book or []) + list(names)))
+        _ref_get = (_scene_ref_getter(paras, chapter_spans, ref_names, scene_prof)
+                    if scene_prof and ref_names else None)
         for i, p in enumerate(paras):
             if not _is_block(p):
                 continue
@@ -4648,7 +4715,28 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                              "labeled": False, "speech_kind": "onomat"}
                 stats["onomat"] = stats.get("onomat", 0) + 1
                 continue
-            pred, why = role_rules.decide(p, i, paras, names)
+            _rmap = {}
+            if _ref_get is not None:
+                _rmap, _rtitles = _ref_get(_scene_of(chapter_spans, p.get("line")))
+                if _rtitles:
+                    scene_keep_names.update(_rtitles)
+            _narr_p = p.get("action_text")
+            if _narr_p is None:
+                _narr_p = txt(p) or ""
+                _sp0 = p.get("speech_text") or ""
+                if _sp0:
+                    _narr_p = _narr_p.replace(_sp0, "")
+            # 规则层只让「本段叙述里实际出现的称呼」参与；整场景注入会误伤
+            # 纯对白/无关块（12-18 ch27/39 实测）。
+            _rmap_n = {sf: nm for sf, nm in _rmap.items()
+                       if sf in (_narr_p or "")}
+            _rule_names = list(names)
+            for _sf0 in _rmap_n:
+                if _sf0 not in _rule_names:
+                    _rule_names.append(_sf0)
+            pred, why = role_rules.decide(p, i, paras, _rule_names)
+            if pred in _rmap_n:
+                pred = _rmap_n[pred]
             # 12-14 新增（MIGAO_CROWD_SPLIT=1，默认关）：规则层最后那条兜底
             # 「本章唯一角色」会把群众喊话回填给主角——本章名册只有一个实名时，
             # 任何判不出的台词都会落到他头上（侵蚀游戏 297/307 就是这种块）。
@@ -4771,9 +4859,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                    and b.get("source") != "拟声"]
         text_by_line = {p["line"]: txt(p) for p in paras}
         line2i = {p["line"]: i for i, p in enumerate(paras)}
-        # 场景切分每章只算一次：候选池、回合交替、场景优先补位共用同一份，
-        # 免得每批重算全书正则，也免得三处边界不一致。
-        chapter_spans = _scene_spans(paras)
+        # 场景切分已在本章规则循环前算好（chapter_spans），这里直接复用。
         k = 0
         while k < len(unknown) and use_llm:
             grp = [unknown[k]]
@@ -4795,9 +4881,11 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 _lo, _hi = _spans[_sk][0], _spans[_sk][1]
                 _six = [j for j, q in enumerate(paras)
                         if _lo <= (q.get("line") or 0) <= _hi]
+            _rmap = _ref_get(_sk)[0] if _ref_get is not None else {}
             cand, no2line, prompt = _batch(paras, names, lab, grp, info, freq,
                                            None, desc_hint, mute=mute,
-                                           scene_people=_sp, scene_ix=_six)
+                                           scene_people=_sp, scene_ix=_six,
+                                           ref_map=_rmap)
             try:
                 raw = _chat(server, [{"role": "system", "content": SYS},
                                      {"role": "user", "content": prompt}],
@@ -4821,6 +4909,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     if isinstance(who, dict):
                         who = who.get("who") or UNK
                     who = re.sub(r"[^\u4e00-\u9fa5A-Za-z.·]", "", str(who)).strip() or UNK
+                    if _rmap:
+                        who = _rmap.get(who, who)
                     # 模型判定「这段引号里不是话，是物体发出的声音」。
                     # 只在规则没判成人声、且不是纯人声（哈哈哈/啊/嗯）时接受——
                     # 用户口径（12-02）：笑声、惊叫是角色的对白，不能划成拟声。
@@ -5129,7 +5219,8 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     try:
         import role_alias as RAL
         tab = RAL.Table(alias_path)
-        ast = RAL.resolve({"chapters": result}, data, tab, save=bool(alias_path))
+        ast = RAL.resolve({"chapters": result}, data, tab, save=bool(alias_path),
+                          keep_names=scene_keep_names)
         if ast.get("applied"):
             stats["merged"] = ast["applied"]
         # 对应表是唯一真源，但判定结果里的 pred/cast 还写着**旧写法**。
@@ -5155,7 +5246,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
             for _b in (_ch.get("blocks") or {}).values():
                 for _k in ("pred", "suggest"):
                     _v = (_b or {}).get(_k)
-                    if _v and _v in tab.aliases:
+                    if _v and _v in tab.aliases and _v not in scene_keep_names:
                         _b[_k] = tab.canon(_v)
                         n_canon += 1
                 _cand = (_b or {}).get("cand") or []
