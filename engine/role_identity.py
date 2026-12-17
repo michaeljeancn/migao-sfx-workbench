@@ -893,7 +893,7 @@ class ChapterScan(object):
 
 def build(result, data=None, log=None, apply_changes=False):
     """建台账。apply_changes=False 时**只读**：绝不改 pred/source/why/eid，
-    只产出 report 供比对。阶段二验收通过后由 MIGAO_IDENTITY_APPLY=1 打开写回。
+    只产出 report 供比对（写回开关 MIGAO_IDENTITY_APPLY 已删，调用方固定只读）。
 
     写回口径（apply_changes=True 时）：
       · 台账给「确定」→ 覆盖 pred（源：指代）；

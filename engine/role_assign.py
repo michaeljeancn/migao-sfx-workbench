@@ -1785,6 +1785,337 @@ def _collapse_lobby(result, stats, paras_map=None):
     return total
 
 
+def _turn_alternate(result, stats=None, paras_map=None):
+    """纯对白链里的两人交替修正。
+
+    只改连续纯对白块（中间无叙述、无 speech_cont），且链内出现的说话人
+    只有两人（或只有一人时从相邻锚点补出第二人）。只有链里出现相邻同人
+    重复才触发——本来就在交替的链不动，避免整章轮换错位。第一句若与链
+    前上一句同人，先切到另一人。返回改动块数。
+    """
+    book = result
+    if isinstance(result, dict) and isinstance(result.get("chapters"), dict):
+        book = result.get("chapters")
+    paras_map = paras_map or {}
+    total = 0
+
+    def _plain(x):
+        s = str(x or "")
+        return (bool(s) and s not in (UNK, "系统")
+                and not s.startswith("龙套") and not s.startswith("众"))
+
+    for title, ch in (book or {}).items():
+        paras = paras_map.get(title) or []
+        if not paras:
+            continue
+        blocks = ch.get("blocks") or {}
+        items = []
+        for p in paras:
+            if p.get("kind") == "blank":
+                continue
+            ln = p.get("line")
+            b = blocks.get(str(ln)) if ln is not None else None
+            items.append((p, b))
+        seq = []
+        state = {"prev": None}
+
+        def _flush(seq, prev_spk, next_spk):
+            nonlocal total
+            if not seq:
+                return
+            last = seq[-1][1].get("pred") if seq[-1][1] else None
+            if len(seq) < 2:
+                if _plain(last):
+                    state["prev"] = last
+                return
+            names = []
+            for _ln, b in seq:
+                n = b.get("pred") if b else None
+                if _plain(n) and n not in names:
+                    names.append(n)
+            if len(names) == 1:
+                cand = prev_spk
+                if not (_plain(cand) and cand != names[0]):
+                    cand = next_spk
+                if _plain(cand) and cand != names[0]:
+                    names.append(cand)
+            if len(names) != 2:
+                if _plain(last):
+                    state["prev"] = last
+                return
+            need = any(
+                seq[k][1].get("pred") == seq[k - 1][1].get("pred")
+                for k in range(1, len(seq)) if seq[k][1] and seq[k - 1][1])
+            if not need:
+                if _plain(last):
+                    state["prev"] = last
+                return
+            cur = seq[0][1].get("pred")
+            if cur not in names:
+                cur = names[0]
+            if prev_spk in names and prev_spk == cur:
+                cur = [n for n in names if n != cur][0]
+            for _ln, b in seq:
+                if not b:
+                    continue
+                old = b.get("pred")
+                if not _plain(old):
+                    continue
+                if cur not in (None, old):
+                    b["pred"] = cur
+                    b["source"] = "交替修正"
+                    total += 1
+                last = cur
+                cur = [n for n in names if n != cur][0]
+            if _plain(last):
+                state["prev"] = last
+
+        for idx, (p, b) in enumerate(items):
+            ln = p.get("line")
+            if b and p.get("kind") == "dialogue" and b.get("kind") == "dialogue":
+                seq.append((ln, b))
+                continue
+            if seq:
+                nxt = None
+                for _p2, b2 in items[idx + 1:idx + 8]:
+                    if b2 and _plain(b2.get("pred")):
+                        nxt = b2.get("pred")
+                        break
+                _flush(seq, state["prev"], nxt)
+                seq = []
+            if b:
+                pv = b.get("pred")
+                if _plain(pv):
+                    state["prev"] = pv
+        if seq:
+            _flush(seq, state["prev"], None)
+    if stats is not None and total:
+        stats["turn_alt"] = stats.get("turn_alt", 0) + total
+    return total
+
+
+_SPEECH_VERB_RE = re.compile(
+    r"说道|问道|答道|回道|应道|笑道|冷笑道|苦笑道|怒道|喝道|喊道|叫道|骂道|"
+    r"低声道|沉声道|冷声道|平静道|淡淡道|开口道|解释道|补充道|提醒道|反问道|追问道|"
+    r"回答|解释|提醒|催促|建议|询问|反问|追问|嘀咕|喃喃|嘟囔|开口|"
+    r"道|说|问|答|喊|叫")
+_SPEECH_BAD_COMP = {
+    "知道", "味道", "难道", "一道", "街道", "通道", "报道", "频道",
+    "人道", "天道", "大道", "正道", "霸道", "门道", "地道", "车道",
+    "听说", "虽说", "小说", "传说", "据说", "学说", "解说", "劝说"}
+_SPEECH_NEG_RE = re.compile(r"[不没别]")
+
+
+def _attr_plain(x):
+    s = str(x or "")
+    return (bool(s) and s not in (UNK, "系统")
+            and not s.startswith("龙套") and not s.startswith("众"))
+
+
+def _attr_same(a, b):
+    a, b = str(a or ""), str(b or "")
+    return a == b or (bool(a) and bool(b) and (a in b or b in a))
+
+
+def _attr_cast_names(cast):
+    """plain 角色名 → 规范名；带点/间隔号的全名额外登记第一段短名。"""
+    mp = {}
+    for e in cast or []:
+        n = str(e.get("name") or "")
+        if not _attr_plain(n) or n in role_rules._IDENT or n == "高等精灵":
+            continue
+        mp[n] = n
+        if "." in n or "·" in n:
+            short = re.split(r"[.·]", n)[0]
+            if len(short) >= 2:
+                mp.setdefault(short, n)
+    return mp
+
+
+def _attr_head_subject(cl, nlist):
+    s = cl.strip()
+    for n in nlist:
+        if s.startswith(n) and role_rules.subject_strict(cl, nlist) == n:
+            return n
+    return None
+
+
+def _attr_has_speech(cl, m):
+    v = m.group(0)
+    pre = cl[max(0, m.start() - 2):m.start()]
+    if _SPEECH_NEG_RE.search(pre[-1:]):
+        return False
+    if v == "道" and pre.endswith("知"):
+        return False
+    if v == "说" and pre.endswith(("也就", "再", "也", "听", "虽", "据", "小", "传", "学", "解", "劝")):
+        return False
+    if v == "建议" and pre.endswith(("的", "个", "项", "些")):
+        return False
+    if len(v) == 1 and (pre[-1:] + v) in _SPEECH_BAD_COMP:
+        return False
+    tail = cl[m.end():]
+    if v == "说":
+        if tail.startswith("的"):
+            return False
+        if tail[:1] in ("着", "了"):
+            tail = tail[1:]
+        if tail.startswith(("出了", "出声", "出口", "出了声", "出了口")):
+            return True
+        return tail == "" or tail[0] in "，。！？：、”"
+    if len(v) == 1:
+        if tail[:1] in ("着", "了"):
+            tail = tail[1:]
+        if v in ("喊", "叫") and tail.startswith(("出了声", "出口")):
+            return True
+        return tail == "" or tail[0] in "，。！？：、”"
+    return True
+
+
+def _attr_narr_speaker(narr, mp):
+    """叙述句里用主语 + 说话动词定出说话人；冒号结尾视为引出下一句，跳过。"""
+    if narr.rstrip().endswith(("：", ":")):
+        return ""
+    nlist = sorted(mp.keys(), key=len, reverse=True)
+    last = None
+    for cl in role_rules.clauses(narr):
+        s = cl.strip()
+        if not s:
+            continue
+        nm = _attr_head_subject(cl, nlist)
+        if nm:
+            last = nm
+        for m in _SPEECH_VERB_RE.finditer(s):
+            if not _attr_has_speech(s, m):
+                continue
+            who = nm or last
+            if who:
+                return mp.get(who, "")
+    return ""
+
+
+def _post_narration_attr(result, stats=None, paras_map=None):
+    """对白单元后紧跟的叙述明确给出说话人时，覆盖该单元说话人。
+
+    单元 = 一个 dialogue 块 + 紧跟的 speech_cont 块；只认句首主语 + 说话
+    动词。返回改动块数。
+    """
+    paras_map = paras_map or {}
+    total = 0
+    for title, ch in (result or {}).items():
+        paras = paras_map.get(title) or []
+        if not paras:
+            continue
+        blocks = ch.get("blocks") or {}
+        mp = _attr_cast_names(ch.get("cast"))
+        if not mp:
+            continue
+        items = []
+        for p in paras:
+            if p.get("kind") == "blank":
+                continue
+            ln = p.get("line")
+            items.append((p, blocks.get(str(ln)) if ln is not None else None))
+        for i, (p, b) in enumerate(items):
+            if not (b and b.get("kind") == "dialogue"
+                    and p.get("kind") in ("dialogue", "mixed")):
+                continue
+            unit = [(p, b)]
+            j = i + 1
+            while j < len(items):
+                q, bb = items[j]
+                if bb and bb.get("kind") == "speech_cont" and q.get("kind") in ("speech_cont", "mixed"):
+                    unit.append((q, bb))
+                    j += 1
+                else:
+                    break
+            if j >= len(items):
+                continue
+            q2, _b2 = items[j]
+            if q2.get("kind") != "narration":
+                continue
+            narr = q2.get("clean") or q2.get("text") or ""
+            who = _attr_narr_speaker(narr, mp)
+            if not who:
+                continue
+            for _q, bb in unit:
+                old = bb.get("pred")
+                if _attr_plain(old) and not _attr_same(old, who):
+                    bb["pred"] = who
+                    bb["source"] = "后叙归属"
+                    total += 1
+    if stats is not None and total:
+        stats["post_narr"] = stats.get("post_narr", 0) + total
+    return total
+
+
+_VOC_HON = ("大人", "陛下", "殿下", "少爷", "小姐", "老师", "先生", "女士", "阁下")
+
+
+def _attr_is_vocative(sp, pred):
+    """pred（或全名第一段）在台词里带后置敬称/逗号称呼 = 呼语，不是说话人。"""
+    forms = [pred]
+    if "." in pred or "·" in pred:
+        forms.append(re.split(r"[.·]", pred)[0])
+    for fm in forms:
+        if not fm:
+            continue
+        for m in re.finditer(re.escape(fm), sp):
+            tail = sp[m.end():]
+            if tail[:2] in _VOC_HON or tail[:1] in ("，", "！", "？", "、", "啊", "呀"):
+                return True
+    return False
+
+
+def _vocative_attr(result, stats=None, paras_map=None):
+    """说话人 pred 在台词里是在称呼别人时，用同段/下一句叙述主语替换。"""
+    paras_map = paras_map or {}
+    total = 0
+    for title, ch in (result or {}).items():
+        paras = paras_map.get(title) or []
+        if not paras:
+            continue
+        blocks = ch.get("blocks") or {}
+        mp = _attr_cast_names(ch.get("cast"))
+        if not mp:
+            continue
+        nlist = sorted(mp.keys(), key=len, reverse=True)
+        items = []
+        for p in paras:
+            if p.get("kind") == "blank":
+                continue
+            ln = p.get("line")
+            items.append((p, blocks.get(str(ln)) if ln is not None else None))
+        for i, (p, b) in enumerate(items):
+            if not (b and b.get("kind") in ("dialogue", "mixed", "speech_cont")):
+                continue
+            old = str(b.get("pred") or "")
+            if not _attr_plain(old):
+                continue
+            sp = p.get("speech_text") or ""
+            if not sp or not _attr_is_vocative(sp, old):
+                continue
+            cand = None
+            clean = p.get("clean") or p.get("text") or ""
+            if p.get("kind") == "mixed":
+                pos = clean.find(sp)
+                before = clean[:pos] if pos >= 0 else clean
+                cand = _attr_head_subject(before, nlist) or _attr_narr_speaker(before, mp)
+            if not cand and i + 1 < len(items):
+                q2, _b2 = items[i + 1]
+                if q2.get("kind") == "narration":
+                    narr = q2.get("clean") or q2.get("text") or ""
+                    nm = _attr_head_subject(narr, nlist)
+                    if nm:
+                        cand = mp.get(nm, "")
+            if cand and _attr_plain(cand) and not _attr_same(old, cand):
+                b["pred"] = cand
+                b["source"] = "呼语修正"
+                total += 1
+    if stats is not None and total:
+        stats["voc_chg"] = stats.get("voc_chg", 0) + total
+    return total
+
+
 def _scene_break(paras, lo, hi, names, who):
     """(lo, hi) 行之间是否有场景切换证据：别人名字或“多人/争吵”等信号。"""
     for p in paras or ():
@@ -4866,20 +5197,33 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     # 放在名册复核之后，避免复核层再从 cast 里看到几百个临时角色。
     _collapse_lobby(result, stats, paras_map)
 
-    # 身份台账（role_identity）：阶段一只读产出报告，不改 pred。
-    # 阶段二（MIGAO_IDENTITY_APPLY=1）才启用写回；12-04 直接写回改错 1693 行，
-    # 造出「被国王」「你成为了女神的枢机主教成员甲」这类假角色名。
+    # 后叙归属：对白单元后紧跟的叙述（句首主语+说话动词）明确给出说话人。
+    try:
+        _post_narration_attr(result, stats, paras_map)
+    except Exception as e:
+        stats["post_narr_error"] = str(e)[:80]
+    # 呼语修正：pred 在台词里是称呼对方（“德亚大人，…”），不是说话人。
+    try:
+        _vocative_attr(result, stats, paras_map)
+    except Exception as e:
+        stats["voc_chg_error"] = str(e)[:80]
+
+    # 纯对白链两人交替：模型/规则常把连续问答判成同一人，或答句起始人
+    # 接错（上一句是甲，下一句仍判甲）。只在链内已有相邻同人重复时纠正，
+    # 本来就在交替的链不动。
+    try:
+        _turn_alternate(result, stats, paras_map)
+    except Exception as e:
+        stats["turn_alt_error"] = str(e)[:80]
+
+    # 身份台账（role_identity）：只读产出报告，不改 pred。写回开关
+    # MIGAO_IDENTITY_APPLY 已删（纯规则 A/B 与基线完全一致，属于无效开关；
+    # 12-04 直接写回还改错 1693 行，造出「被国王」这类假角色名）。
     _id_rep = None
     try:
         import role_identity as _RI
-        _id_apply = os.environ.get("MIGAO_IDENTITY_APPLY") == "1"
-        _id_rep = _RI.build(result, data, apply_changes=_id_apply)
-        if _id_apply:
-            stats["identity"] = {"enabled": True,
-                                 "entries": _id_rep["stats"]["entries"],
-                                 "conflict": _id_rep["stats"].get("conflict", 0)}
-        else:
-            stats["identity"] = {"enabled": False, "report": _id_rep["report"]}
+        _id_rep = _RI.build(result, data, apply_changes=False)
+        stats["identity"] = {"enabled": False, "report": _id_rep["report"]}
     except Exception as e:
         stats["identity"] = {"enabled": False, "error": str(e)[:200]}
     return {"version": VERSION, "source": data.get("source") or "",
@@ -5693,6 +6037,39 @@ def selftest():
     assert all("章龙套" not in p for p in lobby["chapters"]["一"]["turns"][0]["people"])
     assert "龙套（女）2" in lobby["chapters"]["一"]["turns"][0]["people"]
     assert st.get("lobby_merged", 0) >= 4, st
+
+    # 纯对白链交替：链内相邻同人才纠正；上句甲→链首也判甲时先切乙；
+    # 本来就在交替的链不动；叙述段切断链。
+    def _ta(rows, prev=None):
+        paras = [{"line": ln, "kind": kd, "text": tx} for ln, kd, tx, _n in rows]
+        blocks = {str(ln): {"line": ln, "kind": kd, "pred": n, "suggest": UNK}
+                  for ln, kd, _tx, n in rows if kd != "narration"}
+        res = {"章": {"cast": [{"name": "甲"}, {"name": "乙"}],
+                     "blocks": blocks}}
+        # 让链前锚点生效：给第一段前补一个非对白段不是必须的，直接喂 prev
+        st2 = {}
+        old_state = None
+        if prev is not None:
+            paras = [{"line": 0, "kind": "mixed", "text": "甲说道"}] + paras
+            blocks["0"] = {"line": 0, "kind": "mixed", "pred": prev, "suggest": UNK}
+        _turn_alternate(res, st2, {"章": paras})
+        return res["章"]["blocks"], st2
+
+    b6, s6 = _ta([(1, "mixed", "甲道", "甲"),
+                  (2, "dialogue", "问", "甲"),
+                  (3, "dialogue", "答", "甲"),
+                  (4, "dialogue", "再问", "乙")])
+    assert b6["2"]["pred"] == "乙" and b6["3"]["pred"] == "甲" \
+        and b6["4"]["pred"] == "乙", b6
+    assert s6.get("turn_alt") == 1, s6
+    b7, _ = _ta([(1, "dialogue", "问", "甲"),
+                 (2, "dialogue", "答", "乙"),
+                 (3, "dialogue", "再问", "甲")])
+    assert [b7[str(i)]["pred"] for i in (1, 2, 3)] == ["甲", "乙", "甲"]
+    b8, _ = _ta([(1, "dialogue", "问", "甲"),
+                 (2, "narration", "叙述", "甲"),
+                 (3, "dialogue", "答", "甲")])
+    assert b8["1"]["pred"] == "甲" and b8["3"]["pred"] == "甲", b8
 
     print("role_assign selftest: 通过")
 

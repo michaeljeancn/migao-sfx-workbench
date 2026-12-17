@@ -1201,6 +1201,7 @@ def race_identity_apply(data, result, names=None):
         title = ch.get("title") or ""
         for ln, b in (ch.get("blocks") or {}).items():
             old = str(b.get("pred") or "")
+            sug = str(b.get("suggest") or "") if old in ("", "未定") else ""
             # 可改的三类：① 空/未定；② 龙套；③ **种族词本身当名字**（「银龙」
             # 「高等精灵」）。第三类是这套规则的主要目标——实测这 7 块的 pred
             # 原本就是「银龙」，不是龙套；只收未定/龙套会全部跳过。
@@ -1220,10 +1221,15 @@ def race_identity_apply(data, result, names=None):
                     got, used = refs[k], k
                     break
             if not got:
-                # 裸族称：这个块的名字本身就是族称，且族称只归属一人
-                if (len(owners.get(old, [])) == 1
-                        and old in _RACE_STRICT and old in txt):
-                    got, used = owners[old][0], old
+                # 裸族称：这个块的名字本身就是族称，且族称只归属一人。
+                # 不要求本块正文再出现族称：pred 已经把它判给这个族称了，
+                # 后续对白常省略族称（「“命运的轨迹就是《未来福音》。”」），
+                # 种族档案唯一时直接落到那个人。模型常把答案放在 suggest
+                # 而 pred 留空（等 _final_fill 才提上来），这里一并认。
+                bare = old if old in _RACE_STRICT else (
+                    sug if sug in _RACE_STRICT else "")
+                if bare and len(owners.get(bare, [])) == 1:
+                    got, used = owners[bare][0], bare
             if not got:
                 continue
             # 呼语否决：台词里「银龙小姐，……」是在**称呼**她，说话人不是她。
