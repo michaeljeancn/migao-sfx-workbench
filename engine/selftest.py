@@ -1090,6 +1090,72 @@ def run_scene_assign():
     return ok, n
 
 
+def run_rule_fallback_gate():
+    """两个模型都不可用时：必须先询问用户，拒绝即停，不静默跑纯规则。"""
+    import migao_engine as ME
+    ok, n = 0, 0
+
+    def check(name, cond, got=""):
+        nonlocal ok, n
+        n += 1
+        ok += 1 if cond else 0
+        print(("  ✓ " if cond else "  ✗ ") + name
+              + ("" if cond else "  ← %s" % (got,)))
+
+    class _St(object):
+        def __init__(self):
+            self.lines = []
+
+        def push(self, s):
+            self.lines.append(s)
+
+    ME._RULE_FALLBACK_OK[0] = False
+    hit = [0]
+
+    def _no(_m):
+        hit[0] += 1
+        return False
+    stopped = False
+    try:
+        ME._confirm_rule_fallback("云端+4B 都失败", _St(), ask=_no)
+    except ME.EngineError:
+        stopped = True
+    check("两模型都故障：用户拒绝 → 停止不跑规则", stopped and hit[0] == 1,
+          (stopped, hit[0]))
+
+    ME._RULE_FALLBACK_OK[0] = False
+    st = _St()
+    r = ME._confirm_rule_fallback("云端+4B 都失败", st, ask=lambda _m: True)
+    check("两模型都故障：用户同意 → 跑规则且状态栏写明",
+          r is True and any("纯规则" in x for x in st.lines), st.lines)
+
+    ME._RULE_FALLBACK_OK[0] = False
+    old = os.environ.get("MIGAO_RULE_FALLBACK")
+    try:
+        os.environ["MIGAO_RULE_FALLBACK"] = "no"
+        stopped = False
+        try:
+            ME._confirm_rule_fallback("x", None,
+                                      ask=lambda _m: (_ for _ in ()).throw(
+                                          AssertionError("不该弹窗")))
+        except ME.EngineError:
+            stopped = True
+        check("环境变量 no 直接拒绝（测试/批处理可复现）", stopped)
+        os.environ["MIGAO_RULE_FALLBACK"] = "yes"
+        r = ME._confirm_rule_fallback("x", None,
+                                      ask=lambda _m: (_ for _ in ()).throw(
+                                          AssertionError("不该弹窗")))
+        check("环境变量 yes 直接同意", r is True)
+    finally:
+        if old is None:
+            os.environ.pop("MIGAO_RULE_FALLBACK", None)
+        else:
+            os.environ["MIGAO_RULE_FALLBACK"] = old
+        ME._RULE_FALLBACK_OK[0] = False
+    print(f"小计：{ok}/{n} 通过\n")
+    return ok, n
+
+
 def main():
     a, b = run_cases()
     c, d = run_book_config()
@@ -1103,9 +1169,10 @@ def main():
     t1, t2 = run_delivery_rules()
     u1, u2 = run_identity_gates()
     v1, v2 = run_scene_assign()
+    w1, w2 = run_rule_fallback_gate()
     run_book_snapshots()
-    passed, total = (a + c + e + g + i + m + o + q + s1 + t1 + u1 + v1,
-                     b + d + f + h + k + n + p + r + s2 + t2 + u2 + v2)
+    passed, total = (a + c + e + g + i + m + o + q + s1 + t1 + u1 + v1 + w1,
+                     b + d + f + h + k + n + p + r + s2 + t2 + u2 + v2 + w2)
     print(f"\n总计：{passed}/{total} 通过"
           f"（真实书快照不计入通过率，仅作回归对照）")
     return 0 if passed == total else 1
