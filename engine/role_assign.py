@@ -262,6 +262,10 @@ def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None,
                 if nm and nm not in out and _plausible_name(nm) \
                         and (_old_pool or _cand_ok(nm)) and nm not in ban:
                     out.append(nm)
+        # 同一人的「身份称呼」与真名同时进候选会制造噪音：例如 ch2 的「老师」是
+        # 德亚对伊尔文的称呼，却和「伊尔文」并列，模型容易选最近主语「德亚」。
+        # 只在称呼本身作为呼语出现在本场景台词里、且场景里已有真名候选时剔掉它。
+        out = _drop_vocative_titles(out, paras, _span)
         return out
     # 没有场景信息时（单测/旧数据）退回旧口径。
     # 场景内**叙述交代过的描述性指称**（「司祭少年」「黑袍人」「晨光女神的
@@ -293,6 +297,34 @@ def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None,
 
 
 _CAND_BAD_WORD = ("低下头", "低头", "灵魂", "面纱", "面具", "人类", "骷髅")
+
+
+_ALIAS_TITLES = ("老师", "师父", "师傅", "大人", "陛下", "殿下", "少爷", "小姐",
+                 "先生", "女士", "阁下")
+
+
+def _drop_vocative_titles(out, paras, span):
+    """去掉仅作为呼语出现的身份称呼候选（与场景内真名候选同指时）。"""
+    have_real = [n for n in out if n not in _ALIAS_TITLES]
+    if not have_real:
+        return out
+    hit = set()
+    for j in span:
+        if j >= len(paras):
+            continue
+        p = paras[j]
+        sp = p.get("speech_text") or ""
+        if not sp:
+            continue
+        for t in _ALIAS_TITLES:
+            if t not in out or t in hit:
+                continue
+            for m in re.finditer(re.escape(t), sp):
+                tail = sp[m.end():m.end() + 1]
+                if tail in ("，", "！", "？", "、", "。", "…", "”", " "):
+                    hit.add(t)
+                    break
+    return [n for n in out if n not in hit]
 
 
 def _cand_ok(s):
@@ -1993,6 +2025,36 @@ def _attr_narr_speaker(narr, mp):
     return ""
 
 
+_ATTR_SOUND_RX = re.compile(
+    r"嗓音|声音|声线|传出|响起|开口|惊呼|惨叫|笑声|怒吼|叹息|叹气|咳嗽|"
+    r"话音|语气|出声")
+_ATTR_SOUND_LOC = re.compile(r"的(?:身旁|身边|旁边|周围|面前|身后)")
+
+
+def _attr_narr_sound_speaker(narr, mp):
+    """后叙没有说话动词、但句首主语 + 嗓音/声音来源：如「伊尔文……传出……嗓音」。"""
+    if narr.rstrip().endswith(("：", ":")):
+        return ""
+    s = narr.strip()
+    if not _ATTR_SOUND_RX.search(s):
+        return ""
+    nlist = sorted(mp.keys(), key=len, reverse=True)
+    for cl in role_rules.clauses(s):
+        nm = _attr_head_subject(cl, nlist)
+        if nm:
+            # 「德亚的身旁传来…声音」是方位不是说话人
+            if _ATTR_SOUND_LOC.search(cl):
+                continue
+            # 「德亚没有出声」「还没出声」是否定，不是发声
+            if _ATTR_SOUND_RX.search(cl) and all(
+                    re.search(r"[不没未无别]",
+                              cl[max(0, m.start() - 2):m.start()])
+                    for m in _ATTR_SOUND_RX.finditer(cl)):
+                continue
+            return mp.get(nm, "")
+    return ""
+
+
 def _post_narration_attr(result, stats=None, paras_map=None):
     """对白单元后紧跟的叙述明确给出说话人时，覆盖该单元说话人。
 
@@ -2035,6 +2097,8 @@ def _post_narration_attr(result, stats=None, paras_map=None):
                 continue
             narr = q2.get("clean") or q2.get("text") or ""
             who = _attr_narr_speaker(narr, mp)
+            if not who:
+                who = _attr_narr_sound_speaker(narr, mp)
             if not who:
                 continue
             for _q, bb in unit:
@@ -2647,6 +2711,10 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
           "——那是类名，一本书里常有几个人；确实没名字才用身份称呼；",
           "7. 引号里只是物体/自然的声音（轰、咔嚓、嗖、砰）写「音效」；"
           "但 哈哈哈、啊——、嗯、…… 是人发出的，仍判给说话人；",
+          # 补「真名+称呼同指」与「后叙主语优先」两条，解决候选里真名（伊尔文）
+          # 和泛称（老师）并存时模型被最近主语/呼语带走（前 50 章 4B A/B +2 块）。
+          "8. 同一人既有真名又有身份称呼时写真名；候选里的身份称呼与真名可能是同一人；",
+          "9. 紧邻〔叙述〕的主语（尤其是对白后的后叙主语）优先于台词里被称呼的人；拿不准写「未定」；",
           # 原第 8 条「拿不准写未定、优先从在场角色里选」与 SYS 逐字重复
           # （SYS 已写「只从给定的在场角色里选，拿不准写「未定」」），
           # 删除不减少模型可见信息；省下 30 字/批（用户 12-10 降量）。
@@ -5436,8 +5504,9 @@ def selftest():
                                roster, None)
     assert "【全书名册】" not in pr, pr[:300]
     assert "第59号" not in pr, pr[:300]
-    # 规则说明从 594 字压到 400 字以内：删掉从来没被模型引用的解释性长句
-    assert len(pr) - pr.find("请判断每个编号") < 400, len(pr) - pr.find("请判断每个编号")
+    # 规则说明从 594 字压到 400 字以内；2026-12-18 补第 8/9 条（真名同指、
+    # 后叙主语优先）后为 465 字，上限放到 480。
+    assert len(pr) - pr.find("请判断每个编号") < 480, len(pr) - pr.find("请判断每个编号")
     # Task 7 去冗余：原第 8 条与 SYS 逐字重复（SYS 已说「只从给定的在场角色里选，
     # 拿不准写「未定」」），删掉它不减少模型可见信息，每批省约 30 字。
     rule_txt = pr[pr.find("请判断每个编号"):]
@@ -6070,6 +6139,25 @@ def selftest():
                  (2, "narration", "叙述", "甲"),
                  (3, "dialogue", "答", "甲")])
     assert b8["1"]["pred"] == "甲" and b8["3"]["pred"] == "甲", b8
+
+    # 后叙嗓音/声音归属：句首主语 + 发声名词；方位/否定不归属。
+    def _pn(narr, pred, cast=("伊尔文", "德亚.卡文迪许", "阿奇尔", "莎莉丝特")):
+        paras = [{"line": 1, "kind": "dialogue", "text": "“……”"},
+                 {"line": 2, "kind": "narration", "text": narr}]
+        blocks = {"1": {"kind": "dialogue", "pred": pred}}
+        res = {"章": {"cast": [{"name": n} for n in cast], "blocks": blocks}}
+        st2 = {}
+        _post_narration_attr(res, st2, {"章": paras})
+        return blocks["1"]["pred"], st2
+
+    assert _pn("伊尔文收拾着器具，传出如金属摩擦一样的嗓音。",
+               "德亚.卡文迪许")[0] == "伊尔文"
+    assert _pn("阿奇尔话音还没落，德亚扔了个袋子过去。",
+               "德亚.卡文迪许")[0] == "阿奇尔"
+    assert _pn("德亚笑笑没有出声，只是继续推着轮椅。",
+               "莎莉丝特")[0] == "莎莉丝特"
+    assert _pn("突然，德亚的身旁传来一道高贵的声音。",
+               "莎莉丝特")[0] == "莎莉丝特"
 
     print("role_assign selftest: 通过")
 
