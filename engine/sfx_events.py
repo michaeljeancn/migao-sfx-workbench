@@ -641,12 +641,3 @@ def detect_transitions(scenes):
              "why": s.get("why")} for s in scenes if s.get("transition")]
 
 
-def summarize(events, scenes):
-    all_sounds = [s for v in events.values() for s in v["sounds"]]
-    special = [s for s in all_sounds if is_special(s)]
-    return {"event_lines": len(events),
-            "sound_hits": len(all_sounds),
-            "special_sounds": len(special),
-            "special_ratio": round(len(special) / len(all_sounds), 4) if all_sounds else 0.0,
-            "scenes": len(scenes),
-            "transitions": sum(1 for s in scenes if s["transition"])}

@@ -2252,26 +2252,6 @@ def _is_near_name(a, b):
     return a in b or b in a
 
 
-def _near_names(paras, grp, roster_names, back=6, fwd=6):
-    """本段窗口（±6 行）里出现过的名册人名，按出现顺序返回。
-
-    名册只给「本批在场 + 这段窗口提到过的人」——后者才是模型可能要对上的
-    代称对象；把全书 49 条都塞进去，模型也不会多用到（用户 12-10 实测）。
-    """
-    lo = max(0, grp[0] - back)
-    hi = min(len(paras), grp[-1] + fwd + 1)
-    blob = []
-    for j in range(lo, hi):
-        for k in ("clean", "text", "action_text"):
-            t = paras[j].get(k) or ""
-            if t:
-                blob.append(t)
-    s = "\n".join(blob)
-    out = []
-    for nm in roster_names:
-        if nm and nm in s and nm not in out:
-            out.append(nm)
-    return out
 
 
 def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
@@ -2684,18 +2664,6 @@ def _scene_people(paras, blocks, spans, sk, names):
     return people
 
 
-def _addr_target(paras, i, sk, spans, people, self_name=""):
-    """「对方」「这家伙」这类代称 → 场景里另一个人。
-
-    只在场景内**恰好两人**、且能确定不是谁时才返回；三人以上「对方」有歧义，
-    宁可返回空让上层落龙套，也不猜。
-    """
-    p = (paras or [{}])[i] if 0 <= i < len(paras or []) else {}
-    lead = _lead_text(p) or ""
-    if not any(a in lead for a in _ADDR_OTHER):
-        return ""
-    cand = [n for n in (people or []) if n and n != self_name]
-    return cand[0] if len(cand) == 1 else ""
 
 
 def _fill_unowned(paras, blocks, stats, generic, chapter_no=1, names=None,
