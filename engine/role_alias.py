@@ -792,36 +792,6 @@ def _feature_units(name):
 _WIN = 16
 
 
-def _hair_owners(txts, inbook):
-    """色值 → 原文里共用它的**真名**集合。运行时从正文算，不是预先写死。
-
-    用户 12-16 下定的客观判据：「银发可以在一定程度上成为明显特征，因为
-    现实生活中黑发最多、金发也不少、红发很少、银发年轻人几乎没有…而金发
-    男子、黑发女子、银发老者其实无法真正构成特征，还要结合其他特征」。
-
-    所以关键不是颜色出现多少次，而是**有多少个不同角色共用它**：
-      银白 20 处 → 只有梅薇丝 1 个人       → 单靠它就近乎身份代称
-      金  25 处 → 伯劳特/国王/公爵/王后/阿尔弗雷德 → 毫无区分力
-      黑  15 处 → 伊莎玛拉、拉弥娅 2 个人   → 分不清（「黑发男子」必然出错）
-    """
-    owners = {}
-    for t in txts:
-        for col in _hair_phrases(t):
-            rx = _anchor_re([col])
-            if not rx:
-                continue
-            for m in rx.finditer(t):
-                win = t[max(0, m.start() - _WIN):m.end() + _WIN]
-                bucket = owners.setdefault(col, set())
-                for n in inbook:
-                    if n not in win or len(n) < 2:
-                        continue
-                    if _is_pure_hair(n) or _is_identity_word(n):
-                        continue          # 「银发」「高等精灵」不是角色
-                    if _feature_units(n)[0] and _feature_units(n)[1]:
-                        continue          # 另一个特征名，不是真名
-                    bucket.add(n)
-    return owners
 
 
 def _hair_exclusive(col, owners):
@@ -2438,15 +2408,6 @@ def _alternates(blocks, a, b):
     return False
 
 
-def _mention_lines(data, mention):
-    """这个指称在**叙述**里出现在哪些章、几次。对白内容不参与。"""
-    narr, _sp = _chapter_parts(data)
-    hits = {}
-    for t, txt in narr.items():
-        n = txt.count(mention)
-        if n:
-            hits[t] = n
-    return hits
 
 
 _LEVEL_WEIGHT = {"主角": 4, "主要配角": 3, "次要配角": 2, "系统声部": 2, "龙套": 1}

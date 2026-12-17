@@ -719,12 +719,6 @@ def with_carry(cfg, carry):
     return out
 
 
-def scene_at(scenes, line):
-    """某行属于哪个场景（末段兜底）。"""
-    for s in scenes:
-        if s["start"] <= line <= s["end"]:
-            return s
-    return scenes[-1] if scenes else None
 
 
 def selftest():

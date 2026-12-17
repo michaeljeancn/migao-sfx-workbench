@@ -540,11 +540,5 @@ def ensure(project_dir, paragraphs, generic_identity, generic_group):
     return book
 
 
-def as_identity(project_dir):
-    """本书的类名词集合：判定层拿它和通用词表并起来用。"""
-    return set(load(project_dir).get("identity") or ())
 
 
-def as_places(project_dir):
-    """本书的世界专名：用于把地名从「疑似人名」里排除。"""
-    return set(load(project_dir).get("places") or ())

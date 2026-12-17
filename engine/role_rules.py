@@ -140,24 +140,6 @@ def causative_subject(clause, names):
     return None
 
 
-def track_subject_before(before, names):
-    subj = None
-    answer = None
-    for cl in clauses(before):
-        s = subject_of(cl, names)
-        if s:
-            subj = s
-        else:
-            cs = causative_subject(cl, names)
-            if cs:
-                subj = cs
-            else:
-                lead = cl.strip()
-                if any(lead.startswith(x) for x in PRONOUN):
-                    pass                      # 代词沿用；subj 为空则仍为空
-        if VERB_RE.search(cl):
-            answer = subj
-    return answer
 
 
 def pick_after(after, names):
@@ -241,37 +223,8 @@ def attr_verb(nxt, name_pos, name_len):
     return False
 
 
-def next_strict(nxt, names, pure):
-    if not nxt or not pure:
-        return None
-    hits = names_in(nxt, names)
-    if not hits or hits[0][0] != 0:
-        return None
-    nm = hits[0][1]
-    if len(set(h[1] for h in hits)) != 1:
-        return None
-    if locative_after(nxt, 0, nm):
-        return None
-    if not attr_verb(nxt, 0, len(nm)):
-        return None
-    return nm
 
 
-def unique_narr_local(before, after, names):
-    """只看紧邻引号的两小段：引号前最后一个子句、引号后第一个子句。"""
-    win = []
-    cb = clauses(before)
-    ca = clauses(after)
-    if cb:
-        win.append(cb[-1])
-    if ca:
-        win.append(ca[0])
-    cand = []
-    for cl in win:
-        nm = subject_of(cl, names)
-        if nm and nm not in cand:
-            cand.append(nm)
-    return cand[0] if len(cand) == 1 else None
 
 
 # ---- v14 定稿：唯一主语 / 严格下一行 / 呼语否决 ----

@@ -203,61 +203,6 @@ def salience(sound):
 MD_SFX_REPEAT = 3
 
 
-def merge_md_events(events, md_sfx, start, end, repeat=MD_SFX_REPEAT, text_at=None):
-    """【当前不参与出稿，仅供对照分析】
-
-    11-14 曾用它把建议文档的音效表并进成品，实测是降级：md 的音效表由规则层
-    产出（local_analyze 的裸词映射，narrow 模式下小模型只挑音乐描述词、从不判断
-    有没有声音），而且没有成品这层的人声归属。于是「战斗中」→ 厮杀、
-    「嘲笑金钱」→ 笑、「骷髅的笑声」→ 笑 这些都会被搬进 Word，而这三种情况
-    出稿时的 detect_events 一条都不会报。
-
-    留在库里是因为它仍是比对「md 说法 vs 出稿规则」差异的工具，
-    但 render_docx / review_harness 已不再调用。要用请显式传参，别接回默认路径。
-
-    返回 (events, from_md_lines, dropped_repeat, dropped_noun)。
-    """
-    if not md_sfx:
-        return events, 0, 0, 0
-    out, seen, dropped, nounless = {}, {}, 0, 0
-    for ln in sorted(md_sfx):
-        if not (start <= ln <= end):
-            continue
-        text = (text_at or {}).get(ln, "")
-        cands = []
-        for s in md_sfx[ln]:
-            if not s:
-                continue
-            ss = sound_source.resolve(s, text) if text_at else None
-            if ss is None:                      # 不是声源：本身就是声音
-                if text_at and sound_source.blocked_out(s, text):
-                    nounless += 1
-                    continue
-                cands.append(s)
-                continue
-            if not ss:
-                nounless += 1                   # 有声源、没发声动作 → 不出声
-                continue
-            cands.extend(ss)
-        ss = []
-        for s in cands:
-            n = seen.get(s, 0)
-            if n >= repeat:
-                dropped += 1
-                continue
-            seen[s] = n + 1
-            if s not in ss:
-                ss.append(s)
-        if ss:
-            out[ln] = {"sounds": ss, "evidence": [{"from": "md"}],
-                       "classes": [sound_source.class_of(s) or sfx_events.sound_class(s)
-                                   for s in ss],
-                       "from_md": True}
-    n_md = len(out)
-    for ln, ev in (events or {}).items():
-        if ln not in out:
-            out[ln] = ev
-    return out, n_md, dropped, nounless
 
 
 def inventory(chapter, bgms, cfg, g, sfx_families=None):

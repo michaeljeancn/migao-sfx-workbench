@@ -2036,17 +2036,8 @@ def profile_pass(ctx, data, result, st, pct=None, want=None):
     return out
 
 
-def gender_pass(ctx, data, result, st):
-    """兼容旧调用：只判性别。"""
-    return profile_pass(ctx, data, result, st, want=("gender",))
 
 
-def _load_tab(pdir):
-    try:
-        import role_alias as RAL
-        return RAL.Table(os.path.join(pdir, "角色别名.json"))
-    except Exception:
-        return None
 
 
 def step_cast(ctx, st):
@@ -2290,6 +2281,11 @@ def step_cast(ctx, st):
     stats = result.get("stats") or {}
     if stats.get("discovered"):
         st.push("原稿没有角色前缀：已从正文发现角色候选，逐章列在页面下拉里，供你确认或改写")
+    if stats.get("scene_err"):
+        st.push("场景切分出错，已跳过场景证据：%s" % stats["scene_err"])
+    _idst = stats.get("identity") or {}
+    if _idst.get("error"):
+        st.push("身份台账阶段出错，已跳过：%s" % _idst["error"])
 
     # 性别：纯文本工程没有【角色-男】前缀，性别整列是空的，配音拿不到、龙套男女分组
     # 也挂不上（12-01 用户实测：183 人全空）。原稿前缀仍是唯一真值（上面已扫过），

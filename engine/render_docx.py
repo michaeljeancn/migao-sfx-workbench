@@ -120,15 +120,6 @@ def md_sfx_for_chapter(md_sfx, title):
     return None
 
 
-def sfx_for_book(md_path, script_path, material=None):
-    """md 的音效线索只在「这份 md 就是这本书的」时才用，否则返回空（退回规则）。"""
-    if not md_path or not os.path.exists(md_path):
-        return {}, ""
-    if not same_book(md_path, script_path, material):
-        return {}, ""
-    d = parse_md_sfx(md_path)
-    n = sum(len(v) for v in d.values())
-    return d, "建议文档.md（%d 条音效线索，%d 章）" % (n, len(d))
 
 
 
@@ -645,10 +636,6 @@ def rows_from_plan(chapter, before, after):
     return rows
 
 
-def build_rows(chapter, bgms, cfg, max_items=6, dedup_window=3):
-    """调试用：纯文本重渲染（不保留改稿格式），返回扁平 rows。"""
-    before, after, stats = build_plan(chapter, bgms, cfg, max_items, dedup_window)
-    return rows_from_plan(chapter, before, after), stats
 
 
 # ---------------------------------------------------------------------------

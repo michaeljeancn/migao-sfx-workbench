@@ -14,9 +14,12 @@ class Dry(object):
 
 
 def main():
+    if len(sys.argv) < 2:
+        print("用法：python _measure_sections.py <原稿路径.txt>")
+        sys.exit(1)
     import parse_script_docx as PSD
     import role_assign as RA
-    d = PSD.load_script(r"D:/喜马拉雅/我就是大灾变！/文稿/我就是大灾变！.txt")
+    d = PSD.load_script(sys.argv[1])
     be = Dry()
     RA.assign(d, chapters=list(range(12)), backend=be)
     a, b = be.calls[0]

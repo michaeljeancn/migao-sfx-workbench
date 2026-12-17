@@ -87,16 +87,6 @@ def save(pdir, data):
             return False
 
 
-def load_texts(pdir):
-    """{行号字符串: 该行去角色前缀后的完整正文}，给界面做字符级选段。"""
-    p = _path(pdir, TEXT_FILE)
-    if not os.path.exists(p):
-        return {}
-    try:
-        d = json.load(io.open(p, encoding="utf-8"))
-    except Exception:
-        return {}
-    return d.get("lines") or {}
 
 
 def save_texts(pdir, lines):

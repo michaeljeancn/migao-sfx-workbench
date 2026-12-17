@@ -234,9 +234,6 @@ def chapters_from_cues(cues, lines, headings=None):
 # ----------------------------------------------------------------------------
 # 4. analyze：三模式 Provider（原型默认 rule；local/userkey/builtin 预留并优雅降级）
 # ----------------------------------------------------------------------------
-def analyze_rule(chapters):
-    # 规则已内置在 segment 中；此处为占位，保持接口一致
-    return chapters
 
 
 def make_search_url(template, query):
