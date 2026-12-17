@@ -1046,12 +1046,64 @@ def _remote_probe_cached(endpoint, model, api_key, timeout=10.0):
     return hit
 
 
+_RULE_FALLBACK_OK = [False]
+
+
+def _confirm_rule_fallback(reason, st=None, ask=None):
+    """两个模型都不可用时，询问用户后才允许按纯规则跑（用户 12-17 定）。
+
+    不再静默降级：用户拒绝（或非交互环境无法询问）直接抛 EngineError 终止本步。
+    ask 仅供自检注入；Windows 桌面弹出确认框，终端下走 input()。
+    """
+    if _RULE_FALLBACK_OK[0]:
+        return True
+    msg = ("云端大模型与本地 4B 都不可用（%s）。\n\n"
+           "本次不会自动降级成纯规则结果。是否按「纯规则」继续出稿？\n"
+           "（规则模式不运行判断层，质量会明显下降；选「否」请先修复模型）"
+           % (reason or "原因未知"))
+    env = (os.environ.get("MIGAO_RULE_FALLBACK") or "").strip().lower()
+    if env in ("yes", "1", "true", "y", "是"):
+        ok = True
+    elif env in ("no", "0", "false", "n", "否"):
+        ok = False
+    elif ask is not None:
+        ok = bool(ask(msg))
+    elif sys.platform.startswith("win"):
+        try:
+            import ctypes
+            IDYES = 6
+            MB_YESNO, MB_ICONQUESTION = 4, 0x20
+            r = ctypes.windll.user32.MessageBoxW(
+                None, msg, "米稿声音坊", MB_YESNO | MB_ICONQUESTION)
+            ok = (r == IDYES)
+        except Exception:
+            ok = False
+    elif sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
+        try:
+            ok = input(msg + "\n[y/N] ").strip().lower() in ("y", "yes", "是")
+        except Exception:
+            ok = False
+    else:
+        ok = False
+    if not ok:
+        raise EngineError(
+            "云端与本地模型都不可用（%s），且未确认按纯规则继续，已停止。"
+            "请修复模型后重试。" % (reason or "原因未知"))
+    _RULE_FALLBACK_OK[0] = True
+    if st is not None:
+        try:
+            st.push("已确认：本次按纯规则出稿（云端/本地模型均不可用，判断层不运行）")
+        except Exception:
+            pass
+    return True
+
+
 def _resolve_llm(st, quiet=False, force_local=False):
     """解析本次真正用哪个后端：remote / local / off，并走完降级链。
 
-    用户 12-01 定：**云端探测失败 → 只要有本地 4B 就先走 4B → 4B 也没有才走规则。**
-    探测失败含 Key 错、地址错、模型名不存在、限流、断网——都在开跑前就发现，
-    不会跑半小时才在日志尾巴看到成片失败。
+    云端探测失败 → 只要有本地 4B 就先走 4B；
+    两个模型都不可用时**必须询问用户**，确认后才按纯规则跑（off），
+    拒绝则抛 EngineError，绝不静默降级。
 
     返回 (mode, endpoint, model, api_key, timeout)。force_local=True 用于
     「云端跑到一半失败」的运行时重试：跳过探测直接起本地 4B。
@@ -1071,7 +1123,8 @@ def _resolve_llm(st, quiet=False, force_local=False):
     cloud_why = ""
 
     if mode == "off":
-        say("设置里关掉了模型分析，本次按规则模式出稿")
+        # 老的 off 档：同样必须先问用户，不能因为历史设置就静默裸跑规则。
+        _confirm_rule_fallback("模型档位被设为 off（旧设置）", st)
         return "off", None, "", "", 0
 
     if mode == "remote":
@@ -1126,15 +1179,16 @@ def _resolve_llm(st, quiet=False, force_local=False):
     if local.get("model") and not os.path.exists(local["model"]):
         say("设置里的模型文件不在了：%s（改按自动查找）" % local["model"])
     if not exe:
-        # 只支持 4B：找不到就明确告警 + 转规则模式，绝不静默回退到 0.6B 等弃用档位。
+        # 只支持 4B：找不到就明确告警，且必须经用户确认才转规则模式，
+        # 绝不静默回退到 0.6B 等弃用档位或直接裸跑。
         # _find_llm_assets 在缺权重时返回 (None, None)，故运行时/权重两种缺失在此统一提示。
         if cloud_why:
-            say("【云端不可用，本机也没有 4B】%s；本次按规则模式出稿（判断层不运行、质量会下降）"
-                % cloud_why)
+            why = "云端不可用：%s；本机也没有 4B 模型" % cloud_why
         else:
-            say("【重要】未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失），"
-                "本次按规则模式出稿（判断层不运行、质量会下降）；"
-                "请在「设置 → 本地模型」选下载源安装（默认国内代理），或在设置里指定模型路径")
+            why = ("未找到可用的本地模型（运行时或唯一支持的 Qwen3.5-4B 权重缺失）；"
+                   "请在「设置 → 本地模型」选下载源安装，或指定模型路径")
+        say("【重要】" + why)
+        _confirm_rule_fallback(why, st)
         return "off", None, "", "", 0
 
     try:
@@ -1150,7 +1204,8 @@ def _resolve_llm(st, quiet=False, force_local=False):
         exe, gguf, port, timeout_s=180, st=st)
     if _LLM_PROC is not None and ep:
         return "local", ep, "local", "", 400
-    say("本地模型启动失败（GPU 与 CPU 都没起来），改用规则模式")
+    say("本地模型启动失败（GPU 与 CPU 都没起来）")
+    _confirm_rule_fallback("本地 4B 启动失败（GPU 与 CPU 都没起来）", st)
     return "off", None, "", "", 0
 
 
@@ -2092,7 +2147,7 @@ def step_cast(ctx, st):
         # 与判断层同一条降级链：云端探测不通 → 本地 4B → 都没有才规则。
         cast_mode, server, _cm, _ck, _ct = _resolve_llm(st, quiet=True)
         if not server:
-            st.push("本地模型不可用：本次只跑规则与回合推断，其余留给你在复核界面改")
+            st.push("已确认按纯规则继续：本次只跑规则与回合推断，其余留给你在复核界面改")
         # 云端模式必须走统一后端：它带 Authorization 与设置里的模型名。
         # 以前这里把 endpoint 直接塞给 role_assign._chat，请求头没有 Key、
         # 模型名固定写 "local"，云端一次都调不通，还被 except 静默吞掉。
