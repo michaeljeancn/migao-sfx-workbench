@@ -208,7 +208,8 @@ def _mute_names(paras, names):
     return out
 
 
-def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None):
+def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None,
+                scene_ix=None):
     """候选池：**本场景参与者**（用户口径：对白按场景判断，不按章）。
 
     旧实现把「窗口内叙述提到的所有在册名」「本章高频 top3」「本章抽取的
@@ -224,23 +225,51 @@ def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None):
     """
     ban = mute or ()
     out = []
+    # A/B 开关：MIGAO_NO_CAND_FILTER=1 退回旧候选池（不筛纯特征词、只扫本回合
+    # 窗口）。候选池每一次改动都会同时影响「选对」和「选错」，必须能单独立标记
+    # 才能隔离出是哪个子改动造成的（前 50 章 v10n50 实测 766，比上一轮 772 低）。
+    _old_pool = os.environ.get("MIGAO_NO_CAND_FILTER") == "1"
     # 空场景表等于「这个场景一个人都没判出来」——此时按它收窄会把候选池清空，
     # 模型拿到空选项就只能瞎猜或全部弃权（12-16 实测：同一个批次，空表时候选池
     # 只剩 1 个，None 时有 5 个）。场景表**只在真有内容时**才用来收窄。
     if scene_people:
         for n in scene_people:
-            if n and n not in out and n != "系统" and n not in ban:
+            # 场景清单里也会混进纯特征词（高等精灵/银龙/低下头）：那是叙述里
+            # 抽出来的类名，`scene_roster` 只按「出现过」收人，没按「能不能当
+            # 称呼」筛。模型见词就抄，章29 三块真值梅薇丝全抄成「高等精灵」
+            # （全量实测 104 块出现该违规词）——这里必须用同一个 `_cand_ok`。
+            # **真名无条件放行**：名册（names）里的是模型/规则已确认的角色，
+            # 「精灵王」「亡灵大法师」「众木精灵」都是真角色，不能被 `_cand_ok`
+            # 的通用属性判据误伤。只筛场景清单里那些没有真名的指称。
+            if n and n != "系统" and n not in out and n not in ban \
+                    and (_old_pool or n in names or _cand_ok(n)):
                 out.append(n)
         # 场景内只写了特征、没写真名的人：补进候选（模型才能照抄叙述里的称呼）。
-        for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
+        # 用户 12-17：「如果确实原文有『司祭少年』，且经过扫描，全文都没有再
+        # 出现过，确实可以当作专指」——所以 `_pn_ident` 产出的描述性指称要进池；
+        # 纯特征词（银发/黑发/高等精灵）由 `_cand_ok` 挡掉。
+        # scene_ix = 本场景全部段落（没有时退回本回合窗口）。
+        _span = (range(max(0, grp[0] - WINDOW),
+                       min(len(paras), grp[-1] + WINDOW + 1))
+                 if _old_pool else
+                 (scene_ix or range(max(0, grp[0] - WINDOW),
+                                    min(len(paras), grp[-1] + WINDOW + 1))))
+        for j in _span:
             if j in lab:
                 continue
             t = txt(paras[j])
             for nm in (_pn_hair(t), _pn_ident(t)):
-                if nm and nm not in out and _plausible_name(nm) and nm not in ban:
+                if nm and nm not in out and _plausible_name(nm) \
+                        and (_old_pool or _cand_ok(nm)) and nm not in ban:
                     out.append(nm)
         return out
     # 没有场景信息时（单测/旧数据）退回旧口径。
+    # 场景内**叙述交代过的描述性指称**（「司祭少年」「黑袍人」「晨光女神的
+    # 司祭」）必须进池：用户 12-17 定的「按场景取角色、场景里所有的人列出来」，
+    # 也是「结合场景给出专指、缩小范围」。实测 738 块判错块里 348 块（47.2%）
+    # 的正确答案**根本不在候选池**——ch25 真值「司祭少年」，池里四个名字没有
+    # 一个是它；ch17 真值费奇，池里只有拉弥娅/德亚/卡米尔。这不是模型的问题，
+    # 是规则没给人。
     for j in range(max(0, grp[0] - WINDOW), min(len(paras), grp[-1] + WINDOW + 1)):
         if j in lab and lab[j][0] not in (UNK, "系统") and lab[j][0] not in out:
             out.append(lab[j][0])
@@ -257,9 +286,41 @@ def _candidates(paras, names, lab, grp, freq, mute=None, scene_people=None):
             continue
         t = txt(paras[j])
         for nm in (_pn_hair(t), _pn_ident(t)):
-            if nm and nm not in out and _plausible_name(nm) and nm not in ban:
+            if nm and nm not in out and _plausible_name(nm) \
+                    and _cand_ok(nm) and nm not in ban:
                 out.append(nm)
     return [n for n in out if n != "系统" and n not in ban]
+
+
+_CAND_BAD_WORD = ("低下头", "低头", "灵魂", "面纱", "面具", "人类", "骷髅")
+
+
+def _cand_ok(s):
+    """这个指称能不能作为候选**交给模型选**（用户 12-17 三条口径）。
+
+    候选池里的每一项模型都会照着抄，所以只放「能当角色名的」：
+      · 纯特征词（银发/黑发/金发/高等精灵/疤痕）不进——常见发色不是专指，
+        稀有发色单独也还不是称呼；它们进池只会把真名挤掉（章29 三块实错，
+        真值梅薇丝，模型照抄了池里的「高等精灵」）。
+      · 四要素合成（司祭少年/黑袍人/疤痕男子）要进——这是「结合场景给出
+        专指、缩小范围」那条，也是 `_pn_hair`/`_pn_shape` 的产出。
+    """
+    s = str(s or "")
+    if not s or s in _CAND_BAD_WORD:
+        return False
+    # 只有发色/身体维度、没有身份没有种族没有人形词 → 纯特征词
+    if re.match(r"^[%s]发$" % "".join(_PN_HAIR_RARE + ("金", "黑", "白", "红",
+                                                       "灰", "棕", "褐")), s):
+        return False
+    if any(w in s for w in _PN_BODY_WORDS) and not any(
+            w in s for w in _PN_IDENT_TAIL + ("壮汉", "大汉", "汉子", "老者")
+    ) and not any(w in s for w in _PN_IDENT + _PN_RACE_WORDS):
+        return False
+    if any(w in s for w in _PN_RACE_WORDS) and not any(
+            w in s for w in _PN_IDENT_TAIL + ("壮汉", "大汉", "汉子", "老者")
+    ) and not any(w in s for w in _PN_IDENT):
+        return False
+    return True
 
 
 def _info(ch):
@@ -386,6 +447,23 @@ _PN_HAIR_ONE = {"银白": "银", "雪白": "白", "乌黑": "黑", "金黄": "�
 _PN_HAIR_TAIL = re.compile(
     r"%s\s*$" % ("|".join(_PN_IDENT_TAIL)))
 
+# 能**单独**当特指的稀有发色（用户 12-17 反复强调）：「发色除了比较稀有的
+# （蓝色、银色、绿色这些），其他的都没办法作为真正的特征，必须组合出来才可
+# 以」。金/黑/白/红/棕/褐 在网文里几十个人都有，「金发男子」「黑发男子」既不
+# 是专指也无法桥接真名——它们进候选池只会把真名挤掉（章29 实测「高等精灵」
+# 三块全错，真值是梅薇丝）。
+_PN_HAIR_RARE = ("蓝", "银", "绿", "紫", "青", "粉")
+
+# 身体特征（用户 12-17）：没有发色的人靠这些东西同样能当特指。
+_PN_BODY_WORDS = ("疤痕", "刀疤", "伤疤", "眼疤", "疤脸", "独眼", "瞎眼", "断臂",
+                  "独臂", "断腿", "跛脚", "纹身", "刺青", "胎记", "光头", "秃头",
+                  "蒙面", "面纱", "面具", "假肢", "义肢", "麻子", "黑痣", "泪痣",
+                  "疤")
+# 种族词（四要素里的「种族」）：用户 12-17 明确要把它并进特指。
+_PN_RACE_WORDS = ("高等精灵", "木精灵", "半精灵", "精灵", "兽人", "半兽人",
+                  "龙人", "半龙人", "银龙", "黑龙", "矮人", "人类", "魔族",
+                  "吸血鬼", "天使", "恶魔", "亡灵", "骷髅", "狼人")
+
 _PN_MAX = 10        # 占位名上限：再长就不像名字，不如退回场景
 
 
@@ -486,6 +564,37 @@ def _pn_ok(s):
     return s
 
 
+# 「德亚并肩」「德亚并未」「德亚当即」这类**前向粘连词**：真名后面紧跟虚词/
+# 副词，被切词当成了名字的一部分。它们在名册里各占一行、在 cand 里挤掉真
+# 名字，还把 `_full_form` 的成绩算错（德亚 ⊂ 德亚并）。作用域只限「已等于
+# 名册里另一个名字 + 虚词尾巴」的形态，不会伤到「并肩」本身是名字部分的字。
+_PN_GLUE = re.compile(
+    r"(?:并|且|也|还|又|就|都|却|才|正|刚|当即|也是|并未|并不|立刻|马上|随即|"
+    r"仍然|依旧|当时|当然)+")
+
+
+def _pn_glued(s, names=()):
+    """把「真名 + 虚词残尾」切回真名；切不回去返回原串。
+
+    只认**名册里存在的**真名，不凭空造：优先匹配名册里的写法（「德亚.卡文迪许」
+    这种全形也能命中），名册里没有时再看剥掉虚词尾的那截本身是不是名册里的
+    短名（「德亚也不是」→「德亚」）。
+    """
+    t = str(s or "")
+    got = []
+    for n in (names or ()):
+        if len(n) < len(t) and t.startswith(n) and _PN_GLUE.fullmatch(t[len(n):]):
+            got.append(n)
+    if got:
+        return max(got, key=len)
+    # 名册里没有这个写法（只有全形「德亚.卡文迪许」）：在任意切点试剥，
+    # 剥下的尾巴必须是纯虚词，剩下的那截至少 2 字。
+    for k in range(len(t) - 1, 1, -1):
+        if _PN_GLUE.fullmatch(t[k:]):
+            return t[:k]
+    return t
+
+
 def _pn_ident(text):
     """句首的身份称呼：「司祭少年神色呆呆的…」→「司祭少年」。
 
@@ -507,24 +616,549 @@ def _pn_ident(text):
     return s if _pn_ok(s) else ""
 
 
-def _pn_hair(text):
-    """外貌长句抽成短名：「有着一头华丽银白色长发的少年」→「银发少年」。
+def _pn_body(text):
+    """身体特征当名字：原文只写「左眼角有道疤痕的男子」，没有发色也没有身份。
 
-    原文很少写「银发少年」这种紧凑说法，多是「有着一头…的」铺开一句；
-    直接截前 10 字会得到「头华丽银白色长发的」这种废名，所以要按
-    「颜色 + 毛发」重组，再接上句末的人形名词。
+    用户 12-17：「居然只有毛发么？…万一一个人没写发色，但写了『左眼角有道
+    疤痕』，你就不用了么？」。所以取原文那个特征词 + 人形词，跟毛发同权。
+    """
+    s = str(text or "")
+    core = ""
+    for w in sorted(_PN_BODY_WORDS, key=len, reverse=True):
+        if w in s:
+            core = w
+            break
+    if not core:
+        return ""
+    tail = ""
+    t = _PN_HAIR_TAIL.search(s)
+    if t:
+        tail = t.group(0)
+    return _pn_ok(core + tail)
+
+
+def _pn_hair(text):
+    """外貌长句抽成短名：四要素合成（外貌 + 身份 + 种族 + 性别）。
+
+    用户 12-17 定的结构：「外貌特征+身份+性别+种族，当未能确定真名的时候，
+    应该都这样来」。旧写法只拼「色 + 发 + 人形词」，于是原文写了「有着一头
+    金色头发的男子」就得到「金发男子」这种**纯外貌**名——而纯外貌不是专指
+    （全书好几个人都是金发），既不能当角色名，也没法桥接到真名。
+
+    现在按原文顺序拼：身份/种族词（司祭、圣骑士、高等精灵…）+ 外貌（毛发或
+    身体特征）+ 人形词。拼出来的仍是同一个人的特指时，`_pn_core` 会把它归并。
     """
     if not text:
         return ""
+    ident = _pn_ident(text)
+    race = ""
+    for w in sorted(_PN_RACE_WORDS, key=len, reverse=True):
+        if w in text:
+            race = w
+            break
+    appearance = ""
+    head_color = ""
     m = _PN_HAIR.search(text)
-    if not m:
+    if m:
+        head_color = _PN_HAIR_ONE.get(m.group(1), m.group(1))
+        appearance = head_color + "发"
+    if not appearance:
+        appearance = _pn_body(text)
+    # **只有种族词的名字不成立**（「骷髅」「人类」「精灵男人」）：种族/性别是
+    # 通用属性，不是专指。用户 12-17：「没有真名，就不能用通用身份或者单纯的
+    # 外貌特征作为角色名」。v10 实测：放开种族后「骷髅/人类/精灵男人」这类
+    # 块从 8 涨到 21，且**一个都没对**（模型只会在候选池里挑它，抢掉真名）。
+    # 所以要求至少还有一个**特指要素**：外貌（毛发/身体特征）或身份称呼。
+    if not (ident or appearance):
         return ""
-    color = _PN_HAIR_ONE.get(m.group(1), m.group(1))
+    # 常见发色单独不成立（见 _PN_HAIR_RARE）：只能和身份/种族组合。
+    # 只判**真的写了发色**的情况；身体特征（疤痕男子）不受这条约束——
+    # 用户原话是「发色除了比较稀有的…其他的都没办法作为真正的特征」，
+    # 说的是颜色，不是「左眼角有道疤痕」。
+    if head_color and not ident and not race and head_color not in _PN_HAIR_RARE:
+        return ""
     tail = ""
     t = _PN_HAIR_TAIL.search(text)
     if t:
         tail = t.group(0)
-    return _pn_ok(color + "发" + tail)
+    if not tail:
+        # 原文这一段没写人形词（「一个纹身的壮汉」里的「壮汉」不在表里）：
+        # 单靠特征词当名字太短，补一个原文出现过的人形词，否则拼出来不像称呼。
+        for w in ("壮汉", "大汉", "汉子", "男子", "女子", "少女", "少年",
+                  "老者", "男人", "女人"):
+            if w in text:
+                tail = w
+                break
+    head = race or ident
+    # 已经带了人形词就不再重复拼：`独眼老者` 后面的 `老者` 是同一个词，
+    # 拼成「独眼老者老者」；`疤痕男子` 同理。身份词自带尾巴时也跳过。
+    if tail and ((head and head.endswith(tail))
+                 or appearance.endswith(tail)):
+        tail = ""
+    name = (head or "") + appearance + tail
+    return _pn_ok(name)
+
+
+def _pn_shape(text):
+    """四要素版的「长句→短名」：外貌 + 种族/身份 + 人形词，且**一律不重复**。
+
+    `_pn_hair` 只认紧挨着的「色+发」「疤/独眼」；原文写「拥有着晨曦之力，金发
+    的少女」这类带定语、色词与人形词隔开几个字的句子，它抓不到，整句就被当成
+    名字（「金发的少女」）。用户 12-17：「没有真名，就不能用通用身份或者单纯
+    的外貌特征作为角色名」——外貌 + 身份/种族 + 人形词这种**四要素合成**才是
+    合法的特指名。
+    """
+    s = str(text or "")
+    if not s:
+        return ""
+    ident = ""
+    m = _PN_IDENT_RX.search(s)
+    if m:
+        ident = m.group(1) + (m.group(2) or "")
+    race = ""
+    for w in sorted(_PN_RACE_WORDS, key=len, reverse=True):
+        if w in s:
+            race = w
+            break
+    app = ""
+    head_color = ""
+    hm = _PN_HAIR.search(s)
+    if hm:
+        head_color = _PN_HAIR_ONE.get(hm.group(1), hm.group(1))
+        app = head_color + "发"
+    if not app:
+        app = _pn_body(s)
+    tail = ""
+    t = _PN_HAIR_TAIL.search(s)
+    if t:
+        tail = t.group(0)
+    if not tail:
+        for w in ("壮汉", "大汉", "汉子", "男子", "女子", "少女", "少年",
+                  "老者", "男人", "女人"):
+            if w in s:
+                tail = w
+                break
+    head = ident or race
+    # **没有人形维度就只是人形词本身**（「身穿黑袍的高大男人」会抽出「男人」）：
+    # 这种不是指称，是通用属性，v10 实测它们进候选池只会抢掉真名。
+    if not (app or head):
+        return ""
+    # 常见发色单独不成立（见 _PN_HAIR_RARE），必须组合身份/种族。
+    # 只判真的写了发色；身体特征不受这条约束。
+    if head_color and not head and head_color not in _PN_HAIR_RARE:
+        return ""
+    # 三段之间只要有一方是另一方的前缀/后缀就不再重复拼。
+    def overlap(a, b):
+        return bool(a and b) and (a.startswith(b) or b.startswith(a)
+                                  or a.endswith(b) or b.endswith(a))
+    if overlap(head, app):
+        head = ""
+    if overlap(head, tail):
+        tail = ""
+    if overlap(app, tail):
+        tail = ""
+    return _pn_ok((head or "") + app + tail)
+
+
+# ---------------------------------------------------------------------------
+# 特征名块的兑现（用户 12-17：「没有真名，就不能用通用身份或者单纯的外貌特征
+# 作为角色名」）。**只对已经是纯外貌特征名**的块生效（全书当前 10 块），影响面
+# 可控；判据全部复用已有两条链，不另起体系：
+#   ① 称谓层（同 role_identity.titled_claims 的语义）：本场景内有在册说话人
+#      当面称呼「X殿下/大人」、且那句台词在跟对方说话（含您/你）→ 那个 X 就是他；
+#      序数写法按名册归一（「第一王子」→「大王子」）。
+#   ② 归属层（同 scene_roster.build_x 的语义）：块后紧邻叙述里唯一同性别在册名。
+#   ③ 点名层：本场景某句对白点了 2 个以上在册名（「好久不见了，A、B、C」），
+#      按特征名的性别收窄到唯一一人。
+# 三条都不成立 → 这个名字本身就不成立（第 87 章「黑发男子」：原文黑发是旁边
+# 女子的），按特征名性别落龙套，绝不留纯外貌当角色名。
+_FEAT_TITLE_W = ("王子", "王女", "王储", "公主", "殿下", "陛下", "大人",
+                 "少爷", "小姐")
+_FEAT_ORD = {"第一": "大", "第二": "二", "第三": "三", "第四": "四", "第五": "五"}
+_FEAT_SEX_F = ("她", "少女", "女子", "女人", "姑娘", "女孩", "娇喝", "小姐",
+               "女士", "夫人")
+_FEAT_SEX_M = ("他", "男子", "男人", "少年", "男孩", "壮汉", "汉子", "老者",
+               "老汉", "老头")
+# 特征名里必须有「人」：只有毛发/身体特征词、没有人形名词的（第 66 章
+# 「面纱」）是物件不是角色，不能当名字桥接到某个人。
+_FEAT_HUMAN = ("男子", "男人", "女子", "女人", "少年", "少女", "男孩", "女孩",
+               "姑娘", "汉子", "大汉", "壮汉", "老者", "老头", "老汉", "青年",
+               "人", "者")
+
+
+def _title_targets(text, inbook):
+    """原文用「X殿下/大人」称呼谁：返回名册里的写法（序数先归一）。"""
+    out = []
+    s = str(text or "")
+    for w in _FEAT_TITLE_W:
+        i = s.find(w)
+        while i >= 0:
+            raw = w
+            head = s[max(0, i - 2):i]
+            if len(head) == 2 and head[0] == "第" and head[1] in "一二三四五":
+                raw = _FEAT_ORD["第" + head[1]] + w
+            elif head[-1:] in tuple("大小二三四五"):
+                raw = head[-1] + w
+            if raw in inbook and raw not in out:
+                out.append(raw)
+            i = s.find(w, i + 1)
+    return out
+
+
+def _feat_sex(name, near=""):
+    """特征名的性别：名字里的「男子/少女」优先，写不出再看紧邻叙述。"""
+    s = str(name or "")
+    f = any(w in s for w in ("少女", "女子", "女人", "女孩")) or \
+        any(w in near for w in _FEAT_SEX_F)
+    m = any(w in s for w in ("男子", "男人", "少年", "男孩")) or \
+        any(w in near for w in _FEAT_SEX_M)
+    if f and not m:
+        return "女"
+    if m and not f:
+        return "男"
+    return ""
+
+
+def _near_subjects(paras, ix, inbook):
+    """块**之后**紧邻叙述里的「主语名字」，供特征名归属用。
+
+    只收两类，都是「这句话在讲谁」：
+      ① 小句主语（`德亚定住脚步` / `第一王子厌恶的掩着鼻子`）；
+      ② 引导语里带说话动词的名字（`莎莉丝特喃喃自语着`）。
+    「神秘的少女…望向德亚」的德亚是宾语，不收——它是被看的人，不是说话的人
+    （第 19 章 L1741 实测：收宾语会把银发少女错判成德亚）。
+    """
+    import role_rules as RR
+
+    out = []
+    if ix is None:
+        return out
+    # 只能跨 `speech_cont`（同一句引号被排版折成多段），**不能**跨
+    # `dialogue`/`mixed`：那是**另一个说话人的回合**，它后面的叙述属于那个
+    # 人，不是本块的收口。第 19 章 L1741 实测：旧写法一路跨过 1742「德亚
+    # 不敢多看她…冷笑道」和 1743/1744，最后在 1745「德亚的话无疑…」收出
+    # 「德亚」，把这一句少女的对白判成了德亚。
+    end = ix
+    while end + 1 < len(paras) and \
+            (paras[end + 1].get("kind") or "") == "speech_cont":
+        end += 1
+    for j in range(end + 1, min(len(paras), end + 4)):
+        p = paras[j] or {}
+        k = p.get("kind") or ""
+        if k in ("dialogue", "mixed", "inner"):
+            break                   # 下一个说话人的回合，叙述不是本块的
+        if k in _SPEECH_KINDS:
+            continue
+        t = p.get("clean") or p.get("text") or ""
+        for cl in RR.clauses(t):
+            s = RR.subject_strict(cl, inbook)
+            if s and s in inbook and s not in out:
+                out.append(s)
+        # 引导语主语（「X 喃喃自语着」）：名字 + 带说话动词的引导语
+        for nm in inbook:
+            pos = t.find(nm)
+            while pos >= 0:
+                if _SAY_RX.search(t[pos + len(nm):pos + len(nm) + 8]) \
+                        and nm not in out:
+                    out.append(nm)
+                pos = t.find(nm, pos + 1)
+    return out
+
+
+def _feat_intro_after(paras, ix, feat):
+    """块之后的紧邻叙述，是不是**在介绍这个特征人本身**。
+
+    原文常先出声、后介绍（45 章实测）：
+      3830“我们的德亚先生，竟然能和那个蛆虫一样的女人交流”
+      3831“当德亚…时，一道嘲弄的声音突然传来。”
+      3832“德亚定住脚步，他见着…一位…有着一头灿烂金发的男子拦住了他的路。”
+    “一道嘲弄的声音”就是 3830 的说话人，3832 把这个声音介绍成金发男子。
+    3831/3832 里的“德亚”是被拦住的人（听众），不是说话人——同性别指名
+    据此把 3830 判成德亚，真值是**大王子**。
+
+    判据只认字面：块后三段的某个小句里，同时出现该特征词（金发/银发/
+    疤痕…）和一个人形词（男子/少女…）。这表示那句话在描述这个人。
+    """
+    import role_alias as RAL
+    import role_rules as RR
+
+    hair, _age = RAL._feature_units(feat)
+    if not hair or ix is None:
+        return False
+    for j in range(ix + 1, min(len(paras or ()), ix + 4)):
+        p = paras[j] or {}
+        if (p.get("kind") or "") in ("dialogue", "mixed", "inner"):
+            break
+        t = p.get("clean") or p.get("text") or ""
+        for cl in RR.clauses(t):
+            if not any(h in cl for h in hair):
+                continue
+            if any(w in cl for w in _FEAT_HUMAN):
+                return True
+    return False
+
+
+def _sex_hint(name):
+    import role_gender as RG
+    return RG.name_hint(name) or ""
+
+
+def _bridge_features(paras, blocks, stats, names, book=None, ch_no=1):
+    """纯外貌特征块 → 真名（判据见上）。返回改动的块数。"""
+    import role_alias as RAL
+
+    inbook = {n for n in list(names or ()) + list(book or ())
+              if n and n != "系统"}
+    if not inbook or not blocks:
+        return 0
+    feats = []
+    for i, b in blocks.items():
+        # 必须同时看 pred 与 suggest：`_fill_unowned` 见到 suggest 就不再动这一块，
+        # pred 会一直是「未定」，最后由 `_final_fill` 才把 suggest 提成 pred。
+        # 只读 pred 的话，这 4 块（45章3830、176章20203、87章7775/7794/7796）
+        # 根本进不了 feats，桥接等于没跑（v10 实测）。
+        for key in ("pred", "suggest"):
+            v = str((b or {}).get(key) or "").strip()
+            if v in (UNK, "系统", ""):
+                continue
+            hair, age = RAL._feature_units(v)
+            if not (hair and age):
+                continue
+            # 只有毛发/身体特征、没有人的（「面纱」）是物件，不是特征名。
+            if not any(w in v for w in _FEAT_HUMAN):
+                continue
+            # **不能**用「在不在册」来筛：`_final_fill` 会把这些特征名直接
+            # 补进 cast（45 章「金发男子」、68 章「脸上留有疤痕的男子」都
+            # 这样进了 names），先判在册就把它们全挡在门外、桥接等于没跑。
+            feats.append((i, v, key))
+            break
+    if not feats:
+        return 0
+    ix_of = {}
+    for i, p in enumerate(paras or ()):
+        ix_of.setdefault((p or {}).get("line"), i)
+    spans = _scene_spans(paras)
+    # ① 场景内的称谓收口：每个场景各自统计，唯一才用
+    scene_title = {}
+    for i, b in blocks.items():
+        sp = str((b or {}).get("pred") or "")
+        if sp not in inbook:
+            continue
+        st = (b or {}).get("speech_text") or (b or {}).get("text") or ""
+        if not re.search(r"[您你]", str(st)):
+            continue
+        sk = _scene_of(spans, (b or {}).get("line"))
+        for w in _title_targets(st, inbook):
+            scene_title.setdefault(sk, [])
+            if w not in scene_title[sk]:
+                scene_title[sk].append(w)
+    # ③ 场景内的点名组：一句对白点了 >=2 个在册名
+    scene_party = {}
+    for i, b in blocks.items():
+        sp = str((b or {}).get("pred") or "")
+        st = str((b or {}).get("speech_text") or (b or {}).get("text") or "")
+        hits = [n for _p, n in role_rules.names_in(st, inbook)
+                if n in inbook and n != sp]
+        if len(hits) < 2:
+            continue
+        sk = _scene_of(spans, (b or {}).get("line"))
+        scene_party.setdefault(sk, set()).update(hits)
+    changed = 0
+    for i, v, _key in feats:
+        ix = ix_of.get((blocks.get(i) or {}).get("line"))
+        if ix is None:
+            ix = i if i < len(paras or ()) else None
+        near = "".join((paras[j].get("text") or "")
+                       for j in range(ix + 1, min(len(paras), ix + 4)) \
+                       ) if ix is not None else ""
+        # 引号被排版成多段的（speech_cont），收口叙述在整段话**结束之后**：
+        # 3818 的「莎莉丝特喃喃自语着」在 3822，只取 ix+1..+3 会漏掉。
+        if ix is not None:
+            tail_ix = ix
+            while tail_ix + 1 < len(paras) and \
+                    (paras[tail_ix + 1].get("kind") or "") in _SPEECH_KINDS:
+                tail_ix += 1
+            near += "".join((paras[j].get("text") or "")
+                            for j in range(tail_ix + 1,
+                                           min(len(paras), tail_ix + 4)))
+        # 块**之前**的紧邻叙述同样有归属力（原文常见「X 喃喃自语着。」跟在
+        # 对白后面，那是**同一人的自语**；3818 莎莉丝特 → 3822「莎莉丝特喃喃
+        # 自语着」就是这种）。只看后文会把这种块错误地甩给远方的同性别角色。
+        back = "".join((paras[j].get("text") or "")
+                       for j in range(max(0, ix - 3), ix)) \
+            if ix is not None else ""
+        sex = _feat_sex(v, near)
+        sk = _scene_of(spans, (blocks.get(i) or {}).get("line"))
+        new, why = "", ""
+        # 先看后文是不是**在介绍这个特征人本身**（45 章 3830 实测）。
+        # 若是，紧邻叙述里的名字是被拦住的人/听众，不能当说话人——
+        # 让位给下面的场景称谓收口（该场景唯一收口就是大王子）。
+        intro_feat = _feat_intro_after(paras, ix, v)
+        # 顺序很关键：**最近邻指名优先于场景称谓收口**。45 章场景里既有一个
+        # 「第一王子殿下」（3834，指向 3830 的金发男子），也有「莎莉丝特喃喃
+        # 自语着」（3822，指向 3818 的自语）；先跑称谓收口会把 3818 也钉成
+        # 大王子，把本来对/本来错的位置一起改坏。
+        if ix is not None and not intro_feat:
+            # 归属看**主语**，不看「提到」：L1741「神秘的少女…突然望向德亚」
+            # 里的德亚是被看的人，不是说话的人。只认两种主语证据：
+            #   ① 紧邻叙述的小句主语（`德亚定住脚步`）；
+            #   ② 对白引导语里带说话动词的名字（`莎莉丝特喃喃自语着`）。
+            near_subj = _near_subjects(paras, ix, inbook)
+            # 性别只作**否决**，不作必要条件：role_gender 猜不出「莎莉丝特」
+            # 这类音译名的性别（返回空），当必要条件就会把唯一合法的归属人
+            # 筛掉（45 章 3818 实测）。
+            got = [n for n in near_subj if n != v
+                   and not (RAL._feature_units(n)[0] and RAL._feature_units(n)[1])
+                   and _sex_hint(n) in ("", sex)]
+            if len(got) == 1:
+                new, why = got[0], "同性别指名"
+            # 后文没指名时才看前文；前文命中要求那一行在对白之后立刻收口
+            # （自语/低声说），否则叙述里随便点到的名字会把说话人偷走。
+            if not new:
+                got = [n for n in inbook if n in back and _sex_hint(n) == sex]
+                if len(got) == 1 and re.search(r"自语|喃喃|低声|嘀咕", back):
+                    new, why = got[0], "自语归属"
+        cands = scene_title.get(sk) or []
+        if not new and len(cands) == 1:
+            new, why = cands[0], "称谓收口"
+        if not new and sex:
+            got = [n for n in (scene_party.get(sk) or ()) if _sex_hint(n) == sex]
+            if len(got) == 1:
+                new, why = got[0], "点名组收窄"
+        b = blocks.get(i) or {}
+        if new and new != v:
+            b["pred"] = new
+            b["source"] = why
+            b["why"] = ((b.get("why") or "") + "·" + why).strip("·")
+            stats["bridge_feat"] = stats.get("bridge_feat", 0) + 1
+            changed += 1
+        # 判不出名字时**不在这里落龙套**：银白发那条链（role_alias 的
+        # feature_identities → scene_spec_identities）排在本轮之后，它要拿
+        # 「银发少女/银发少年」当输入才能解出梅薇丝。先落龙套等于把链的输
+        # 入掐断——v10 实测 19/20 章 5 块因此从梅薇丝掉成龙套。判不掉的
+        # 由 resolve 之后 `_drop_feature_names` 统一收口。
+    return changed
+
+
+def _drop_feature_names(result, paras_map, stats):
+    """收口：经过银白发链仍然只是纯外貌特征名的块 → 按性别落龙套。
+
+    必须在 `role_alias.resolve` 之后跑（那时「银发少女」这类已经被解成真名），
+    且要在 `_final_fill` 之前——这些块的 suggest 往往有更好的答案，让补位
+    顺手提上来。用户口径（12-17）：没有真名，就不能用单纯的外貌特征当角色名。
+    """
+    import role_alias as RAL
+
+    n = 0
+    for title, ch in (result or {}).items():
+        paras = paras_map.get(title) or []
+        ix_of = {}
+        for i, p in enumerate(paras):
+            ix_of.setdefault(p.get("line"), i)
+        by_ix = {}
+        for k, b in (ch.get("blocks") or {}).items():
+            by_ix[int(k)] = b
+        ch_no = _chapter_no_of(title)
+        for k, b in sorted(by_ix.items()):
+            v = str((b or {}).get("pred") or "").strip()
+            sg = str((b or {}).get("suggest") or "").strip()
+            # suggest 也要查：这一层排在 `_final_fill` 之前，而 `_final_fill`
+            # 见到 pred 空、suggest 有值就直接提成 pred——只查 pred 的话，
+            # 「面纱」「疤痕男人」「黑龙伤疤」会原样升格成角色名（全量实测
+            # 46 个 pred/suggest 槽位、8 个 cast 条目）。先把坏值的 suggest
+            # 清掉，再按 pred 那一路收口。
+            def _bad(x):
+                """这个名字能不能当角色名（用户 12-17：不能只有外貌特征）。
+
+                成立条件：有毛发/身体维度 + 有年龄或人形词。
+                只有身体单元、没有人的（「面纱」「黑龙伤疤」）是物件/部位，
+                不是某个人——66 章那句「快看，是那个漂亮姐姐来了」的说话人
+                是小孩，190 章那段是黑龙，真值都没把这些词当角色名。
+                """
+                if not x or x in (UNK, "系统"):
+                    return False
+                h, a = RAL._feature_units(x)
+                if not (h and a):
+                    return False
+                if not any(w in x for w in _FEAT_HUMAN):
+                    return True      # 没有人形词：物件/部位（面纱、黑龙伤疤）
+                # h == a = 只有一个身体特征单元、没有年龄/人形**维度**
+                # （「疤痕男人」的「男人」是后缀，不构成第二维）：一维不算特指。
+                return h == a
+
+            if _bad(sg):
+                b["suggest"] = UNK
+                sg = UNK
+            if v in ("", UNK, "系统") or not _bad(v):
+                continue
+            sex = _feat_sex(v)
+            # 银白发链（scene_spec_identities）只写 suggest，不覆盖已有 pred；
+            # 这里若直接落龙套，`_final_fill` 见到 pred 非空就再也不会把
+            # suggest 提上来——第 19/20 章那 4 块（suggest=梅薇丝）就是这么
+            # 掉成龙套的（全量 v10 实测）。suggest 是真名就先用它。
+            sg_hair, sg_age = RAL._feature_units(sg)
+            if sg and sg not in (UNK, "系统") and not (sg_hair and sg_age):
+                b["pred"] = sg
+                b["source"] = "链收口"
+                b["why"] = ((b.get("why") or "") + "·链收口").strip("·")
+                n += 1
+                continue
+            b["pred"] = _fallback_name(ch_no, str(b.get("text") or ""),
+                                       gender=sex or "")
+            b["source"] = "特征名不成立"
+            b["why"] = ((b.get("why") or "") + "·特征名不成立").strip("·")
+            n += 1
+        # 角色表里同样的名字也要退出来，否则画本前缀、角色表、演员表三份
+        # 对不上（全量实测 8 个条目：金发男子/面纱/疤痕男子/疤痕男人/
+        # 脸上留有疤痕的男子/黑发男子/黑龙伤疤）。
+        # 只退**还有块在用它**之外的条目：仍有块写着这个名字时先留着，
+        # 免得画本前缀指向一个角色表里查无此人的名字。
+        used = set()
+        for b in (ch.get("blocks") or {}).values():
+            for k2 in ("pred", "suggest"):
+                x = str((b or {}).get(k2) or "").strip()
+                if x:
+                    used.add(x)
+        keep = []
+        for e in (ch.get("cast") or []):
+            nm = str((e or {}).get("name") or "").strip()
+            h, a = RAL._feature_units(nm)
+            bad = bool(h and a) and (not any(w in nm for w in _FEAT_HUMAN)
+                                     or h == a)
+            if bad and nm not in used:
+                continue
+            keep.append(e)
+        ch["cast"] = keep
+    if n:
+        stats["feat_dropped"] = stats.get("feat_dropped", 0) + n
+    return n
+
+
+def _chapter_no_of(title):
+    """章标题 → 章号（「第一百二十七章 …」→ 127）；解析不出来按 1。"""
+    s = str(title or "")
+    m = re.search(r"第([零一二三四五六七八九十百千\d]+)章", s)
+    if not m:
+        return 1
+    t = m.group(1)
+    d = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+         "六": 6, "七": 7, "八": 8, "九": 9}
+    if t.isdigit():
+        return int(t)
+    total, cur = 0, 0
+    for ch in t:
+        if ch in d:
+            cur = d[ch]
+        elif ch == "十":
+            total += (cur or 1) * 10
+            cur = 0
+        elif ch == "百":
+            total += (cur or 1) * 100
+            cur = 0
+        elif ch == "千":
+            total += (cur or 1) * 1000
+            cur = 0
+    return total + cur or 1
 
 
 def _pn_speech(text):
@@ -881,14 +1515,9 @@ def _scene_ordinals(paras, blocks):
     out = {}
     if not paras or not blocks:
         return out
-    spans = []
-    try:
-        import scene_map as SM
-        scenes, _ = SM.detect(paras)
-        spans = [(int(s.get("start") or 0), int(s.get("end") or 0))
-                 for s in (scenes or ())]
-    except Exception:
-        spans = []
+    # 与对白归属用同一份场景切分（含到达证据合并、情绪边界并回），
+    # 避免龙套编号边界与对白场景边界对不上。
+    spans = [(lo, hi) for lo, hi, _k in _scene_spans(paras)]
 
     def scene_key(ln):
         for k, (lo, hi) in enumerate(spans):
@@ -1422,6 +2051,20 @@ def _merge_aliases(result):
         return {}
     names = set(cnt)
     canon = {}
+    # ⓪ 前向粘连词先切回真名（「德亚并」→「德亚」）：这类词是切词把虚词尾巴
+    # 并进了名字，v10 实测 14+9+4 块被写成「德亚并/德亚也是/德亚当即」。
+    # 只是**同一本书里已经有真名**时才合并；切不回去的一律不动。
+    for n in names:
+        base = _pn_glued(n, names)
+        if base == n:
+            continue
+        if base in names:
+            canon[n] = base
+            continue
+        # 「德亚」不在册、只有「德亚.卡文迪许」时按西式全名归一（同 ① 判据）
+        full = [m for m in names if m.startswith(base) and _SEP_NAME.search(m)]
+        if full:
+            canon[n] = min(full, key=len)
     for n in names:
         target = None
         for m in names:
@@ -1451,6 +2094,73 @@ def _merge_aliases(result):
                 if b.get(k) in canon:
                     b[k] = canon[b[k]]
     return canon
+
+
+def _deglue(result, stats):
+    """把 pred/cast/cand 里的前向粘连词切回真名（「德亚并」→「德亚.卡文迪许」）。
+
+    只在**同名去掉虚词尾后能对上已有写法**时合并：整本书里必须已经有人叫那个
+    短名（或它的全形），否则原样保留。目标按「全书出现最多的那个写法」定——
+    「德亚」有全形「德亚.卡文迪许」时归到全形，只有短名时归到短名。
+    """
+    cnt = {}
+    for ch in (result.get("chapters") or result or {}).values():
+        for b in (ch.get("blocks") or {}).values():
+            for k in ("pred", "suggest"):
+                n = str((b or {}).get(k) or "").strip()
+                if n and n not in (UNK, "系统"):
+                    cnt[n] = cnt.get(n, 0) + 1
+    if not cnt:
+        return
+    names = set(cnt)
+    fixed = {}
+    for n in names:
+        base = _pn_glued(n, names)
+        if base == n:
+            continue
+        # 找 base 在册的写法：先看同名，再看全形（德亚 ⊂ 德亚.卡文迪许）
+        tgt = ""
+        if base in cnt:
+            tgt = base
+        else:
+            full = [m for m in cnt if m.startswith(base)
+                    and _SEP_NAME.search(m) and len(m) > len(base)]
+            if full:
+                tgt = max(full, key=lambda m: (cnt[m], -len(m)))
+        if tgt:
+            fixed[n] = tgt
+    if not fixed:
+        return
+    n_fix = 0
+    for ch in (result.get("chapters") or result or {}).values():
+        cast = ch.get("cast") or []
+        keep, seen = [], set()
+        for e in cast:
+            n = (e or {}).get("name")
+            if n in fixed:
+                e["name"] = fixed[n]
+                n_fix += 1
+                n = fixed[n]
+            # 改名之后必须再去重一次：cast 的去重排在 resolve 里、本函数之前，
+            # 「德亚并」改成「德亚.卡文迪许」会和已有的那一条撞成两条同名人
+            # （第 20 章实测），角色表里就凭空多出一个角色。
+            if n and n in seen:
+                continue
+            if n:
+                seen.add(n)
+            keep.append(e)
+        ch["cast"] = keep
+        for b in (ch.get("blocks") or {}).values():
+            for k in ("pred", "suggest"):
+                v = str((b or {}).get(k) or "").strip()
+                if v in fixed:
+                    b[k] = fixed[v]
+                    n_fix += 1
+            cd = (b or {}).get("cand") or []
+            if cd:
+                b["cand"] = [fixed.get(str(x), x) for x in cd]
+    stats["deglue"] = n_fix
+    return fixed
 
 
 def _roster(data, top=ROSTER_TOP):
@@ -1511,9 +2221,9 @@ def _near_names(paras, grp, roster_names, back=6, fwd=6):
 
 
 def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
-           mute=None, scene_people=None):
+           mute=None, scene_people=None, scene_ix=None):
     cand = _candidates(paras, names, lab, grp, freq, mute=mute,
-                       scene_people=scene_people)
+                       scene_people=scene_people, scene_ix=scene_ix)
     ctx, no2line, no = [], {}, 0
     for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
         q = paras[j]
@@ -1777,6 +2487,11 @@ def _scene_spans(paras):  # noqa: C901
                 merge = True        # 情绪起伏不是换场（见上）
             elif not plaus.get(lo, False):
                 merge = True        # 边界后没有「到了」的证据：还在路上，延续
+            elif _speech_split(paras, spans[-1][1], lo):
+                # 对白与它的归属叙述被切开：第 176 章 L20203「是谁？！」
+                # 与 L20204「一声娇喝…一位…少女」就是被「来到」切开的。
+                # 候选池随后只剩上一场的人，说话人只能落特征名（性别反了）。
+                merge = True
         if merge:
             spans[-1] = (spans[-1][0], max(spans[-1][1], hi), spans[-1][2])
             continue
@@ -1795,6 +2510,12 @@ _ONROAD_RX = re.compile(
     r"(?:走|行|赶)了?[^，。；！？]{0,8}(?:分钟|刻钟|小时|天|日)|"
     r"穿过|经过|路过|绕过|前往)")
 _ARRIVE_PRONOUN = re.compile(r"(?:他们|两人|几人|众人|一行人|我们|你|他|她)\s*(?:才|终于|已经)?到")
+
+# 归属叙述里的发声动词：紧跟在对白后面、解释「是谁发出的声音」。
+# 除标准说话动词外，还要认「娇喝/传来/发声/厉斥」这类原文常用写法。
+_SPEECH_LEAD_RX = re.compile(
+    r"(?:%s|传来|响起|发出|娇喝|喝斥|厉斥|斥责|厉声|怒喝|声音|嗓音)"
+    % "|".join(re.split(r"\|", role_rules.SPEECH_VERB)))
 
 
 def _arrival_hint(paras):
@@ -1825,6 +2546,39 @@ def _arrival_hint(paras):
     return out
 
 
+def _speech_split(paras, hi, lo):
+    """场景边界 hi｜lo 是否切开了「对白 + 紧接着的归属叙述」。
+
+    用户 12-17 点破的第 176 章：L20203「是谁？！」被划进上一场，
+    L20204「一声娇喝从树林深处传来…一位…少女，她正握着长剑厉声大斥」
+    却是这一句的归属叙述，被「来到」判成换场。于是 20203 的候选池只剩
+    上一场景的人（德亚/拉弥娅/梅薇丝），模型只能挑唯一的特征名，性别与
+    20204 写的「少女」「她」完全相反。
+
+    判据只看边界两侧各一段，且要求**严格相邻**（作者写归属叙述一定是紧跟
+    对白的那一句），隔一段就不再猜。
+    """
+    by_ln = {}
+    for p in paras or ():
+        try:
+            by_ln[int(p.get("line") or 0)] = p
+        except (TypeError, ValueError):
+            continue
+    pre, nxt = by_ln.get(int(hi or 0)), by_ln.get(int(lo or 0))
+    if not pre or not nxt:
+        return False
+    if (pre.get("kind") or "") not in _SPEECH_KINDS:
+        return False
+    if (nxt.get("kind") or "") in _SPEECH_KINDS:
+        return False
+    lead = nxt.get("action_text")
+    if lead is None:
+        lead = re.split(r"[“「\"]", nxt.get("clean") or nxt.get("text") or "",
+                        maxsplit=1)[0]
+    # 归属叙述必须带说话/发声动词（娇喝、传来、喊道…），纯环境描写不算
+    return bool(_SPEECH_LEAD_RX.search(lead or ""))
+
+
 def _scene_of(spans, line):
     """行号 → 场景序号；落不进任何场景返回 -1（跨场景的块单独算一族）。"""
     try:
@@ -1838,18 +2592,29 @@ def _scene_of(spans, line):
 
 
 def _scene_people(paras, blocks, spans, sk, names):
-    """场景参与者表：这个场景里**真的在说话**的人。
+    """场景参与者表：这个场景里**出现过的人**（用户 12-17 口径：按场景取角色）。
 
-    判定只认三条：
-      ① 场景内已经判定的说话人（规则/模型给了名字的块）；
-      ② 场景内引导语里出现过、且之后紧跟着说话动词的在册名；
-      ③ 场景内「自称」过的名字（「我是亚伯.杜瓦尔」）。
-    刻意**不**收「本章名册」「附近叙述里提到的人」——那正是亚伯混进来的路。
+    旧写法只收「引导语里带说话动词的在册名」，而作者交代人物常用叙述：
+    第 176 章 L20210「伤势不轻的梵妮和朱利安瞪大了眼睛」——梵妮因此进不了
+    候选池，L20203「是谁？！」只能落成特征名「金发男子」，性别与紧接着的
+    L20204「一声娇喝…少女，她正…」完全相反。
+
+    现在直接复用场景角色清单 `scene_roster.build_x`：范围严格限制在
+    [lo, hi] 内，所以「下一个场景才出场的亚伯」仍然进不来——旧注释担心的
+    串人是**跨场景**带来的，不是场景内带来的。
     """
     if sk < 0:
         return []
     lo, hi = spans[sk][0], spans[sk][1]
-    people = []
+    try:
+        import scene_roster as SR
+        got = [e["name"] for e in SR.build_x(paras, blocks, lo, hi, names)]
+    except Exception:
+        got = []
+    people = [n for n in got if n and n != "系统" and not _LOBBY_RX.match(n)]
+    # 场景清单建不出来（单测旧数据）时退回旧口径，别让候选池直接空掉。
+    if people:
+        return people
     for i, p in enumerate(paras or []):
         ln = p.get("line")
         try:
@@ -1862,22 +2627,6 @@ def _scene_people(paras, blocks, spans, sk, names):
         who = str(b.get("pred") or "").strip()
         if who and who != UNK and not _LOBBY_RX.match(who) and who not in people:
             people.append(who)
-        if p.get("kind") not in _SPEECH_KINDS:
-            continue
-        lead = _lead_text(p) or ""
-        for pos, nm in role_rules.names_in(lead, names):
-            if nm and nm not in people and role_rules.has_attr(lead[pos:]):
-                people.append(nm)
-    for i, p in enumerate(paras or []):
-        ln = p.get("line")
-        try:
-            ln = int(ln or 0)
-        except (TypeError, ValueError):
-            continue
-        if lo <= ln <= hi and p.get("kind") in _SPEECH_KINDS:
-            nm = role_rules.self_intro(p.get("speech_text") or "")
-            if nm and nm not in people:
-                people.append(nm)
     return people
 
 
@@ -2215,6 +2964,19 @@ def relevel(result, chapters_total=None):
     # 定档口径只有一处：role_discover.levels_for（含并列同档）。
     levels = RD.levels_for([(name, s["lines"], len(s["chapters"]))
                             for name, s in ranked], total_ch)
+    # 有真名的角色绝不能落龙套（用户 12-17：「类似已经有真名还落到龙套绝对
+    # 不能存在」）。真名判定沿用 role_alias 的口径：排除特征名/身份词/泛称。
+    # 这类角色被分到龙套，成品里就会按「龙套的人声当音效」处理，等于没有演员。
+    import role_alias as RAL
+    _IDENT = _ident_words()
+    for name, lv in list(levels.items()):
+        if lv != RD.LEVEL_EXTRA:
+            continue
+        if not RAL._looks_like_real_name(name) or name in _IDENT:
+            continue
+        if RAL._is_identity_word(name):
+            continue
+        levels[name] = RD.LEVEL_MINOR
     for ch in (result.get("chapters") or {}).values():
         for e in ch.get("cast") or []:
             if e.get("name") == "系统" or (e.get("name") or "").startswith("众"):
@@ -3225,11 +3987,12 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
     roster = _roster(data) if (use_llm and len(chs) > 1) else []
     if roster:
         stats["roster"] = len(roster)
-    # 场景层（MIGAO_SCENE_FIRST=1）建清单要的是**全书名册**，跟用不用模型无关。
+    # 场景层建清单要的是**全书名册**，跟用不用模型无关（默认开，
+    # MIGAO_SCENE_FIRST=0 仅用于 A/B 关闭）。
     # backend=None 时 roster 是空的（上面按 use_llm 算），但正文里能发现 61 个
     # 人名；不发现的话场景表永远只有本章那几个人，清单等于没用。
     scene_book = []
-    if os.environ.get("MIGAO_SCENE_FIRST") == "1":
+    if os.environ.get("MIGAO_SCENE_FIRST") != "0":
         try:
             import role_discover as RD0
             cat0 = RD0.discover(data)
@@ -3494,6 +4257,9 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                    and b.get("source") != "拟声"]
         text_by_line = {p["line"]: txt(p) for p in paras}
         line2i = {p["line"]: i for i, p in enumerate(paras)}
+        # 场景切分每章只算一次：候选池、回合交替、场景优先补位共用同一份，
+        # 免得每批重算全书正则，也免得三处边界不一致。
+        chapter_spans = _scene_spans(paras)
         k = 0
         while k < len(unknown) and use_llm:
             grp = [unknown[k]]
@@ -3503,13 +4269,21 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 grp.append(unknown[k])
                 k += 1
             # 候选池按**场景**给，不给全书名册（12-15 用户口径）。
-            _spans = _scene_spans(paras)
+            _spans = chapter_spans
             _sk = _scene_of(_spans, paras[grp[0]].get("line")) if _spans else -1
             _sp = (_scene_people(paras, blocks, _spans, _sk, names)
                    if _spans else None)
+            # 本场景的**全部段落**，不只是本回合前后 8 段：用户 12-17 定的是
+            # 「场景里所有的人都列出来」。实测 738 块判错里 348 块（47.2%）的
+            # 正确答案根本不在候选池（ch25 司祭少年、ch17 费奇）。
+            _six = None
+            if _spans and _sk >= 0:
+                _lo, _hi = _spans[_sk][0], _spans[_sk][1]
+                _six = [j for j, q in enumerate(paras)
+                        if _lo <= (q.get("line") or 0) <= _hi]
             cand, no2line, prompt = _batch(paras, names, lab, grp, info, freq,
                                            None, desc_hint, mute=mute,
-                                           scene_people=_sp)
+                                           scene_people=_sp, scene_ix=_six)
             try:
                 raw = _chat(server, [{"role": "system", "content": SYS},
                                      {"role": "user", "content": prompt}],
@@ -3625,7 +4399,7 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         # 用户要的是「系统填满、我只改错的」，不是「空白等我逐句选」。
         # 场景参与者表在这里算一次，供整章的交替推断与代称解析共用
         # （用户口径：对白也按场景判，不按章）。
-        scene_spans = _scene_spans(paras)
+        scene_spans = chapter_spans
         scene_tab = {}
         outer_prev = None
         for turn in _turns(paras, blocks):
@@ -3781,17 +4555,18 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 have.add(n)
                 names.append(n)
 
-        # 场景优先补位（MIGAO_SCENE_FIRST=1，默认关）：整场参与者表 + 场景内
-        # 对白链一次性裁决，不按对白句数截断。必须排在 _fill_unowned 之前——
-        # 后者是句子口径的近邻补位，先跑就把场景链砍断了。
-        if os.environ.get("MIGAO_SCENE_FIRST") == "1":
+        # 场景优先补位（默认开，MIGAO_SCENE_FIRST=0 仅用于 A/B 关闭）：
+        # 整场参与者表 + 场景内对白链一次性裁决，不按对白句数截断。
+        # 必须排在 _fill_unowned 之前——后者是句子口径的近邻补位，先跑就把
+        # 场景链砍断了。
+        if os.environ.get("MIGAO_SCENE_FIRST") != "0":
             try:
                 import scene_assign as SA
                 # 建清单必须用全书名册：本章 cast 常常只有一两个人，场景里
                 # 其他角色不在册，names_in 抓不到，表就空（见 probe_roster_build）。
                 book_names = scene_book or names
                 SA.fill_scene_first(paras, blocks, stats, names,
-                                    book=book_names)
+                                    book=book_names, spans=chapter_spans)
             except Exception as exc:
                 stats["scene_err"] = str(exc)[:80]
         # 兜底：交替与模型都没给名字的对白，只有连续对白才接相邻说话人。
@@ -3800,6 +4575,11 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                       set(generic or ()) | set(ident_drop or ()),
                       chapter_no=ch_no, names=names,
                       genre_class=genre_class)
+        # 纯外貌特征名的兑现（用户 12-17）：必须排在所有补位之后——它要看到
+        # 场景内**最终**谁在说话，才知道称谓/点名组指的是谁。
+        if os.environ.get("MIGAO_NO_FEAT_BRIDGE") != "1":
+            _bridge_features(paras, blocks, stats, names, book=scene_book,
+                             ch_no=ch_no)
 
         # 统计口径：只把「需要说话人的对白块」算进分母，系统面板/空段不算。
         talk = filled = 0
@@ -3876,6 +4656,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         merged = _merge_aliases({"chapters": result})
         if merged:
             stats["merged"] = len(merged)
+    # 前向粘连词（「德亚并/德亚也是/德亚当即」）要在对应表之外单独清一遍：
+    # 对应表认的是写法与自称，不看切词事故。只切「真名 + 纯虚词尾巴」，
+    # 且必须在真名已在册时才会命中（不会凭空造名字）。
+    _deglue(result, stats)
     # 收尾兜底：发现层、模型的「名单外名字」、别名合并都可能把身份词又放回
     # cast 或 pred。这里按同一口径再清一遍——身份词不是人名，不占 pred、
     # 不占角色表；唯一指代的换成真名，其余留空等人工/下一轮判。
@@ -3924,6 +4708,11 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                 if b.get("source") == "拟声":
                     b["pred"] = UNK
                     b["suggest"] = UNK
+
+    # 经过银白发链（feature_identities / scene_spec_identities）之后仍然是
+    # 纯外貌特征名的，才认定「这个名字不成立」。必须在 _final_fill 之前：
+    # 这些块的 suggest 常是更好的答案，让补位顺手提上来。
+    _drop_feature_names(result, paras_map, stats)
 
     # 身份词清理刚把一批 pred 打回未定，这里补回来（必须在 drop_all 之后）。
     _final_fill(result, stats, paras_map)
