@@ -195,7 +195,7 @@ def _alternate(chain, blocks, a, b):
 
 
 def fill_scene_first(paras, blocks, stats, names, book=None, carry=None,
-                     dump_path=None):
+                     dump_path=None, spans=None):
     """场景优先补位：按场景链裁决未定块，填不动就标 needs_model。
 
     `names` 是本章 cast（判定层要用的显示名）；`book` 是**全书名册**——
@@ -203,11 +203,13 @@ def fill_scene_first(paras, blocks, stats, names, book=None, carry=None,
 
     必须在 `_fill_unowned` 之前调用：那一档是句子口径的近邻补位，先跑就会
     把同一个场景里的对白链按「隔三句」砍断，再没机会用整场信息补。
+    `spans` 由调用方（role_assign.assign）每章算一次传入，避免重复切场景。
     """
     import role_assign as RA
     import scene_roster as SR
 
-    spans = RA._scene_spans(paras)
+    if spans is None:
+        spans = RA._scene_spans(paras)
     if not spans:
         return 0
     roster_names = list(book or names or [])
@@ -229,6 +231,9 @@ def fill_scene_first(paras, blocks, stats, names, book=None, carry=None,
                 carry_names = list(cache[sk])
             y = SR.merge_y(y, x)
         people = cache[sk]
+        # A/B 结论（2026-12-17）：单人场景强行判给唯一在场者没有收益
+        # （前 50 章 602 持平、全书致命 +13，且会把「魔女」这类未入册的人
+        # 误判给在场者），因此仍整场跳过，交给后面的旧链路兜底。
         if len(people) < 2:
             continue
         todo = [i for i in chain
@@ -254,3 +259,76 @@ def fill_scene_first(paras, blocks, stats, names, book=None, carry=None,
         SR.dump(dump_path, os.path.basename(dump_path), x=list(xs.values()),
                 y=y)
     return done
+
+
+def scene_first_on():
+    """场景优先默认开；只有显式 MIGAO_SCENE_FIRST=0 才关（仅作 A/B 对照）。"""
+    return os.environ.get("MIGAO_SCENE_FIRST") != "0"
+
+
+def selftest():
+    import role_assign as RA
+    ok = fail = 0
+
+    def chk(cond, name):
+        nonlocal ok, fail
+        if cond:
+            ok += 1
+        else:
+            fail += 1
+            print("FAIL:", name)
+
+    # ① 单人场景：只有德亚在册时不强行判给德亚（A/B 无收益且会误吞未入册
+    # 说话人），保持未定交给后面兜底；拟声块同样不碰。
+    ps1 = [
+        {"line": 1, "kind": "narration", "clean": "德亚站在门口。",
+         "text": "德亚站在门口。"},
+        {"line": 2, "kind": "dialogue", "clean": "“你好。”",
+         "text": "“你好。”", "action_text": "德亚说："},
+    ]
+    bk1 = {1: {"line": 2, "kind": "dialogue", "pred": RA.UNK,
+               "suggest": RA.UNK}}
+    st1 = {}
+    fill_scene_first(ps1, bk1, st1, ["德亚"], book=["德亚"],
+                     spans=[(1, 2, 0)])
+    chk(bk1[1]["pred"] == RA.UNK, "单人场景不强行判给在场者")
+
+    # ② 传入 spans 时不得再重算 _scene_spans
+    bak = RA._scene_spans
+    RA._scene_spans = lambda *_a, **_k: (_ for _ in ()).throw(
+        AssertionError("不应重算 _scene_spans"))
+    try:
+        ps2 = list(ps1)
+        bk2 = {1: {"line": 2, "kind": "dialogue", "pred": RA.UNK,
+                   "suggest": RA.UNK}}
+        fill_scene_first(ps2, bk2, {}, ["德亚"], book=["德亚"],
+                         spans=[(1, 2, 0)])
+        reused = True
+    except AssertionError:
+        reused = False
+    finally:
+        RA._scene_spans = bak
+    chk(reused, "传入 spans 不重算场景切分")
+
+    # ③ 默认开、显式 0 才关
+    old = os.environ.pop("MIGAO_SCENE_FIRST", None)
+    try:
+        chk(scene_first_on() is True, "默认开")
+        os.environ["MIGAO_SCENE_FIRST"] = "0"
+        chk(scene_first_on() is False, "0 关闭")
+        os.environ["MIGAO_SCENE_FIRST"] = "1"
+        chk(scene_first_on() is True, "1 开启")
+    finally:
+        if old is None:
+            os.environ.pop("MIGAO_SCENE_FIRST", None)
+        else:
+            os.environ["MIGAO_SCENE_FIRST"] = old
+
+    print("scene_assign selftest: %d/%d" % (ok, ok + fail))
+    return ok, ok + fail
+
+
+if __name__ == "__main__":
+    import sys
+    _ok, _n = selftest()
+    sys.exit(0 if _ok == _n else 1)

@@ -753,11 +753,39 @@ def _hair_name_value(name):
     return tuple(sorted(vals))
 
 
-def _feature_units(name):
-    """把一个特征名拆成「毛发单元」与「年龄单元」；拆不出返回 ((), ())。"""
+# 外貌特征**不只毛发**（用户 12-17 当场点破：「万一一个人没写发色，但写了
+# 左眼角有道疤痕，你就不用了么？这多明显的大问题？」）。这些是可终身携带、
+# 能当特指用的身体特征，与毛发同权。
+_FEAT_BODY = ("疤痕", "刀疤", "伤疤", "眼疤", "疤脸", "伤疤", "独眼", "瞎眼",
+              "断臂", "独臂", "断腿", "跛脚", "跛子", "纹身", "刺青", "胎记",
+              "光头", "秃头", "蒙面", "面纱", "面具", "假肢", "义肢", "豁牙",
+              "龅牙", "独眼龙", "麻子", "黑痣", "泪痣", "疤")
+
+
+def _body_units(name):
+    """名字里的**身体特征**单元（疤/独眼/纹身…），原文写法原样保留。
+
+    长词优先：命中「疤痕」就不再收「疤」，否则同一处会被算成两个单元，
+    比对时又会相互冲突。
+    """
     s = str(name or "")
-    hair = list(_hair_name_value(s))
-    age = [a for a in _FEAT_AGE if a in s]
+    got = []
+    for w in sorted(_FEAT_BODY, key=len, reverse=True):
+        if w in s and not any(w in g for g in got):
+            got.append(w)
+    return got
+
+
+def _feature_units(name):
+    """把一个特征名拆成「毛发单元」与「年龄单元」；拆不出返回 ((), ())。
+
+    身体特征（疤/独眼/纹身…）与毛发**同权**：只要名字里带一个，就算这一
+    维度成立，血亲/身份桥接时也一样参与比对（用户 12-17）。
+    """
+    s = str(name or "")
+    body = _body_units(s)
+    hair = list(_hair_name_value(s)) or body
+    age = [a for a in _FEAT_AGE if a in s] or body
     return hair, age
 
 
@@ -1420,6 +1448,10 @@ def _anchor_re(hair):
         # 负向断言：色值前面**不能再有颜色字**。否则 `白` 会在「银白色长发」
         # 里被匹配到，`白` 就只能对「白的发」「白发」，对不上「银白」——
         # 这正是用户指出的错误（「如果出现个银红色头发的人，你怎么搞」）。
+        if h in _FEAT_BODY or any(h.endswith(b) or b in h for b in _FEAT_BODY):
+            # 身体特征（疤/独眼/纹身…）在原文里就是那个词，不接发名词
+            pats.append(r"(%s)" % h2)
+            continue
         pats.append(
             r"(?<![%s])(%s)(?:色)?(?:的)?(?:%s)?(?:%s)"
             % ("".join(_FEAT_HAIR), h2, _HAIR_MOD, _HAIR_NOUN))

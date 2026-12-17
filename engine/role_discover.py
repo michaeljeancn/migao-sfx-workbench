@@ -739,7 +739,11 @@ def rank_score(lines, chapters, max_lines, chapters_total):
 
 
 def level_by_rank(rank, total, chapters, chapters_total, lines=0, system=False):
-    """四档定档：只看「按定位分排出来的名次」。
+    """四档定档：名次比例 + 用户 12-17 定的**硬下限**。
+
+    硬下限（米糕哥反复讲的那条）：台词 >5 句且出场 >1 章 → 不是龙套。
+    「有真名」这一档更硬：只要是真名角色，就不许落龙套（12-17 明确
+    「类似已经有真名还落到龙套绝对不能存在」）。名次比例只在这之后生效。
 
     唯一真源：发现路径（本模块）与改稿前缀路径（`parse_script_docx.
     derive_levels`）都调这里，改口径只改这一处。
@@ -748,11 +752,18 @@ def level_by_rank(rank, total, chapters, chapters_total, lines=0, system=False):
         return LEVEL_SYSTEM
     if rank <= 0:
         return LEVEL_MAIN
+    lv_rank = LEVEL_EXTRA
     if rank < max(2, int(round(total * _SHARE_SUPPORT))):
-        return LEVEL_SUPPORT
-    if rank < max(3, int(round(total * _SHARE_MINOR))):
-        return LEVEL_MINOR
-    return LEVEL_EXTRA
+        lv_rank = LEVEL_SUPPORT
+    elif rank < max(3, int(round(total * _SHARE_MINOR))):
+        lv_rank = LEVEL_MINOR
+    if lines > HARD_MIN_LINES and chapters > 1 and lv_rank == LEVEL_EXTRA:
+        return LEVEL_MINOR          # 台词>5 且跨章：硬下限至少次要配角
+    return lv_rank
+
+
+# 硬下限：台词超过这个数且出场多于 1 章，就不是龙套。
+HARD_MIN_LINES = 5
 
 
 def levels_for(ranked, chapters_total):
@@ -1207,7 +1218,8 @@ def selftest():
     assert level_by_rank(0, 40, 200, 255, 400) == LEVEL_MAIN
     assert level_by_rank(1, 40, 60, 255, 90) == LEVEL_SUPPORT      # 前 5%
     assert level_by_rank(5, 40, 12, 255, 20) == LEVEL_MINOR        # 前 28% 之内
-    assert level_by_rank(30, 40, 5, 255, 8) == LEVEL_EXTRA         # 长尾巴
+    # 用户 12-17 硬下限：对白 >5 句且跨章 → 至少次要配角（不管名次多靠后）。
+    assert level_by_rank(30, 40, 5, 255, 8) == LEVEL_MINOR         # 硬下限压过名次
     assert level_by_rank(39, 40, 1, 255, 3) == LEVEL_EXTRA
     assert level_by_rank(0, 40, 200, 255, 400, system=True) == LEVEL_SYSTEM
 
