@@ -1501,7 +1501,7 @@ def _lobby_bucket(name, gender="", ordinal=None):
     return "龙套%s" % ("" if n <= 1 else str(n))
 
 
-def _scene_ordinals(paras, blocks):
+def _scene_ordinals(paras, blocks, word=None):
     """按**场景内出现次序**给龙套临时名编序号：{临时名: 序号}。
 
     用户 12-14：不同场景里的龙套不是同一批人——场景一换，前面的龙套就
@@ -1511,6 +1511,10 @@ def _scene_ordinals(paras, blocks):
     同一临时名出现在多场时取第一次的序号（跨场合并成一个声部，正是要的）。
     落不进任何场景的块单独计一族，按章内次序编号，避免被并进某个场的 1 号。
     拿不到段落（单测/旧数据）时返回空表，调用方退回临时名自带的序号。
+
+    `word` 给了就改为给这个**裸身份词**按场景编号：返回
+    {块键: 本章内场景序号}；同一场景里同一个词共用一个号，场景一换 +1。
+    跨章连续编号由调用方（_demote_bare_titles）用偏移接上。
     """
     out = {}
     if not paras or not blocks:
@@ -1530,6 +1534,23 @@ def _scene_ordinals(paras, blocks):
             return int((b or {}).get("line") or 0)
         except (TypeError, ValueError):
             return 0
+
+    if word is not None:
+        w = str(word).strip()
+        cur_sk, n = object(), 0
+        for bk, b in sorted(list(blocks.items()),
+                            key=lambda kv: lineno(kv[1])):
+            if not isinstance(b, dict):
+                continue
+            if w not in (str(b.get("pred") or "").strip(),
+                         str(b.get("suggest") or "").strip()):
+                continue
+            sk = scene_key(lineno(b))
+            if sk != cur_sk:
+                n += 1
+                cur_sk = sk
+            out[bk] = n
+        return out
 
     cnt = {}
     for b in sorted(list(blocks.values()), key=lineno):
@@ -1560,6 +1581,8 @@ def _collapse_lobby(result, stats, paras_map=None):
     跨章也合并，演员只按「龙套1、龙套2」派一次。
     """
     total = 0
+    # 匿名头衔落龙套的跨章编号状态：同一称呼每进一个新场景序号 +1。
+    _bare_seen, _bare_n, _bare_uid = {}, {}, [0]
     # assign() 传进来的是 {章标题: 章}；测试与其他辅助函数常传 {"chapters": {...}}，
     # 两种形状都认，免得调用方各自拆包。
     book = result
@@ -1569,7 +1592,38 @@ def _collapse_lobby(result, stats, paras_map=None):
         cast = list(ch.get("cast") or [])
         blocks = ch.get("blocks") or {}
         base_of, groups = {}, {}
-        ord_of = _scene_ordinals((paras_map or {}).get(title) or [], blocks)
+        _chp = (paras_map or {}).get(title) or []
+        ord_of = _scene_ordinals(_chp, blocks)
+        _spans = _scene_spans(_chp) if _chp else []
+
+        def _ln_of(blk):
+            try:
+                return int((blk or {}).get("line") or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        # 匿名头衔落龙套的块按「称呼 × 场景」编号：同一称呼换场景才 +1，
+        # 同场景同称呼共号；收口后不再把不同场景的同一称呼并成一个桶
+        # （用户 12-16：即使是龙套，同一称呼也必须区分 1、2）。
+        for b in sorted(blocks.values(), key=_ln_of):
+            lb = b.get("lobby")
+            if not isinstance(lb, dict) or not lb.get("from"):
+                continue
+            w = str(lb.get("from") or "")
+            g = str(lb.get("gender") or "")
+            if g not in ("男", "女"):
+                g = ""
+            ln = _ln_of(b)
+            sk = next((k for lo, hi, k in _spans if lo <= ln <= hi), -1)
+            gk = (title, sk, w)
+            if gk not in _bare_seen:
+                _bare_n[w] = _bare_n.get(w, 0) + 1
+                _bare_uid[0] += 1
+                _bare_seen[gk] = (_bare_n[w], _bare_uid[0])
+            n, uid = _bare_seen[gk]
+            name = "第0章龙套%s%d" % (("（%s）" % g) if g else "", uid)
+            lb["name"] = name
+            ord_of[name] = n
 
         def add_name(name, gender=""):
             key = str(name or "")
@@ -3068,7 +3122,7 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
     # 教宗→柯尔卡迪二世/格莉丝塔芙）。一个词在台账里指向 >=2 个人 → 它就是
     # 类名，必须降级；只指一个人（半精灵→卡米尔、木精灵→阿普顿）→ 保留。
     # 台账拿不到（新项目/无 data）时退回原来的三条判据，行为不变。
-    amb, uniq_t = set(), set()
+    amb, uniq_map, claims_by_ch = set(), {}, {}
     try:
         import role_identity as _RI
         if data is not None:
@@ -3078,35 +3132,143 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
                     n = str((e or {}).get("name") or "")
                     if n and not _RI._bare_ident(n):
                         known.add(n)
-            bare_words = sorted(w for w in lines if w in _RI.BARE_TITLES)
+            # 不能只拿 BARE_TITLES 里的词去查台账：「首相」这类不在裸头衔表
+            # 但在身份词表里的词，台账能证明它只指一个真名（首相→帕林子爵），
+            # 漏掉就会一直以身份词显示。lines 的键已先过 _ident_words()。
+            bare_words = sorted(lines)
             claims = []
             for ch in data.get("chapters") or []:
-                claims.extend(_RI.titled_claims(ch.get("paragraphs") or [],
-                                                known, bare_words, min_hits=1))
+                title = ch.get("title") or ""
+                cs = _RI.titled_claims(ch.get("paragraphs") or [],
+                                       known, bare_words, min_hits=1)
+                claims.extend(cs)
+                for c in cs:
+                    b, n = _RI._pair_of(c)
+                    if b and n:
+                        claims_by_ch.setdefault(b, {}).setdefault(
+                            title, set()).add(n)
             for c in _RI.ambiguous_titled(claims):
                 amb.add(c.get("bare") or "")
             for c in _RI.unique_titled(claims):
-                b, _n = _RI._pair_of(c)
-                uniq_t.add(b)
+                b, n = _RI._pair_of(c)
+                if b and n:
+                    uniq_map[b] = n
     except Exception:
-        amb, uniq_t = set(), set()
+        amb, uniq_map, claims_by_ch = set(), {}, {}
 
     for w in list(lines):
-        # 两条并行判据，满足任一条即保留：
-        #   ① 专指（台账只指一人）；② 对白>5 且 出场>1章
+        n_lines = lines[w]
+        n_chs = len(chs.get(w, ()))
+        # 出口①：有真名证据（台账证明这个称呼只指一个已知角色）→ 合并真名。
+        if w in uniq_map:
+            tgt = uniq_map[w]
+            for title, ch in (result or {}).items():
+                new_cast, have = [], set()
+                for e in (ch.get("cast") or []):
+                    nm = str((e or {}).get("name") or "")
+                    if nm == w:
+                        e = dict(e or {})
+                        e["name"] = tgt
+                        nm = tgt
+                    if nm in have:
+                        continue
+                    have.add(nm)
+                    new_cast.append(e)
+                ch["cast"] = new_cast
+                for b in (ch.get("blocks") or {}).values():
+                    if not isinstance(b, dict):
+                        continue
+                    for k in ("pred", "suggest"):
+                        if str(b.get(k) or "") == w:
+                            b[k] = tgt
+            if stats is not None:
+                stats["bare_merged"] = stats.get("bare_merged", 0) + 1
+            continue
+        # 出口①·按章：台账在同一章只指向一个真名 → 该章合并真名。
+        resolved = {}
         if w in amb:
-            # 台账说这个词指 >=2 个人。即使满足②，**也不能整词保留**：
-            # 保留整词等于宣布「银龙只有一个人」，实测直接把 41 块塞给
-            # 银龙，张冠李戴 627→1145（12-16 我自己引入的回归）。
-            # 正确做法是拆成序号专指（银龙1/银龙2…），一事一算；
-            # 拆分在下面按块做，不走 continue。
+            ch_map = claims_by_ch.get(w, {})
+            resolved = {t: next(iter(ns)) for t, ns in ch_map.items()
+                        if len(ns) == 1}
+            if resolved:
+                for title, tgt in resolved.items():
+                    ch = (result or {}).get(title)
+                    if not isinstance(ch, dict):
+                        continue
+                    new_cast, have = [], set()
+                    for e in (ch.get("cast") or []):
+                        nm = str((e or {}).get("name") or "")
+                        if nm == w:
+                            e = dict(e or {})
+                            e["name"] = tgt
+                            nm = tgt
+                        if nm in have:
+                            continue
+                        have.add(nm)
+                        new_cast.append(e)
+                    ch["cast"] = new_cast
+                    for b in (ch.get("blocks") or {}).values():
+                        if not isinstance(b, dict):
+                            continue
+                        for k in ("pred", "suggest"):
+                            if str(b.get(k) or "") == w:
+                                b[k] = tgt
+                if stats is not None:
+                    stats["bare_merged"] = stats.get("bare_merged", 0) + 1
+        # 出口②：台账证明指多人（归不了实体）且仍有剩余块，对白 >5 句且跨章 →
+        # 按场景内次序拆号（海盗1/海盗2…），跨章连续编号；同场同词共号。
+        # 若已有按章能落到唯一真名的章节（如银龙：书中明确台账指亚摩斯/
+        # 伊格妮丝），其余无台账章不硬造带编号的假名——实测大灾变 50 块里
+        # 未解析章若拆成银龙N 会让生造 +39、致命合格率降 0.52pt（这些块
+        # 多是我们把别人台词错标成银龙），故仍走出口③落龙套更诚实。
+        rem = 0
+        for ch in (result or {}).values():
+            for b in (ch.get("blocks") or {}).values():
+                if isinstance(b, dict) and w in (
+                        str(b.get("pred") or ""), str(b.get("suggest") or "")):
+                    rem += 1
+        if rem and w in amb and not resolved and n_lines > 5 and n_chs > 1:
             _SPLIT_BARE[w] = True
             if stats is not None:
                 stats["bare_split"] = stats.get("bare_split", 0) + 1
-        elif w in uniq_t:
-            continue                     # ① 成立即保留（专指本身就是理由）
-        elif lines[w] > 5 and len(chs.get(w, ())) > 1:
-            continue                     # ② 成立即保留（整合成实体+头衔）
+            base = 0
+            for title, ch in (result or {}).items():
+                blocks = ch.get("blocks") or {}
+                chp = paras_map.get(title) or []
+                local = _scene_ordinals(chp, blocks, word=w)
+                hits = [bk for bk, b in blocks.items()
+                        if isinstance(b, dict) and w in (
+                            str(b.get("pred") or ""),
+                            str(b.get("suggest") or ""))]
+                if hits and not local:
+                    local = {bk: 1 for bk in hits}
+                mx = max(local.values()) if local else 0
+                cast = list(ch.get("cast") or [])
+                tmpl = next((e for e in cast
+                             if str((e or {}).get("name") or "") == w), None)
+                cast = [e for e in cast
+                        if str((e or {}).get("name") or "") != w]
+                have = {str((e or {}).get("name") or "") for e in cast}
+                for bk, v in local.items():
+                    b = blocks.get(bk)
+                    if not isinstance(b, dict):
+                        continue
+                    nm = "%s%d" % (w, base + v)
+                    for k in ("pred", "suggest"):
+                        if str(b.get(k) or "") == w:
+                            b[k] = nm
+                    if nm not in have:
+                        e = dict(tmpl) if isinstance(tmpl, dict) else {}
+                        e["name"] = nm
+                        cast.append(e)
+                        have.add(nm)
+                ch["cast"] = cast
+                base += mx
+            continue
+        # ② 成立但台账未证明指多人：保持整词（整合成实体+头衔）。
+        if w not in amb and n_lines > 5 and n_chs > 1:
+            continue
+        # 出口③：其余（不足 5 句、单章、或指多人但不够拆号条件）→ 落龙套。
         for title, ch in (result or {}).items():
             chp = paras_map.get(title) or []
             ix_of = {}
@@ -3116,21 +3278,6 @@ def _demote_bare_titles(result, stats=None, paras_map=None, genre_class="",
                     if str((e or {}).get("name") or "") != w]
             if len(cast) != len(ch.get("cast") or []):
                 ch["cast"] = cast
-            if _SPLIT_BARE.get(w):
-                # 指多人的身份词：按**场景内次序**拆成「银龙1/银龙2」，
-                # 不整词保留、也不整词落龙套。修的是 12-16 我引入的回归：
-                # 整词保留会让 41 块都判给同一个「银龙」。
-                seq = _scene_ordinals(chp, ch.get("blocks") or {})
-                for b in (ch.get("blocks") or {}).values():
-                    for k in ("pred", "suggest"):
-                        v = str(b.get(k) or "")
-                        if v != w:
-                            continue
-                        ix = seq.get(v)
-                        nm = "%s%d" % (w, ix) if ix else w
-                        b[k] = nm
-                        ch.setdefault("cast", [])
-                        ch["cast"].append({"name": nm})
             for b in (ch.get("blocks") or {}).values():
                 for k in ("pred", "suggest"):
                     if str(b.get(k) or "") == w:
@@ -5407,6 +5554,89 @@ def selftest():
     assert _demote_bare_titles(bare8, None, {}) == 1
     assert bare8["c1"]["blocks"]["1"]["lobby"]["gender"] == ""   # 没线索不硬猜
     assert bare8["c1"]["blocks"]["1"]["lobby"]["gender_src"] == "bare"
+
+    # 裸身份词三条出口（用户 12-17 口径）：
+    # ① 按章台账能指到唯一真名 → 合并真名（海盗张三/海盗李四各归其人）
+    ps_a = [{"line": i, "kind": "dialogue", "clean": "“上！”", "text": "“上！”"}
+            for i in (1, 2, 3)]
+    ps_a += [{"line": 9, "kind": "narration", "clean": "海盗张三走了过来。",
+              "text": "海盗张三走了过来。"}]
+    ps_b = [{"line": i, "kind": "dialogue", "clean": "“撤！”", "text": "“撤！”"}
+            for i in (1, 2, 3)]
+    ps_b += [{"line": 9, "kind": "narration", "clean": "海盗李四喊道。",
+              "text": "海盗李四喊道。"}]
+    bare_s = {}
+    for t, ps in (("第一章", ps_a), ("第二章", ps_b)):
+        bl = {str(i): {"line": i, "kind": "dialogue", "pred": "海盗",
+                       "suggest": "海盗"} for i in (1, 2, 3)}
+        bare_s[t] = {"cast": [{"name": "张三"}, {"name": "李四"},
+                              {"name": "海盗", "level": "配角"}], "blocks": bl}
+    data_s = {"chapters": [{"title": "第一章", "paragraphs": ps_a},
+                           {"title": "第二章", "paragraphs": ps_b}]}
+    st_s = {}
+    _demote_bare_titles(bare_s, st_s, {"第一章": ps_a, "第二章": ps_b},
+                        "", data_s)
+    assert bare_s["第一章"]["blocks"]["1"]["pred"] == "张三", \
+        bare_s["第一章"]["blocks"]["1"]
+    assert bare_s["第二章"]["blocks"]["1"]["pred"] == "李四", \
+        bare_s["第二章"]["blocks"]["1"]
+    names1 = [e["name"] for e in bare_s["第一章"]["cast"]]
+    names2 = [e["name"] for e in bare_s["第二章"]["cast"]]
+    assert names1.count("张三") == 1 and "海盗" not in names1, names1
+    assert names2.count("李四") == 1 and "海盗" not in names2, names2
+    assert st_s.get("bare_merged", 0) >= 1, st_s
+    # ①·拆号：同一章台账指多人（章内无法归唯一真名）+ 对白>5句跨章 →
+    # 按场景拆号（海盗1/海盗2），不重复 cast
+    ps_d = [{"line": 1, "kind": "dialogue", "clean": "“上！”", "text": "“上！”"},
+            {"line": 2, "kind": "dialogue", "clean": "“冲！”", "text": "“冲！”"},
+            {"line": 3, "kind": "dialogue", "clean": "“杀！”", "text": "“杀！”"},
+            {"line": 9, "kind": "narration",
+             "clean": "海盗张三和海盗李四同时喊道。",
+             "text": "海盗张三和海盗李四同时喊道。"}]
+    ps_e = [{"line": 1, "kind": "dialogue", "clean": "“走！”", "text": "“走！”"},
+            {"line": 2, "kind": "dialogue", "clean": "“跑！”", "text": "“跑！”"},
+            {"line": 3, "kind": "dialogue", "clean": "“撤！”", "text": "“撤！”"}]
+    bare_x = {}
+    for t, ps in (("第一章", ps_d), ("第二章", ps_e)):
+        bl = {str(i): {"line": i, "kind": "dialogue", "pred": "海盗",
+                       "suggest": "海盗"} for i in (1, 2, 3)}
+        bare_x[t] = {"cast": [{"name": "张三"}, {"name": "李四"},
+                              {"name": "海盗", "level": "配角"}], "blocks": bl}
+    data_x = {"chapters": [{"title": "第一章", "paragraphs": ps_d},
+                           {"title": "第二章", "paragraphs": ps_e}]}
+    _demote_bare_titles(bare_x, None, {"第一章": ps_d, "第二章": ps_e},
+                        "", data_x)
+    assert bare_x["第一章"]["blocks"]["1"]["pred"] == "海盗1", \
+        bare_x["第一章"]["blocks"]["1"]
+    assert bare_x["第二章"]["blocks"]["1"]["pred"] == "海盗2", \
+        bare_x["第二章"]["blocks"]["1"]
+    nx1 = [e["name"] for e in bare_x["第一章"]["cast"]]
+    nx2 = [e["name"] for e in bare_x["第二章"]["cast"]]
+    assert nx1.count("海盗1") == 1 and "海盗" not in nx1, nx1
+    assert nx2.count("海盗2") == 1 and "海盗" not in nx2, nx2
+    # ② 对白不足 5 句 → 不拆号，标 lobby 落龙套
+    bare_t = {"章": {"cast": [{"name": "侍者"}],
+                     "blocks": {"1": {"line": 1, "kind": "dialogue",
+                                      "pred": "侍者", "suggest": "侍者"},
+                                "2": {"line": 2, "kind": "dialogue",
+                                      "pred": "侍者", "suggest": "侍者"}}}}
+    assert _demote_bare_titles(bare_t, None, {}) == 2
+    assert bare_t["章"]["cast"] == [], bare_t["章"]["cast"]
+    assert bare_t["章"]["blocks"]["1"]["lobby"]["from"] == "侍者"
+    assert bare_t["章"]["blocks"]["1"]["pred"] == "侍者"
+    # ③ 真名证据（银龙亚摩斯连写）→ 合并到真名亚摩斯，cast 不重复
+    ps_c = [{"line": 1, "kind": "narration", "clean": "银龙亚摩斯睁开双眼。",
+             "text": "银龙亚摩斯睁开双眼。"},
+            {"line": 2, "kind": "dialogue", "clean": "“谁？”", "text": "“谁？”"}]
+    bare_m = {"章": {"cast": [{"name": "亚摩斯"}, {"name": "银龙"}],
+                     "blocks": {"2": {"line": 2, "kind": "dialogue",
+                                      "pred": "银龙", "suggest": "银龙"}}}}
+    data_m = {"chapters": [{"title": "章", "paragraphs": ps_c}]}
+    _demote_bare_titles(bare_m, None, {"章": ps_c}, "", data_m)
+    assert bare_m["章"]["blocks"]["2"]["pred"] == "亚摩斯", \
+        bare_m["章"]["blocks"]["2"]
+    cm = [e["name"] for e in bare_m["章"]["cast"]]
+    assert cm.count("亚摩斯") == 1 and "银龙" not in cm, cm
     n = _demote_bare_titles(res2)
     assert n == 3, n                          # 神父 3 句 1 章 → 全落
     assert all(e["name"] != "神父" for e in res2["一"]["cast"]), res2["一"]["cast"]
