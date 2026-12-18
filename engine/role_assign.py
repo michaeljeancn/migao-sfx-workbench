@@ -366,6 +366,17 @@ def _info(ch):
     return d
 
 
+# 纯亲属称呼不是角色名：真值里说话人一律写真名（父亲→卡文迪许伯爵/
+# 苏赛塔尼国王），模型偶尔会把「父亲」当新角色写进 cast，升级后跨章扩散
+# 把国王的台词全抢走（12-18 全量实测 10 块）。只精确匹配，复合名如
+# 「雷蒙德母亲」不受影响。
+_KIN_NAMES = frozenset((
+    "妈妈", "爸爸", "母亲", "父亲", "奶奶", "爷爷", "外婆", "外公",
+    "姥姥", "姥爷", "阿姨", "叔叔", "舅舅", "姑姑", "伯伯", "婶婶",
+    "大娘", "大爷", "哥哥", "姐姐", "弟弟", "妹妹", "儿子", "女儿",
+    "老婆", "老公", "丈夫", "妻子", "嫂子", "姐夫", "妹夫", "父母", "爹", "娘"))
+
+
 def _plausible_name(s):
     """模型报的名字得像一个「称呼」，不能是一句描述。
 
@@ -374,6 +385,8 @@ def _plausible_name(s):
     这类进了角色表只会让用户困惑该不该合并。
     """
     if not s:
+        return False
+    if s in _KIN_NAMES or s in _CAND_BAD_WORD:
         return False
     # 代词不是角色：模型偶尔会把「他」「众人」当说话人写出来
     if s in ("我", "你", "您", "他", "她", "它", "咱", "我们", "你们", "他们",
@@ -1964,6 +1977,51 @@ def _attr_cast_names(cast):
     return mp
 
 
+_ATTR_TITLE_SUF = ("红衣大主教", "大主教", "执政官", "大祭司", "伯爵", "公爵",
+                   "子爵", "男爵", "侯爵", "亲王", "王子", "公主", "王后",
+                   "女王", "国王", "皇帝", "首相", "主教", "祭司", "管家",
+                   "侍者", "骑士", "法师", "将军", "元帅", "族长", "长老",
+                   "老板", "队长", "团长")
+_ATTR_TITLE_HON = ("大人", "陛下", "殿下", "阁下", "少爷", "小姐", "先生",
+                   "女士", "老师", "夫人")
+
+
+def _attr_title_mp(mp, paras):
+    """泛称头衔（伯爵大人/国王陛下）→ 本章具名角色；逐段给出别名表。
+
+    用户 12-16 规则：泛称身份词按场景/上下文归属消歧（「苏赛塔尼的国王」
+    就是苏赛塔尼国王）。只绑定唯一候选，或正文最近一处明确提到的持有者；
+    多个候选且无明确近证时不猜。返回与 paras 对齐的 {别名: 规范名} 列表。
+    """
+    groups = {}
+    for n in sorted(set(mp.values())):
+        for suf in _ATTR_TITLE_SUF:
+            if n.endswith(suf) and len(n) - len(suf) >= 2:
+                groups.setdefault(suf, []).append(n)
+                break
+    active = {s: (v[0] if len(v) == 1 else None) for s, v in groups.items()}
+    out = []
+    for p in paras:
+        t = p.get("clean") or p.get("text") or ""
+        for s, v in groups.items():
+            if len(v) == 1:
+                continue
+            hits = [c for c in v if c[:-len(s)] in t or c in t]
+            if len(hits) == 1:
+                active[s] = hits[0]
+            elif len(hits) > 1:
+                active[s] = None
+        am = {}
+        for s, c in active.items():
+            if not c:
+                continue
+            am[s] = c
+            for h in _ATTR_TITLE_HON:
+                am[s + h] = c
+        out.append(am)
+    return out
+
+
 def _attr_head_subject(cl, nlist):
     s = cl.strip()
     for n in nlist:
@@ -2071,6 +2129,9 @@ def _post_narration_attr(result, stats=None, paras_map=None):
         mp = _attr_cast_names(ch.get("cast"))
         if not mp:
             continue
+        tmap = _attr_title_mp(mp, paras)
+        alias_line = {p.get("line"): tmap[i] for i, p in enumerate(paras)
+                      if p.get("line") is not None and tmap[i]}
         items = []
         for p in paras:
             if p.get("kind") == "blank":
@@ -2096,9 +2157,15 @@ def _post_narration_attr(result, stats=None, paras_map=None):
             if q2.get("kind") != "narration":
                 continue
             narr = q2.get("clean") or q2.get("text") or ""
-            who = _attr_narr_speaker(narr, mp)
+            mp2 = mp
+            am = alias_line.get(q2.get("line"))
+            if am:
+                mp2 = dict(mp)
+                for _k, _v in am.items():
+                    mp2.setdefault(_k, _v)
+            who = _attr_narr_speaker(narr, mp2)
             if not who:
-                who = _attr_narr_sound_speaker(narr, mp)
+                who = _attr_narr_sound_speaker(narr, mp2)
             if not who:
                 continue
             for _q, bb in unit:
@@ -2107,8 +2174,104 @@ def _post_narration_attr(result, stats=None, paras_map=None):
                     bb["pred"] = who
                     bb["source"] = "后叙归属"
                     total += 1
+        # 同段引导语：mixed 段冒号/逗号前最后一句叙述主语是泛称头衔
+        # （「伯爵大人一咬牙，决定…：『好…』」），按别名表归属。
+        if alias_line:
+            for p, b in items:
+                if not (b and b.get("kind") == "mixed" and p.get("kind") == "mixed"):
+                    continue
+                am = alias_line.get(p.get("line"))
+                if not am:
+                    continue
+                sp = p.get("speech_text") or ""
+                clean = p.get("clean") or p.get("text") or ""
+                pos = clean.find(sp) if sp else -1
+                before = clean[:pos] if pos >= 0 else ""
+                if not before or not before.rstrip().endswith(("：", ":", "，", ",")):
+                    continue
+                nlist = sorted(am.keys(), key=len, reverse=True)
+                who = ""
+                for cl in role_rules.clauses(before):
+                    nm = _attr_head_subject(cl, nlist)
+                    if nm:
+                        who = am.get(nm, "")
+                if not who:
+                    continue
+                old = b.get("pred")
+                if _attr_plain(old) and not _attr_same(old, who):
+                    b["pred"] = who
+                    b["source"] = "引导归属"
+                    total += 1
     if stats is not None and total:
         stats["post_narr"] = stats.get("post_narr", 0) + total
+    return total
+
+
+def _pre_narration_attr(result, stats=None, paras_map=None):
+    """对白前紧邻叙述以冒号引出时，用别名主语归属（「国王陛下…问道：」）。"""
+    paras_map = paras_map or {}
+    total = 0
+    for title, ch in (result or {}).items():
+        paras = paras_map.get(title) or []
+        if not paras:
+            continue
+        blocks = ch.get("blocks") or {}
+        mp = _attr_cast_names(ch.get("cast"))
+        if not mp:
+            continue
+        tmap = _attr_title_mp(mp, paras)
+        alias_line = {p.get("line"): tmap[i] for i, p in enumerate(paras)
+                      if p.get("line") is not None and tmap[i]}
+        items = []
+        for p in paras:
+            if p.get("kind") == "blank":
+                continue
+            ln = p.get("line")
+            items.append((p, blocks.get(str(ln)) if ln is not None else None))
+        for i, (p, b) in enumerate(items):
+            if not (b and b.get("kind") == "dialogue"
+                    and p.get("kind") == "dialogue"):
+                continue
+            if i == 0:
+                continue
+            prev, _pb = items[i - 1]
+            if prev.get("kind") != "narration":
+                continue
+            narr = (prev.get("clean") or prev.get("text") or "").strip()
+            if not narr.endswith(("：", ":")):
+                continue
+            am = alias_line.get(prev.get("line"))
+            if not am:
+                continue
+            body = narr.rstrip("：:")
+            if _attr_narr_speaker(body, mp):
+                continue
+            mp2 = dict(mp)
+            for _k, _v in am.items():
+                mp2.setdefault(_k, _v)
+            who = _attr_narr_speaker(body, mp2)
+            if not who:
+                who = _attr_narr_sound_speaker(body, mp2)
+            if not who:
+                continue
+            unit = [(p, b)]
+            j = i + 1
+            while j < len(items):
+                q, bb = items[j]
+                if (bb and bb.get("kind") == "speech_cont"
+                        and q.get("kind") in ("speech_cont", "mixed")):
+                    unit.append((q, bb))
+                    j += 1
+                else:
+                    break
+            for _q, bb in unit:
+                old = bb.get("pred")
+                if _attr_plain(old) and not _attr_same(old, who):
+                    bb["pred"] = who
+                    bb["source"] = "前叙归属"
+                    total += 1
+    if stats is not None and total:
+        stats["pre_narr"] = stats.get("pre_narr", 0) + total
     return total
 
 
@@ -2143,6 +2306,9 @@ def _vocative_attr(result, stats=None, paras_map=None):
         if not mp:
             continue
         nlist = sorted(mp.keys(), key=len, reverse=True)
+        tmap = _attr_title_mp(mp, paras)
+        alias_line = {p.get("line"): tmap[i] for i, p in enumerate(paras)
+                      if p.get("line") is not None and tmap[i]}
         items = []
         for p in paras:
             if p.get("kind") == "blank":
@@ -2158,19 +2324,36 @@ def _vocative_attr(result, stats=None, paras_map=None):
             sp = p.get("speech_text") or ""
             if not sp or not _attr_is_vocative(sp, old):
                 continue
+            if "我叫" in sp or "叫我" in sp:
+                continue
             cand = None
             clean = p.get("clean") or p.get("text") or ""
             if p.get("kind") == "mixed":
                 pos = clean.find(sp)
                 before = clean[:pos] if pos >= 0 else clean
                 cand = _attr_head_subject(before, nlist) or _attr_narr_speaker(before, mp)
-            if not cand and i + 1 < len(items):
-                q2, _b2 = items[i + 1]
-                if q2.get("kind") == "narration":
+            if not cand:
+                j = i + 1
+                while (j < len(items) and items[j][1]
+                       and items[j][1].get("kind") == "speech_cont"):
+                    j += 1
+                while j < len(items):
+                    q2, _b2 = items[j]
+                    if q2.get("kind") != "narration":
+                        break
                     narr = q2.get("clean") or q2.get("text") or ""
-                    nm = _attr_head_subject(narr, nlist)
+                    am = alias_line.get(q2.get("line")) or {}
+                    mp2 = dict(mp)
+                    for _k, _v in am.items():
+                        mp2.setdefault(_k, _v)
+                    nlist2 = sorted(mp2.keys(), key=len, reverse=True)
+                    nm = _attr_head_subject(narr, nlist) or \
+                        _attr_head_subject(narr, nlist2)
                     if nm:
-                        cand = mp.get(nm, "")
+                        cand = mp2.get(nm, "")
+                        if cand:
+                            break
+                    j += 1
             if cand and _attr_plain(cand) and not _attr_same(old, cand):
                 b["pred"] = cand
                 b["source"] = "呼语修正"
@@ -2697,27 +2880,6 @@ def _batch(paras, names, lab, grp, info, freq, roster=None, desc_hint=None,
             L.append("【叙述里的代称】（本段用到这些称呼时，按这里对到人）")
             for mm in seen[:6]:
                 L.append("  %s → 大概率是 %s" % (mm, desc_hint[mm][0]["to"]))
-    if ref_map:
-        try:
-            import scene_ref as SR0
-            # 只给本批窗口叙述里实际出现的称呼：全场景注入会让 4B 被无关台词/
-            # 名字带偏（12-18 实测 ch12 合同/纯对白块坏化）。
-            wt = []
-            for j in range(max(0, grp[0] - 6), min(len(paras), grp[-1] + 7)):
-                q = paras[j]
-                a = q.get("action_text")
-                if a is None:
-                    a = txt(q) or ""
-                    sp = q.get("speech_text") or ""
-                    if sp:
-                        a = a.replace(sp, "")
-                wt.append(a or "")
-            wt = "\n".join(wt)
-            rows = {sf: nm for sf, nm in ref_map.items()
-                    if sf != nm and sf in wt}
-            L += SR0.scene_brief(rows, limit=4)
-        except Exception:
-            pass
     L.append("【原文片段】（按原文顺序；标了名字的是已确定的，带编号的是待填）")
     L += ctx
     # 规则说明从 397 字压到约 330 字：① 规则 1、9 与 SYS 逐字重复（SYS 已说
@@ -4947,8 +5109,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
                     # 原文也确实有这个人），那是有依据的判断，不该被打回未定。
                     # 12-15 selftest 实测：候选只剩「甲」时，模型答的「乙」
                     # 被这道闸门吞掉，suggest 变回「未定」。
-                    ok = who != UNK and (who in cand or grp or who in names
-                                         or (who in blob_ch and _plausible_name(who)))
+                    ok = (who != UNK and who not in _KIN_NAMES
+                          and who not in _CAND_BAD_WORD
+                          and (who in cand or grp or who in names
+                               or (who in blob_ch and _plausible_name(who))))
                     b["suggest"] = who if ok else UNK
                     if ok and who not in names:
                         fresh[who] = fresh.get(who, 0) + 1
@@ -5361,6 +5525,10 @@ def assign(data, server=None, chapters=None, progress=None, alias_path=None,
         _post_narration_attr(result, stats, paras_map)
     except Exception as e:
         stats["post_narr_error"] = str(e)[:80]
+    try:
+        _pre_narration_attr(result, stats, paras_map)
+    except Exception as e:
+        stats["pre_narr_error"] = str(e)[:80]
     # 呼语修正：pred 在台词里是称呼对方（“德亚大人，…”），不是说话人。
     try:
         _vocative_attr(result, stats, paras_map)
@@ -6249,6 +6417,12 @@ def selftest():
                "莎莉丝特")[0] == "莎莉丝特"
     assert _pn("突然，德亚的身旁传来一道高贵的声音。",
                "莎莉丝特")[0] == "莎莉丝特"
+
+    # 亲属称呼/动作短语不得当角色名（模型误报进 cast 会跨章扩散抢台词）
+    assert not _plausible_name("父亲") and not _plausible_name("母亲")
+    assert not _plausible_name("低下头")
+    assert _plausible_name("雷蒙德母亲") and _plausible_name("魔女")
+    assert _plausible_name("阿奇尔") and _plausible_name("老管家")
 
     print("role_assign selftest: 通过")
 
