@@ -68,6 +68,7 @@ SCRIPTS = [
     "role_book_terms.py",   # 本书专属词表（role_assign 运行时延迟 import）
     "scene_assign.py",      # 场景优先归属（role_assign 运行时延迟 import）
     "scene_roster.py",      # 场景角色清单 x/y（scene_assign 运行时延迟 import）
+    "scene_ref.py",         # 场景内称呼→真名解析（role_assign 运行时延迟 import）
     "text_metrics.py",
     "meter.py",             # 判断层/角色层顶层 import，缺它 judge.py 直接 ImportError
     "book_skeleton.py",     # 配乐判断读骨架，缺它会静默回退原文切片
