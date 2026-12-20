@@ -784,8 +784,10 @@ def _paragraph(kind, text, pre=None):
         if pre:
             # 整段上色，与画本／完整改稿同一套：段落底纹 + 文字同色 + 前缀加粗。
             # 只给前缀上色时，一页十几句对白看不出谁在说（用户 12-03 的截图）。
-            label, who, colors = pre
+            label, who, colors = pre[:3]
             fg, bg = (colors or {}).get(who, ("333333", "F2F2F2"))
+            if len(pre) >= 4 and pre[3]:
+                label = pre[3]
             return role_render.flat_dialogue_p(text, label, fg, bg)
         return f"<w:p>{_run(text)}</w:p>"
     # 建议行：浅底纹 + 加粗彩色前缀
@@ -979,11 +981,9 @@ def line_labels(pdir):
             # 两份成品必须同源同口径——画本有名字，标注稿就得是同一个名字。
             if who:
                 out[str(ln)] = (who, (b or {}).get("kind") == "inner")
-            elif (b or {}).get("kind") == "system":
-                # 画本给系统面板挂【系统】（判定期 pred 常是空，靠 kind 认），
-                # 标注稿少了这一条，同一段在两份成品里就一个有名字一个没名字
-                # （12-04 实测 79 段）。系统面板也是要念的，不能裸着。
-                out[str(ln)] = ("系统", False)
+                co = role_render._co_of(b, who)
+                if co:
+                    out[str(ln)] = (who, (b or {}).get("kind") == "inner", co)
             elif ((b or {}).get("kind") in ("dialogue", "mixed", "inner",
                                            "speech_cont")
                   # 拟声词也是 dialogue（「啪！」「咔嚓——」），它没有发言人。
@@ -995,6 +995,11 @@ def line_labels(pdir):
                 # 这里给「待定」是**兜底**，真正的修法在判定层——判不出就该落
                 # 一个待定指称（role_assign.pending_name），而不是留空。
                 out[str(ln)] = ("待定", (b or {}).get("kind") == "inner")
+            elif (b or {}).get("kind") == "system":
+                # 画本给系统面板挂【系统】（判定期 pred 常是空，靠 kind 认），
+                # 标注稿少了这一条，同一段在两份成品里就一个有名字一个没名字
+                # （12-04 实测 79 段）。系统面板也是要念的，不能裸着。
+                out[str(ln)] = ("系统", False)
     return out
 
 
@@ -1736,10 +1741,16 @@ def main():
                         if 0 < e <= 40:
                             already = head[1:e].split("-")[0].strip() in _known
                     if hit and not already:
-                        who, is_os = hit
-                        pre = (role_render.label_of(who, _actors.get(who),
-                                                    _genders.get(who), is_os),
-                               who, _colors)
+                        who, is_os = hit[0], hit[1]
+                        lab0 = role_render.label_of(who, _actors.get(who),
+                                                    _genders.get(who), is_os)
+                        pre = (lab0, who, _colors)
+                        if len(hit) >= 3 and hit[2]:
+                            heads = role_render.heads_of(
+                                lab0, who, hit[2], _colors, {},
+                                _actors, _genders, is_os)
+                            if len(heads) > 1:
+                                pre = (lab0, who, _colors, heads)
                     rows.append(("source", text, pre) if pre else ("source", text))
                 rows.extend(after.get(ln, []))
         write_docx_flat(rows, a.out)

@@ -18,7 +18,7 @@ SURF_RX = re.compile(
     r"(?:(?:(?!的|之|们|是|在|和|与|对|向|把|被|为|给|同|跟|让|到|过|回|说|道|"
     r"知|只|问|我|你|他|她|它|这|那)[一-龥]){1,3}"
     r"(?:之主|小姐|少爷|大人|夫人|阁下|殿下|陛下))"
-    r"|(?:老管家|管家|魔女|神父|司祭|祭司|牧师|主教|修女|修士|侍女|侍者|仆从|"
+    r"|(?:老管家|管家|魔女|女巫|神父|司祭|祭司|牧师|主教|修女|修士|侍女|侍者|仆从|"
     r"老者|老人|少女|少年|青年|男子|女子|女人|男人|姑娘|太太|国王|女王|皇帝|"
     r"皇后|王后|王子|公主|公爵|伯爵|侯爵|子爵|男爵|骑士|法师|术士|圣女|大祭司|"
     r"典狱长|老师|店主|老板|掌柜|酒保|守卫|卫兵|士兵)")
@@ -30,7 +30,7 @@ BARE_SURF = set(VOC_SUF) | {"女士", "太太"}
 GENERIC_PERSON = {"男人", "女人", "少女", "少年", "青年", "姑娘", "老者", "老人",
                   "女子", "男子", "女人", "太太", "女士"}
 IDENT_W = set(RAL._IDENT_TITLE) | set((
-    "魔女", "神父", "司祭", "祭司", "牧师", "主教", "修女", "修士", "侍女",
+    "魔女", "女巫", "神父", "司祭", "祭司", "牧师", "主教", "修女", "修士", "侍女",
     "侍者", "仆从", "管家", "老者", "老人", "少女", "少年", "青年", "男子",
     "女子", "女人", "男人", "姑娘", "国王", "女王", "皇帝", "皇后", "王后",
     "王子", "公主", "公爵", "伯爵", "侯爵", "子爵", "男爵", "骑士", "法师",
@@ -222,17 +222,72 @@ def _explicit_bind(scene_text, targets, surfaces):
     return out
 
 
-def resolve_scene(scene_text, names, prof):
-    """返回 (map, present, surfaces, titles)；map 只含高置信的 surface->规范名。"""
+_PAIR_PAREN = re.compile(r"([一-龥.]{2,4})[（(]([一-龥.]{2,4})[）)]")
+_PAIR_CONJ = re.compile(
+    r"([一-龥.]{2,4}?)(?:与|和|跟)([一-龥.]{2,4}?)"
+    r"(?:姐妹|兄弟|兄妹|姐弟|两人|二人|双胞胎)")
+_PAIR_TWO = re.compile(
+    r"(?:两位|两个|二位|这对|双胞胎)[一-龥]{0,3}"
+    r"(?:女巫|少女|女子|男子|少年|姐妹|兄弟|法师|骑士|侍女|仆从|"
+    r"游荡者|术士|牧师|祭司|士兵|卫兵|老者|老人|姑娘)")
+_PAIR_BAD = re.compile(
+    r"女巫|魔女|大人|小姐|少爷|仆人|暗月|奇物|追忆|法术|领域|隐藏|传说|"
+    r"死灵|学派|专精|献祭|完成|开启|结束|方法|的人|他们|她们|我们|你们")
+
+
+def scene_cast(scene_text, book_names):
+    """本场景临时角色补位：从本场景显式双人并列里抽出不在全书名册的真名。
+
+    只用于当前场景（调用方按场景缓存，换场自动释放），不进全书名册。
+    证据要求：括号并列（「汉妮（艾达）」）、连词搭档（「汉妮与艾达姐妹」），
+    且至少有一个双人/复数旁证（「两位…」「这对…」「双胞胎」），两人名各在
+    场景文本里出现 ≥2 次，避开「以诺语（暗月）」「追忆开启（奇物）」这类术语。
+    """
+    out = []
+    if not scene_text or not _PAIR_TWO.search(scene_text):
+        return out
+    for rx in (_PAIR_PAREN, _PAIR_CONJ):
+        for m in rx.finditer(scene_text):
+            a, b = m.group(1), m.group(2)
+            if not a or not b or a == b or len(a) < 2 or len(b) < 2:
+                continue
+            if _PAIR_BAD.search(a) or _PAIR_BAD.search(b):
+                continue
+            if scene_text.count(a) < 2 or scene_text.count(b) < 2:
+                continue
+            for n in (a, b):
+                if n not in book_names and n not in out:
+                    out.append(n)
+    return out
+
+
+def scene_bindings(scene_text, names, prof, extra=None):
+    """场景内身份/双人称呼 → 真名或真名集合（只在本场景生效，换场释放）。"""
     names = [n for n in names if not _is_noise(n)]
-    present = sorted({n for _p, n in RR.names_in(scene_text, names)})
-    surfs = _surfaces(scene_text, names)
-    titles = _trace_titles(scene_text, names)
-    targets = list(dict.fromkeys(list(names) + titles))
+    cast0 = scene_cast(scene_text, names)
+    for n in (extra or ()):
+        if n and n not in cast0 and n not in names:
+            cast0.append(n)
+    all_names = list(names) + [n for n in cast0 if n not in names]
+    present = sorted({n for _p, n in RR.names_in(scene_text, all_names)})
+    surfs = _surfaces(scene_text, all_names)
+    titles = _trace_titles(scene_text, all_names)
+    targets = list(dict.fromkeys(list(all_names) + titles))
     expl = _explicit_bind(scene_text, targets, surfs)
     out = {}
     for t in titles:
         out[t] = t
+    # 双人身份集合：本场景有「女巫」且出现双人旁证（两位女巫/这对双胞胎女巫/
+    # 我们两人是…女巫）时，把身份词绑到场景临时二人组 {汉妮, 艾达}。
+    for sf in surfs:
+        ns = _norm_surf(sf)
+        if ns not in IDENT_W or ns in GENERIC_PERSON or sf in out:
+            continue
+        if re.search(r"(?:两位|两个|二位|这对|双胞胎)" + re.escape(ns), scene_text) \
+                or re.search(r"我们(?:两人|二人|俩)[^，。]{0,6}" + re.escape(ns), scene_text):
+            grp = [n for n in cast0 if n not in names]
+            if len(grp) == 2:
+                out[sf] = set(grp)
 
     def hits_of(sf):
         ns = _norm_surf(sf)
@@ -244,8 +299,6 @@ def resolve_scene(scene_text, names, prof):
     for sf, votes in expl.items():
         if sf not in out and len(votes) == 1:
             tgt = next(iter(votes))
-            # 身份词是类名：本场景若同时有多人符合该身份（ch47「法师」= 艾维斯
-            # 与 伊尔文 都在场），单句同位只证明某人属于该类，不能当唯一指称。
             if _norm_surf(sf) in IDENT_W and len(hits_of(sf)) > 1:
                 continue
             out[sf] = tgt
@@ -255,8 +308,6 @@ def resolve_scene(scene_text, names, prof):
         hits = hits_of(sf)
         if len(hits) == 1:
             out[sf] = hits[0]
-    # 专有称号邻域颜色证据：同句出现「紫色法袍」的老者 -> 紫塔之主；
-    # 与真名同句并列的称号（黑塔之主与老者同句）视为两个人，排除。
     sents = _sentences(scene_text)
     for sf in surfs:
         if sf in out:
@@ -271,6 +322,12 @@ def resolve_scene(scene_text, names, prof):
                 hit.append(t)
         if len(hit) == 1:
             out[sf] = hit[0]
+    return out, present, surfs, titles, cast0
+
+
+def resolve_scene(scene_text, names, prof):
+    """返回 (map, present, surfaces, titles)；map 只含高置信的 surface->规范名。"""
+    out, present, surfs, titles, _cast0 = scene_bindings(scene_text, names, prof)
     return out, present, surfs, titles
 
 
@@ -281,8 +338,13 @@ def scene_brief(ref_map, limit=12):
         return []
     out = ["【本场景称呼对应】（仅用于理解叙述里的称呼；台词里被点名的人通常不是说话人，不要据此改判）"]
     for sf, nm in rows[:limit]:
-        out.append("  %s → %s" % (sf, nm))
+        if isinstance(nm, (set, frozenset, list, tuple)):
+            out.append("  %s → %s（本场景两人，可一起作说话人）"
+                       % (sf, "、".join(sorted(nm))))
+        else:
+            out.append("  %s → %s" % (sf, nm))
     return out
+
 
 
 def _selftest():

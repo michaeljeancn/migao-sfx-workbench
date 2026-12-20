@@ -299,6 +299,34 @@ def label_of(who, actor, gender, is_os):
     return "【%s】" % "-".join(parts)
 
 
+def _co_of(b, who):
+    """主说话人之外的 co_speakers（去重、跳过未定/系统/与主说话人相同的）。"""
+    out = []
+    if not isinstance(b, dict):
+        return out
+    for c in b.get("co_speakers") or []:
+        c = str(c or "").strip()
+        if c and c not in out and c != who and c not in ("未定", "待定", "系统"):
+            out.append(c)
+    return out
+
+
+def heads_of(label0, who, co, colors, cast=None, actors=None, genders=None,
+             is_os=False):
+    """多前缀：主前缀 + 每个 co_speaker 一条，返回 [(标签, 配色)]。
+
+    主前缀原样沿用调用方算好的 label0；co 的标签按同一套 label_of 规则补，
+    配色用各自的角色色（同一角色在整本书里颜色不变）。
+    """
+    out = [(label0, (colors or {}).get(who, ("333333", "F2F2F2")))]
+    for c in co or []:
+        ce = (cast or {}).get(c) or {}
+        lab = label_of(c, (actors or {}).get(c) or ce.get("actor"),
+                       (genders or {}).get(c) or _gender_of(ce), is_os)
+        out.append((lab, (colors or {}).get(c, ("333333", "F2F2F2"))))
+    return out
+
+
 # ---- 已有成品的前缀改写 ------------------------------------------------
 # 音效标注稿不是这里生成的（render_docx 在原稿上插建议行，前缀来自原稿本身），
 # 所以用户补了演员之后，它得单独改。用同一套 label_of，两份成品的写法才不会分家。
@@ -612,15 +640,21 @@ def _take_label(node, W, limit=60):
     s = buf.lstrip()
     if not s.startswith("【"):
         return False, ""
-    end = s.find("】")
-    if end < 0 or end + 1 > limit:
+    # 连续多个前缀（原稿 ch15「【汉妮-女】【艾达-女】」）一并摘掉，只留性别。
+    g, n_end, rest = "", 0, s
+    while rest.startswith("【"):
+        end = rest.find("】")
+        if end < 0 or end + 1 > limit:
+            break
+        for part in rest[1:end].split("-")[1:]:
+            part = part.strip()
+            if part in ("男", "女"):
+                g = part
+        n_end += end + 1
+        rest = rest[end + 1:]
+    if not n_end:
         return False, ""
-    g = ""
-    for part in s[1:end].split("-")[1:]:
-        part = part.strip()
-        if part in ("男", "女"):
-            g = part
-    drop = (len(buf) - len(s)) + end + 1
+    drop = (len(buf) - len(s)) + n_end
     for t, txt in seq:
         if drop <= 0:
             break
@@ -708,8 +742,10 @@ def _place_label(node, lab_el, who, colors, W):
         dlg, tail = (rest[:end + 1], rest[end + 1:]) if end >= 0 else (rest, "")
         ts[0].text = pre
         cur = list(node).index(r)
-        node.insert(cur + 1, lab_el)
-        cur += 1
+        labs = lab_el if isinstance(lab_el, (list, tuple)) else [lab_el]
+        for k, lk in enumerate(labs):
+            node.insert(cur + 1 + k, lk)
+        cur += len(labs)
         if dlg:
             node.insert(cur + 1, _styled(r, dlg, fg, bg))
             cur += 1
@@ -790,14 +826,25 @@ def write_painted_docx(script_path, result, out_path, comments=None,
         lab = label_of(who, actors.get(who) or e.get("actor"),
                        (genders or {}).get(who) or _gender_of(e) or old_g,
                        b.get("kind") == "inner")
+        # 多人齐说：主前缀 + 每个 co_speaker 一条前缀（各自配色），
+        # 拼成多个 <w:r> 一次插好。
+        co = _co_of(b, who)
         frag = ('<root xmlns:w="%s">' % W[1:-1]
-                + _prefix_run(lab, who, colors) + "</root>")
-        r = list(ET.fromstring(frag))[0]
+                + "".join(_prefix_run(l2, w2, colors)
+                          for l2, w2 in
+                          [(lab, who)] + [(label_of(c, actors.get(c) or (names.get(c) or {}).get("actor"),
+                                                     (genders or {}).get(c) or _gender_of(names.get(c) or {}),
+                                                     b.get("kind") == "inner"), c)
+                                           for c in co])
+                + "</root>")
+        r = list(ET.fromstring(frag))
         ppr = node.find(W + "pPr")
         # 有「叙述 + 引号」的段落：前缀贴到引号前，叙述保持原色；其余（纯对白、
         # 内心独白）仍放段首。与 txt 源画本同一套位置，两份成品不打架。
         if not _place_label(node, r, who, colors, W):
-            node.insert(1 if ppr is not None else 0, r)
+            pos = 1 if ppr is not None else 0
+            for k, rk in enumerate(r):
+                node.insert(pos + k, rk)
         inserted += 1
 
     # 批注：只在有内容的段上贴；原稿没有 comments.xml 时整套部件一起补。
@@ -899,20 +946,28 @@ def _flat_para(text, prefix_xml="", heading=False, cid=None):
 
 
 def _strip_label_text(s, limit=60):
-    """纯文本里的段首【…】摘掉，返回 (正文, 旧前缀里的性别)。"""
+    """纯文本里的段首【…】摘掉，返回 (正文, 旧前缀里的性别)。
+
+    连续多个前缀（「【汉妮-女】【艾达-女】“…”」）一并摘掉。
+    """
     raw = str(s or "")
     head = raw.lstrip()
     if not head.startswith("【"):
         return raw, ""
-    end = head.find("】")
-    if end < 0 or end + 1 > limit:
+    g, n_end, rest = "", 0, head
+    while rest.startswith("【"):
+        end = rest.find("】")
+        if end < 0 or end + 1 > limit:
+            break
+        for part in rest[1:end].split("-")[1:]:
+            part = part.strip()
+            if part in ("男", "女"):
+                g = part
+        n_end += end + 1
+        rest = rest[end + 1:]
+    if not n_end:
         return raw, ""
-    g = ""
-    for part in head[1:end].split("-")[1:]:
-        part = part.strip()
-        if part in ("男", "女"):
-            g = part
-    return head[end + 1:].lstrip(), g
+    return head[n_end:].lstrip(), g
 
 
 def _flat_run(text, bold=False, color=None, size=None, shd=None):
@@ -1075,7 +1130,12 @@ def flat_dialogue_p(text, label, fg, bg, c0="", c1=""):
     ppr = ('<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>'
            '<w:ind w:firstLineChars="200" w:firstLine="560"/>')
     body = re.sub(r"^[\u3000\s]+", "", str(text or ""))
-    head = _flat_run(label, bold=True, color=fg, shd=bg) if label else ""
+    if isinstance(label, (list, tuple)):
+        # \u591a\u4eba\u9f50\u8bf4\uff1a[(\u6807\u7b7e, (fg, bg)), ...] \u6bcf\u4e2a\u524d\u7f00\u7528\u81ea\u5df1\u7684\u914d\u8272
+        head = "".join(_flat_run(l2, bold=True, color=c2[0], shd=c2[1])
+                       for l2, c2 in label if l2)
+    else:
+        head = _flat_run(label, bold=True, color=fg, shd=bg) if label else ""
     spans = split_dialogue_spans(body)
     if not any(q for q, _ in spans):
         return ('<w:p><w:pPr>' + ppr + '</w:pPr>' + c0 + head
@@ -1226,6 +1286,10 @@ def write_painted_flat_docx(data, result, out_path, comments=None,
                         lab = label_of(who, actors.get(who) or e.get("actor"), old_g,
                                        b.get("kind") == "inner")
                 fg, bg = colors.get(who, ("333333", "F2F2F2"))
+                co = _co_of(b, who)
+                if co:
+                    lab = heads_of(lab, who, co, colors, cast, actors, genders,
+                                   b.get("kind") == "inner")
                 inserted += 1
             if bg:
                 # 整段上色：段落底纹 + 文字同色 + 前缀加粗（与音效标注稿同一套写法）

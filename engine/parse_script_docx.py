@@ -248,13 +248,15 @@ def classify_line(stripped, is_os=False, in_speech=False, os_enabled=True):
 # 而不是「带破折号」。
 _ONOMAT = ("轰隆隆", "轰隆", "轰轰轰", "轰轰", "轰", "咔嚓", "咔", "啪", "砰", "咚",
            "嘭", "哗啦", "哗", "唰", "咻", "嗖", "叮当", "叮", "嗡", "咕噜", "咕",
-           "嘎", "吱", "嗵", "哐", "铛", "滴答", "滴", "嗒", "嘶", "簌簌", "簌",
-           "撕拉", "撕", "滋", "呱", "呲", "锵", "噗嗤", "噗", "嗤", "噼里啪啦",
-           "噼", "昂", "吼", "嗷", "呜")
-# 人嘴发出的声音：笑、哭、惊呼、应答、沉吟。这些是**对白**。
+           "嘎", "吱", "嗵", "哐", "铛", "滴答", "滴", "嗒", "簌簌", "簌",
+           "撕拉", "刺啦", "撕", "滋", "呱", "呲", "锵", "噗嗤", "噗", "嗤",
+           "噼里啪啦", "噼", "昂", "吼", "呜")
+# 人嘴发出的声音：笑、哭、惊呼、惨叫、应答、沉吟。这些是**对白**（用户 12-19：
+# 惨叫、大笑、哭泣、喘气等只要标在双引号对白内就算角色台词；只有哗啦/刺啦/
+# 嗖 这类物体、动作声才是音效）。「嗷」「嘶」全书实测也是角色（兽人/虫）的叫声。
 _VOICE = ("啊啊啊", "啊", "呀", "哎", "唉", "嘿", "哈哈", "哈", "呵", "嘻", "嗯",
           "唔", "哦", "噢", "咦", "喂", "哼", "呃", "呜呜", "呐", "咯", "哟",
-          "嘛", "吧", "呸", "嘘", "呵呵", "嘻嘻", "嘿嘿")
+          "嘛", "吧", "呸", "嘘", "呵呵", "嘻嘻", "嘿嘿", "嗷", "嘶")
 # 引号里除了这些没有别的：短促、无实义，才可能是拟声或纯人声。
 _EDGE_RE = re.compile(r"[\s　“”‘’\"'—–\-~～…‥\.。，,！!？?、；;：:（）()【】]+")
 
@@ -280,6 +282,11 @@ def classify_speech(speech):
     if len(core) > 10:
         return "normal"
     if _ONO_RE.match(core):
+        # 12-19：全书 11 处「呜」里 10 处是号角声（「呜呜————」带破折号），
+        # 只有 ch31「呜呜呜！！」是人嘴的惨叫（后叙：德亚发出‘呜呜’的声音）。
+        # 号角声全带破折号尾，带「！/？」尾的「呜」才是角色台词，返还人声。
+        if re.fullmatch(r"呜+", core) and re.search(r"[！!？?][”\"」』]?$", s):
+            return "voice"
         return "onomat"
     if _VOICE_RE.match(core):
         return "voice"
@@ -791,11 +798,17 @@ def selftest():
     #    但笑声、惊叫、沉默仍是角色发声，两者只差一个字，必须分开钉住。
     assert classify_speech("轰————") == "onomat"
     assert classify_speech("咔嚓——") == "onomat"
+    assert classify_speech("哗啦————") == "onomat"          # 物体/动作声
+    assert classify_speech("刺啦————") == "onomat"
     assert classify_speech("昂昂昂昂————————") == "onomat"   # 本书 27 处全是龙吟
     assert classify_speech("噗嗤！") == "onomat"
     assert classify_speech("嗖————") == "onomat"
     assert classify_speech("哈哈哈！") == "voice"
     assert classify_speech("啊啊啊啊啊——————") == "voice"   # 惊叫算对白
+    assert classify_speech("呜呜呜！！") == "voice"          # 12-19 用户口径：哭泣/惨叫算对白
+    assert classify_speech("呜呜————") == "onomat"          # 号角声（全书真值均为空）
+    assert classify_speech("嗷！！") == "voice"
+    assert classify_speech("嘶嘶嘶————") == "voice"
     assert classify_speech("嗯。") == "voice"
     assert classify_speech("……") == "voice"                # 沉默是角色的反应
     assert classify_speech("我命令——") == "normal"          # 台词被截断，不是拟声
